@@ -1356,6 +1356,108 @@ check("preview tickets mark a stalled step and a waiting runner, and fit a phone
   }
 });
 
+check("ticket map keeps the parent's request, ticket identity and exact runner across refresh and Back", async (page) => {
+  for (const width of [340, 1440]) {
+    const ago = (minutes) => Date.now() - minutes * 60_000;
+    const tickets = [
+      { id: "map-001", title: "Base map", state: "committed", commit: "a112fee", since: ago(80) },
+      { id: "map-002", title: "Place labels", state: "running", step: "RV", since: ago(51) },
+      { id: "map-003", title: "Import shoreline", state: "parked", blocker: "Missing survey", step: "EX", since: ago(15) },
+      { id: "map-004", title: "Publish tiles", state: "running", step: "QA", since: ago(8) },
+      { id: "map-005", title: "Road colours", state: "running", step: "EX", since: ago(2) },
+      { id: "map-006", title: "Release notes", state: "queued", since: ago(60) },
+    ];
+    const run = { label: "RUN", tickets, stepOrder: ["PL", "EX", "RV", "CM"], nodes: [], pr: { label: "#82", state: "checks-failed" } };
+    const runner = (id, ticketId, status) => session(id, { parentId: "atlas", kind: "subagent", status, agentName: "ticket-runner",
+      workflow: { steps: [{ id: "execute", short: "EX", label: "Execute" }], activeIndex: 0, updatedAt: ago(20), ticketId, lens: { doing: "Checking contrast" } } });
+    reset([session("atlas", { title: "Atlas", ...attention("blocked", "r1", "Choose a survey"), status: "waiting",
+      orchestration: { ticketIds: tickets.map(t => t.id) }, lens: { run } }), runner("broken", "map-004", "error"), runner("roads", "map-005", "running")]);
+    world.bridges.set("roads", "inst-roads");
+    say("roads", "assistant", "Roads have enough contrast.");
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, width > 340 ? "/" : "/#/preview/atlas");
+    const preview = page.locator(".preview-run");
+    await preview.waitFor();
+    assert.match(await page.locator(".preview-body").innerText(), /Choose a survey[\s\S]*1\/6 committed/);
+    assert.match(await preview.innerText(), /EX 1.*RV 1/);
+    assert.match(await preview.innerText(), /Problems[\s\S]*Missing survey[\s\S]*Failed[\s\S]*Slow[\s\S]*Place labels/);
+    assert.doesNotMatch(await preview.innerText(), /Road colours|Release notes/);
+    if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}-summary-${width}.png` });
+    await preview.getByText("View ticket map").click();
+    const rows = preview.locator(".ticket-row");
+    const selected = preview.locator('.ticket-row[aria-expanded="true"]');
+    assert.deepEqual(await rows.evaluateAll(nodes => nodes.map(el => el.dataset.ticket)), ["map-002", "map-003", "map-004", "map-005"]);
+    assert.equal(await preview.locator(".ticket-steps").first().isVisible(), width > 340);
+    assert.match(await rows.nth(2).innerText(), /QA/);
+    if (width > 340) assert.deepEqual(await rows.first().locator(".ticket-steps > span").allTextContents(), ["", "", nerd.activeStep, ""]);
+    else assert.match(await rows.first().innerText(), /RV/);
+    await rows.first().click();
+    await page.keyboard.press("j");
+    assert.equal(await selected.getAttribute("data-ticket"), "map-003");
+    await page.keyboard.press("n");
+    assert.equal(await selected.getAttribute("data-ticket"), "map-004");
+    await page.keyboard.press("j");
+    assert.match(await preview.locator(".ticket-info").innerText(), /Checking contrast/);
+    if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}-map-${width}.png` });
+    await preview.getByRole("button", { name: /Committed/ }).click();
+    await preview.getByRole("button", { name: /Queued/ }).click();
+    await rows.first().click();
+    assert.match(await preview.locator(".ticket-info").innerText(), /a112fee/);
+    await rows.nth(4).click();
+    change(() => { tickets[4].title = "Street colours"; tickets.reverse(); world.sessions[0].updatedAt++; });
+    await selected.getByText("Street colours").waitFor();
+    assert.equal(await selected.getAttribute("data-ticket"), "map-005");
+    assert.equal(await preview.evaluate(el => el.scrollWidth > el.clientWidth), false);
+    await preview.getByText("Open runner").click();
+    await page.waitForURL("**/#/s/atlas/a/roads");
+    await page.getByRole("article").getByText("Roads have enough contrast.").waitFor();
+    assert.equal(await page.getByLabel("Reply").count(), 0);
+    if (width > 340) change(() => world.sessions.unshift(session("other", { status: "waiting", lastActivityAt: Date.now(), ...attention("question", "new", "Another request") })));
+    await page.locator(".back.up").click();
+    await selected.getByText("Street colours").waitFor();
+    assert.equal(await rows.count(), 6);
+    assert.ok(await selected.evaluate(el => el === document.activeElement));
+    await page.keyboard.press("Escape");
+    await preview.getByText("View ticket map").waitFor();
+    await page.getByLabel("Reply").fill("Use the latest survey");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await assertSoon(() => assert.deepEqual(sends(), ["send:atlas:send:Use the latest survey"]));
+    assert.deepEqual(world.opens, []);
+  }
+});
+
+check("ticket map scrolls between the band and dock and follows a ticket into Committed", async (page) => {
+  const tickets = Array.from({ length: 24 }, (_, i) => ({ id: `big-${i}`, title: `Zone ${i}`, state: "running", step: i % 2 ? "EX" : "RV", since: Date.now() }));
+  reset([session("a", { status: "waiting", ...attention("question", "r1", "Which layout?"), orchestration: { ticketIds: tickets.map(t => t.id) },
+    lens: { run: { label: "RUN", tickets, stepOrder: ["EX", "RV"], nodes: [] } } }), session("old", { parentId: "a", kind: "subagent", status: "stopped",
+    workflow: { ...FLOW(1), ticketId: "big-21" } })]);
+  world.pending.set("a", [QUESTION]);
+  await page.setViewportSize({ width: 340, height: 700 });
+  await open(page, "/#/preview/a");
+  const preview = page.locator(".preview-run");
+  const answer = page.getByRole("radio", { name: /Bubbles/ });
+  await answer.check();
+  assert.match(await preview.innerText(), /EX 12.*RV 12/);
+  await preview.getByText("View ticket map").click();
+  await preview.locator(".ticket-row").first().click();
+  const selected = preview.locator('.ticket-row[aria-expanded="true"]');
+  for (const [key, n] of [["j", 21], ["k", 20]]) {
+    for (let i = 0; i < n; i++) await page.keyboard.press(key);
+    assert.equal(await selected.evaluate(el => el === document.activeElement && el.getBoundingClientRect().top >= document.querySelector(".preview-band").getBoundingClientRect().bottom
+      && el.getBoundingClientRect().bottom <= document.querySelector(".preview-dock").getBoundingClientRect().top), true, key);
+    if (key === "j") {
+      assert.match(await preview.locator(".ticket-info").innerText(), /Runner stopped/);
+      assert.equal(await preview.getByText("Open runner").count(), 0);
+    }
+  }
+  change(() => { Object.assign(tickets[1], { state: "committed", commit: "df234ac" }); world.sessions[0].updatedAt++; });
+  await preview.locator(".ticket-info").getByText(/df234ac/).waitFor();
+  assert.equal(await selected.getAttribute("data-ticket"), "big-1");
+  await preview.getByRole("button", { name: /^Committed \(1\)/ }).click();
+  assert.equal(await preview.locator(".ticket-row").count(), 23);
+  assert.equal(await answer.isChecked(), true);
+});
+
 check("preview keeps an answer, highlights planning and prioritizes a blocker", async (page) => {
   const progress = { goal: "Explain the view", done: "Compared screenshots", next: "Try closing the legend", updatedAt: 1 };
   reset([session("a", { context: { version: 1, updatedAt: 1, progress } })]);

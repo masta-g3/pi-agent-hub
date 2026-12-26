@@ -19,6 +19,7 @@ import type { NewSessionDialog, RepoPickerDialog } from "./new-session-dialog.js
 import type { ThemeDialog, ThemeDialogInput } from "./theme-dialog.js";
 import type { PhoneInboxDialog } from "./phone-inbox-dialog.js";
 import type { MessageForkDialog, MessageForkResult } from "./message-fork-dialog.js";
+import type { TicketMapDialog } from "./ticket-map-dialog.js";
 import type { ForkLinksDialog } from "./fork-links-dialog.js";
 import type { WaitingDialog } from "./waiting-dialog.js";
 import type { HistoricalForkInput, StartedFork } from "../app/session-lifecycle.js";
@@ -203,7 +204,7 @@ export interface SessionsViewActions {
   terminalRows?: () => number;
 }
 
-export type SessionDialog = { kind: "usage" } | { kind: "help" } | CommandPaletteDialog | PromptDialog | FormDialog | ConfirmDialog | ArchiveDialog | LaterDialog | PickerDialog | NewSessionDialog | RepoPickerDialog | FavoritesDialog | ThemeDialog | PhoneInboxDialog | MessageForkDialog | ForkLinksDialog | WaitingDialog;
+export type SessionDialog = { kind: "usage" } | { kind: "help" } | CommandPaletteDialog | PromptDialog | FormDialog | ConfirmDialog | ArchiveDialog | LaterDialog | PickerDialog | NewSessionDialog | RepoPickerDialog | FavoritesDialog | ThemeDialog | PhoneInboxDialog | MessageForkDialog | TicketMapDialog | ForkLinksDialog | WaitingDialog;
 
 export interface DialogContext {
   viewport: { width: number; height?: number };
