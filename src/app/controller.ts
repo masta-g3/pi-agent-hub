@@ -12,7 +12,7 @@ import { createSessionTreeIndex, orderedSessionRows, isSubagentSession, sessionC
 import { readPiSessionName } from "../core/pi-session-name.js";
 import { effectiveSnooze, outstandingAttention, readRequestId, validSnooze } from "../core/unread.js";
 import { applyComputedStatus, computeStatus, isFreshHeartbeat, markAcknowledged, markInteracted, readHeartbeat } from "../core/status.js";
-import { killSession, realTmuxExec, sessionPresence, sessionPresenceSnapshot, type TmuxExec, type TmuxPresence, type TmuxPresenceResult } from "../core/tmux.js";
+import { KILL_BATCH, killSessionBatch, realTmuxExec, sessionPresence, sessionPresenceSnapshot, type TmuxExec, type TmuxPresence, type TmuxPresenceResult } from "../core/tmux.js";
 import type { SessionsRegistry, ManagedSession, RuntimeSession, PiAgentHubContextV1, SessionSnooze, RuntimeStatusEvidence, SessionBucket, SessionClosure, WorkflowModeDisplay, WorktreeLifecycleSnapshot } from "../core/types.js";
 import { observeSessions, type HeartbeatCache, type SessionObservation } from "./session-observation.js";
 import { identifySession } from "./session-interaction.js";
@@ -498,39 +498,49 @@ export class SessionsController {
   }
 
   /**
-   * Runs after the archive is saved. Each kill rechecks the exact child under the registry lock, where
-   * pi-tmux-subagents also marks a resumed child `starting`, so a child that started again is left alone.
-   * A child whose fresh heartbeat says it is working again is left alone too. The archive is already saved, so a
-   * failed kill never fails it: a child gone anyway counts as closed, one still there keeps its row and stays in the undo.
+   * Runs after the archive is saved. Each batch rechecks its exact children under the registry lock, where
+   * pi-tmux-subagents also marks a resumed child `starting`, and kills them before releasing it, so a child that
+   * started again is left alone. A child whose fresh heartbeat says it is working again is left alone too. A failed
+   * batch retries each child alone, with its own recheck. The archive is already saved, so a failed kill never fails
+   * it: a child gone anyway counts as closed, one still there keeps its row and stays in the undo.
    * Closed children leave the change, so its undo never refuses because their rows were pruned.
    */
   private async closeDeadSubagents(change: RegistryChange, dead: readonly ManagedSession[]): Promise<RegistryChange> {
+    if (!dead.length) return change;
     const closed = new Set<string>();
-    for (const child of dead) {
-      const target = `=${child.tmuxSession}`;
+    const close = async (batch: readonly ManagedSession[]): Promise<void> => {
       try {
-        const presence = await this.presence(target, this.tmux);
-        // Gone on its own: the next refresh prunes its row, so the undo must not name it.
-        if (presence === "missing") closed.add(child.id);
-        if (presence !== "present") continue;
-        await withRegistryLock(async () => {
-          const latest = (await loadRegistry()).sessions.find((session) => session.id === child.id);
-          if (!latest || latest.tmuxSession !== child.tmuxSession || latest.parentId !== child.parentId || !isDeadSubagent(latest)) return;
-          const heartbeat = await readHeartbeat(child.id);
-          if (isFreshHeartbeat(heartbeat, Date.now()) && heartbeat.state !== "error") return;
+        const retry = await withRegistryLock(async () => {
+          const ready = await stillDeadSubagents(batch);
           try {
-            await killSession(target, this.tmux);
+            await killSessionBatch(ready.map((child) => child.tmuxSession), this.tmux);
           } catch {
-            if (await this.presence(target, this.tmux) !== "missing") return;
+            const left = await this.childPresence(ready);
+            for (const child of ready) if (left.get(child.tmuxSession) === "missing") closed.add(child.id);
+            return ready.length > 1 ? ready.filter((child) => left.get(child.tmuxSession) === "present") : [];
           }
-          closed.add(child.id);
+          for (const child of ready) closed.add(child.id);
+          return [];
         });
+        for (const child of retry) await close([child]);
       } catch {
-        // Cleanup after a saved archive: the child stays as it was, its row keeps its tmux session and the undo names it.
+        // Cleanup after a saved archive: the children stay as they were, their rows keep their tmux sessions and the undo names them.
       }
-    }
+    };
+    const found = await this.childPresence(dead);
+    // Gone on its own: the next refresh prunes its row, so the undo must not name it.
+    for (const child of dead) if (found.get(child.tmuxSession) === "missing") closed.add(child.id);
+    const present = dead.filter((child) => found.get(child.tmuxSession) === "present");
+    for (let at = 0; at < present.length; at += KILL_BATCH) await close(present.slice(at, at + KILL_BATCH));
     if (!closed.size) return change;
     return { before: change.before.filter((session) => !closed.has(session.id)), after: change.after.filter((session) => !closed.has(session.id)) };
+  }
+
+  /** One tmux list for all of them, or one injected answer each. */
+  private async childPresence(children: readonly ManagedSession[]): Promise<Map<string, TmuxPresence>> {
+    if (this.presence !== sessionPresence) return new Map(await Promise.all(children.map(async (child) => [child.tmuxSession, await this.presence(`=${child.tmuxSession}`, this.tmux)] as const)));
+    const found = await this.presenceSnapshot(children.map((child) => child.tmuxSession));
+    return new Map([...found].map(([name, { presence }]) => [name, presence]));
   }
 
   /**
@@ -743,6 +753,23 @@ const isDeadSubagent = (session: ManagedSession) => isSubagentSession(session) &
 
 function deadSubagents(sessions: ManagedSession[], parentId: string): ManagedSession[] {
   return createSessionTreeIndex(sessions).descendants(parentId).filter(isDeadSubagent);
+}
+
+/** The children whose latest row and heartbeat still say failed or stopped; call it under the registry lock. */
+async function stillDeadSubagents(children: readonly ManagedSession[]): Promise<ManagedSession[]> {
+  const rows = new Map((await loadRegistry()).sessions.map((session) => [session.id, session]));
+  const dead = await Promise.all(children.map(async (child) => {
+    const latest = rows.get(child.id);
+    if (!latest || latest.tmuxSession !== child.tmuxSession || latest.parentId !== child.parentId || !isDeadSubagent(latest)) return false;
+    try {
+      const heartbeat = await readHeartbeat(child.id);
+      return !isFreshHeartbeat(heartbeat, Date.now()) || heartbeat.state === "error";
+    } catch {
+      // Its state is unknown: this child stays, the others still close.
+      return false;
+    }
+  }));
+  return children.filter((_, index) => dead[index]);
 }
 
 function expiredArchivedCascadeIds(

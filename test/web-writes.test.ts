@@ -49,7 +49,8 @@ async function withWeb(sessions: ManagedSession[], fn: (world: World) => Promise
   const staticDir = join(root, "static");
   await mkdir(staticDir);
   await writeFile(history, "{}\n", "utf8");
-  const bin = await fakeBin(root, { tmux: loggingTmux(log) });
+  const listed = sessions.map((item) => `${item.tmuxSession}\\t\\t\\n`).join("");
+  const bin = await fakeBin(root, { tmux: loggingTmux(log, `[ "$1" = "list-sessions" ] && printf '${listed}'\n`) });
   const restore = overrideEnv({ PI_AGENT_HUB_DIR: join(root, "hub"), PATH: pathWith(bin) });
   const world = { log: () => readFile(log, "utf8").catch(() => ""), clock: 1_000_000, presence, edits: [] as HistoricalForkInput[] } as World;
   const once = async (key: "beforeQueued" | "beforeApp") => { const hook = world[key]; world[key] = undefined; await hook?.(); };
@@ -275,7 +276,7 @@ test("the web's Archive ends failed and stopped subagents only, and its Undo sti
     await updateRegistry((registry) => ({ ...registry, sessions: registry.sessions.map((item) => item.id === "stop" ? { ...item, status: "stopped" as const } : item) }));
     const archived = await world.post("/api/sessions/s1/archive", { piSessionId: "pi-1", section: "active" });
     assert.equal(archived.body.status, "accepted");
-    const kills = (await world.log()).split("\n").filter((line) => line.startsWith("kill-session"));
+    const kills = (await world.log()).split(/\n| ; /u).filter((line) => line.startsWith("kill-session"));
     assert.deepEqual(kills, ["kill-session -t =pi-agent-hub-err", "kill-session -t =pi-agent-hub-stop"]);
     assert.equal((await world.post("/api/undo", { token: archived.body.undo.token })).body.status, "accepted");
     assert.equal((await loadRegistry()).sessions.find((item) => item.id === "s1")!.bucket, undefined);

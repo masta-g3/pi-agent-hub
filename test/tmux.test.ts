@@ -6,7 +6,7 @@ import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { darkTmuxChrome } from "../src/core/chrome.js";
-import { attachSessionCommand, cliTuiCommand, configureDashboardStatusBar, configureManagedSessionStatusBar, currentTmuxContext, currentTmuxSession, displayClientMessage, inspectSidebarReturnBinding, inspectSwitchReturnBinding, installSidebarReturnBinding, killPane, listSessions, inspectWindow, listTmuxClients, presizeSessionWindow, reconcileSidebarReturnBinding, removeSidebarReturnBinding, resetSessionWindowSize, resizePaneWidth, restoreSwitchReturnBinding, selectPane, sessionPresence, sessionPresenceSnapshot, setDashboardMouse, setSessionAttentionCount, setSessionAttentionCounts, setSessionStatusBarVisible, setPaneSlot, setPaneTitle, setWindowPaneBorderStatus, shellQuote, splitPaneAttach, splitWindowAttach, switchClient, switchClientTo, switchClientWithReturn, type TmuxExec } from "../src/core/tmux.js";
+import { attachSessionCommand, cliTuiCommand, configureDashboardStatusBar, configureManagedSessionStatusBar, currentTmuxContext, currentTmuxSession, displayClientMessage, inspectSidebarReturnBinding, inspectSwitchReturnBinding, installSidebarReturnBinding, killPane, listSessions, inspectWindow, killSessions, listTmuxClients, presizeSessionWindow, reconcileSidebarReturnBinding, removeSidebarReturnBinding, resetSessionWindowSize, resizePaneWidth, restoreSwitchReturnBinding, selectPane, sessionPresence, sessionPresenceSnapshot, setDashboardMouse, setSessionAttentionCount, setSessionAttentionCounts, setSessionStatusBarVisible, setPaneSlot, setPaneTitle, setWindowPaneBorderStatus, shellQuote, splitPaneAttach, splitWindowAttach, switchClient, switchClientTo, switchClientWithReturn, type TmuxExec } from "../src/core/tmux.js";
 import { runTmuxChain } from "./fixtures/tmux-chain.js";
 import type { CommandResult } from "../src/core/types.js";
 
@@ -322,6 +322,51 @@ test("setSessionAttentionCounts chains every write and falls back per session wh
     ["set-option", "-t", "pi-agent-hub-gone", "@pi_hub_needs", "1"],
     ["set-option", "-t", "pi-agent-hub-api", "@pi_hub_needs", "1"],
   ]);
+});
+
+/** A tmux server holding `live`; a kill of a name in `stuck` fails and leaves it. */
+function killTmux(live: Set<string>, stuck: readonly string[] = []) {
+  return fakeTmux(({ args }) => {
+    if (args[0] === "list-sessions") return { stdout: [...live].map((name) => `${name}\t\t\n`).join(""), stderr: "" };
+    const name = args[2]!.slice(1);
+    if (!args[2]!.startsWith("=")) throw new Error(`not an exact target: ${args[2]}`);
+    if (stuck.includes(name)) throw new Error("server busy");
+    if (args[0] === "has-session" ? !live.has(name) : !live.delete(name)) throw new Error(`can't find session: ${name}`);
+    return { stdout: "", stderr: "" };
+  });
+}
+
+test("killSessions ends the exact sessions that exist with one list and one kill command", async () => {
+  const live = new Set(["pi-agent-hub-a", "pi-agent-hub-b", "pi-agent-hub-gone-longer"]);
+  const exec = killTmux(live);
+  await killSessions(["pi-agent-hub-a", "pi-agent-hub-gone", "pi-agent-hub-b"], undefined, exec);
+  assert.deepEqual([...live], ["pi-agent-hub-gone-longer"]);
+  assert.deepEqual(exec.calls.slice(1).map((call) => call.args), [["kill-session", "-t", "=pi-agent-hub-a", ";", "kill-session", "-t", "=pi-agent-hub-b"]]);
+});
+
+test("killSessions tries every session when one cannot be ended, then reports it", async () => {
+  const live = new Set(["a", "b", "c"]);
+  await assert.rejects(killSessions(["a", "b", "c"], undefined, killTmux(live, ["b"])), /server busy/);
+  assert.deepEqual([...live], ["b"]);
+});
+
+test("killSessions keeps each command under tmux's 16 KB limit with 500 long names", async () => {
+  const names = Array.from({ length: 500 }, (_, index) => `pi-agent-hub-${String(index).padStart(127, "0")}`);
+  const live = new Set(names);
+  const exec = killTmux(live);
+  await killSessions(names, undefined, exec);
+  assert.equal(live.size, 0);
+  assert.equal(exec.calls.length, 6);
+  for (const { args } of exec.calls) assert.ok(args.reduce((bytes, arg) => bytes + arg.length + 1, 0) < 16_384);
+});
+
+test("killSessions kills nothing when presence is unknown or the check refuses", async () => {
+  const unknown = fakeTmux(() => { throw new Error("permission denied"); });
+  await assert.rejects(killSessions(["a"], undefined, unknown), /permission denied/);
+  assert.deepEqual(unknown.calls.map((call) => call.args[0]), ["list-sessions"]);
+  const live = new Set(["a", "b"]);
+  await assert.rejects(killSessions(["a", "b"], async () => { throw new Error("changed"); }, killTmux(live)), /changed/);
+  assert.equal(live.size, 2);
 });
 
 test("setSessionAttentionCount sets or unsets the session request count", async () => {

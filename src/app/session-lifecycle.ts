@@ -18,7 +18,7 @@ import { nextUpdatedAt } from "../core/session-version.js";
 import { nameCommandPath } from "../core/name-command.js";
 import { nextOrderInGroup } from "../core/session-order.js";
 import { isSubagentSession, sessionCascadeIds } from "../core/session-tree.js";
-import { configureManagedSessionStatusBar, EXIT_STATUS_OPTION, killSession, newSession, sessionExists, shellQuote, type TmuxExec } from "../core/tmux.js";
+import { configureManagedSessionStatusBar, EXIT_STATUS_OPTION, killSession, killSessions, newSession, sessionExists, shellQuote, type TmuxExec } from "../core/tmux.js";
 import { loadManagedSessionTheme } from "../tui/theme.js";
 import type { ManagedSession, ManagedWorktree, SessionsRegistry, WorktreeLifecycleOutcome, WorktreeLifecycleRepository, WorktreeLifecycleSnapshot } from "../core/types.js";
 import { validForkText } from "../core/conversation.js";
@@ -655,13 +655,10 @@ export function resolveSession(registry: import("../core/types.js").SessionsRegi
   return session;
 }
 
-/** With `expected`, the parent `expected.id` is checked again inside the final registry update, so a replaced or starting row keeps its row, workspace and files. */
+/** With `expected`, the parent `expected.id` is checked again right before each kill command and inside the final registry update, so a replaced or starting row keeps its row, workspace and files. */
 export async function removeSessions(sessions: ManagedSession[], path: string, env: NodeJS.ProcessEnv, expected?: ExpectedSession & { id: string }): Promise<void> {
   const ids = new Set(sessions.map((session) => session.id));
-  for (const item of sessions) {
-    const tmux = tmuxTarget(item.tmuxSession, expected);
-    if (await sessionExists(tmux)) await killSession(tmux);
-  }
+  await killSessions(sessions.map((item) => item.tmuxSession), expected && (async () => assertExpectedSession(await loadRegistry(path), expected.id, expected, true)));
   if (!expected) for (const item of sessions) await removeMultiRepoWorkspace(item, env);
   await updateRegistry((latest) => {
     if (expected) assertExpectedSession(latest, expected.id, expected, true);

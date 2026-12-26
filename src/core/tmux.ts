@@ -115,6 +115,45 @@ export async function killSession(name: string, exec: TmuxExec = realTmuxExec): 
   await exec.exec("tmux", ["kill-session", "-t", name]);
 }
 
+/** Kills in one tmux process: tmux refuses a command line over 16 KB, which 100 names of 140 characters stay under. */
+export const KILL_BATCH = 100;
+
+/** Kills up to `KILL_BATCH` exact names in one tmux process. The first failure stops the rest, so the caller retries each alone. */
+export async function killSessionBatch(names: readonly string[], exec: TmuxExec = realTmuxExec): Promise<void> {
+  if (names.length) await exec.exec("tmux", chainCommands(names.map((name) => ["kill-session", "-t", `=${name}`])));
+}
+
+/**
+ * Ends every named session that exists. Throws before any kill when tmux cannot say which exist, and after trying
+ * them all when one could not be ended. `check` runs right before every kill command and refuses it by throwing.
+ */
+export async function killSessions(names: readonly string[], check?: () => Promise<void>, exec: TmuxExec = realTmuxExec): Promise<void> {
+  if (!names.length) return;
+  const found = await sessionPresenceSnapshot(names, exec);
+  const unknown = [...found.values()].find((item) => item.presence === "unknown");
+  if (unknown) throw new Error(unknown.error);
+  const present = [...found.keys()].filter((name) => found.get(name)!.presence === "present");
+  const failures: unknown[] = [];
+  for (let at = 0; at < present.length; at += KILL_BATCH) {
+    const batch = present.slice(at, at + KILL_BATCH);
+    await check?.();
+    try {
+      await killSessionBatch(batch, exec);
+    } catch {
+      for (const name of batch) {
+        await check?.();
+        try {
+          await killSession(`=${name}`, exec);
+        } catch (error) {
+          // Already ended by the chain, or on its own.
+          if (await sessionPresence(`=${name}`, exec) !== "missing") failures.push(error);
+        }
+      }
+    }
+  }
+  if (failures.length) throw failures[0];
+}
+
 export async function switchClient(name: string, exec: TmuxExec = realTmuxExec): Promise<void> {
   await exec.exec("tmux", ["switch-client", "-t", name]);
 }

@@ -82,6 +82,7 @@ Use this section while developing. Move entries into a versioned section before 
 - Conversation (`c`) scrolls and refreshes without wrapping every loaded message again, so long, formatted conversations respond at once.
 - With Hub installed by `npm install -g`, managed sessions start faster and each uses about 75 MB less memory: the extension reuses the running Pi instead of loading the copy installed beside Hub.
 - An open conversation, on the web or with `c`, no longer makes Pi work through the whole conversation at each check, so a session with thousands of messages stays responsive. Run `/reload` in existing sessions to use it.
+- Delete and Archive finish faster for a session with many subagents: their tmux sessions end together instead of one by one.
 - Removed unused public exports `McpTool`, `PiToolDefinition`, `buildPiCommand`, `sessionDir`, `tmuxMissing`, and `mcpCatalogPath`; removed the unused singular worktree-removal wrapper. The SemVer decision for the narrowed package surface remains deferred to publishing.
 
 ### Fixed
