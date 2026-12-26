@@ -12,6 +12,7 @@ Goal: Hub tells the truth about failed and cut-off turns, and replying takes les
 | feedback-004 | Model panel: search at once, most used first | |
 | feedback-005 | Running calls show their elapsed time | feedback-001 |
 | feedback-006 | The overview reads in time order, with ages | feedback-001, feedback-002 |
+| feedback-007 | Web questions and answers get a careful redesign; the user approves a mockup before it is built | feedback-001, feedback-002 |
 
 Already done: queued messages expand in the web preview (`4095650`). The `/session-name-refresh` button was an entry in the user's own `config.json`; it was removed there, with no code change.
 
@@ -23,6 +24,8 @@ Already done: queued messages expand in the web preview (`4095650`). The `/sessi
 - Model panel: search always visible over every model; current first, then most used in 30 days; no usage data keeps today's order; the phone keyboard does not open by itself.
 - History: this session's messages; Up at the start of the box, Down returns to the unsent draft; multi-line caret movement and the skill list keep their arrows; no new phone button.
 - Overview (web): You and Agent in real time order, oldest first, each with an age; then Now, only while the agent works, with the step note under it; then the queued messages. Stopped: no Now, and the step note moves to Details. Requests and questions still lead. Long messages stay folded so Now stays visible. Dashboard card: layout kept, same ages, and a message older than the user's is labelled EARLIER, not SAID.
+- Overview example from the user, 2026-12-26: the run goal and the agent's latest message showed one after the other at the top with no labels, so the second did not read as the agent's answer. Every text there names what it is: `Goal`, `Agent`, `You`.
+- Question design (feedback-007): designed and built by GPT-6.3 Astra (`openai-codex/gpt-6.3-astra`). No build before the user approves the mockup.
 
 ## Limits while the user is away
 
