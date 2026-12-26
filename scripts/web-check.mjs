@@ -1872,14 +1872,14 @@ check("a palette session, a link, a notification, a board card and Open parent a
   await tap(page, alertUrl("b", "pi-b", "rb"));
   await page.waitForURL(/#\/preview\/b$/u);
   await markReadStays(page, "#/preview/b", "notification");
-  // A board card opens the conversation.
+  // A board card.
   reset([...QUEUE(), ...BOARD_FLEET().map((row) => row.id === "notes" ? { ...row, status: "waiting", ...attention("ready", "rn", "Notes done") } : row)]);
   world.undoable = true;
   await page.setViewportSize({ width: 810, height: 900 });
   await open(page, "/#/board");
   await lanes(page).nth(1).getByText("Project Notes").click();
-  await page.waitForURL(/#\/s\/notes$/u);
-  await markReadStays(page, "#/s/notes", "board card");
+  await page.waitForURL(/#\/board\/notes$/u);
+  await markReadStays(page, "#/board/notes", "board card");
   // Open parent, from a subagent reached from a queued conversation: Back's entry leaves the queue.
   await page.setViewportSize(VIEWPORT);
   reset([session("a", { title: "Parent", status: "waiting", ...attention("ready", "ra", "Parent done"), lastActivityAt: 30 }), ...KIDS(), session("b", { title: "Other", status: "waiting", ...attention("ready", "rb", "Other done") })]);
@@ -6000,10 +6000,10 @@ check("dialogs: Board cards and Usage use paper in both schemes, with no request
   world.usage = USAGE_DATA();
   for (const scheme of ["light", "dark"]) {
     await inScheme(page, scheme, async (view) => {
-      await open(view, "/#/board");
-      await view.locator(".board .row").first().waitFor();
+      await open(view, "/#/board/spec");
+      await view.locator('.board .row-main[aria-current="page"]').waitFor();
       const paper = await resolved(view, "--paper");
-      assert.ok(await view.locator(".board .row").evaluateAll((rows, bg) => rows.every((row) => getComputedStyle(row).backgroundColor === bg && getComputedStyle(row).borderLeftWidth === "0px"), paper));
+      assert.ok(await view.locator('.board .row:not(:has([aria-current]))').evaluateAll((rows, bg) => rows.every((row) => getComputedStyle(row).backgroundColor === bg && getComputedStyle(row).borderLeftWidth === "0px"), paper));
       await open(view, "/#/usage");
       await usage(view).locator(".usage-bars").waitFor();
       assert.equal(await usage(view).evaluate((el) => getComputedStyle(el).backgroundColor), paper);
@@ -7214,7 +7214,7 @@ check("a micro row opens its subagent without a stamp, and Open parent stamps th
   await assertSoon(() => assert.deepEqual(world.opens, ["p:pi-p"]));
 });
 
-check("a palette session entry and Next select previews; a board card stamps once; an unlisted fork is not stamped", async (page) => {
+check("a palette session entry, Next and a board card select previews; Conversation stamps once; an unlisted fork is not stamped", async (page) => {
   reset([session("a", { title: "Auth fix" }), session("b", { title: "Billing" }), session("q", { title: "First ask", status: "waiting", ...attention("ready", "r1", "One") })]);
   await openSession(page, "a");
   assert.deepEqual(world.opens, [], "a restored URL does not stamp");
@@ -7231,7 +7231,10 @@ check("a palette session entry and Next select previews; a board card stamps onc
   reset(BOARD_FLEET());
   await page.setViewportSize({ width: 810, height: 900 });
   await open(page, "/#/board");
-  await lanes(page).nth(1).getByText("Project Notes").click();
+  await cardOf(page, "Project Notes").click();
+  await page.locator(".preview-band .band-name", { hasText: "Project Notes" }).waitFor();
+  assert.deepEqual(world.opens, [], "a card does not stamp");
+  await conversationKey(page).click();
   await page.locator(".chat-band .band-name", { hasText: "Project Notes" }).waitFor();
   await assertSoon(() => assert.deepEqual(world.opens, ["notes:pi-notes"]));
 
@@ -8843,10 +8846,13 @@ const BOARD_FLEET = () => [
   session("slow", { title: "Slow Counter", group: "beta", status: "running", cwd: "/src/web", activity: { current: { tool: "bash", detail: "sleep 5", at: 1 } } }),
 ];
 const lanes = (page) => page.locator(".board .lane");
-// What the heading shows: columns name the step, stacked lanes its short.
-const laneHeads = (page) => page.locator(".board .lane-head").evaluateAll((heads) => heads.map((head) => head.innerText.replace(/\s+/gu, " ").trim()));
+const cardOf = (page, title) => page.locator(".board .row-main", { has: page.locator(".title", { hasText: title }) });
+/** Each visible heading: the step and its count, then its signals by name. */
+const laneHeads = (page) => page.locator(".board .lane-head:visible").evaluateAll((heads) => heads.map((head) => [`${head.querySelector(".lane-title").textContent} ${head.querySelector(".tier-count").textContent}`,
+  ...[...head.querySelectorAll(".lane-signal")].map((el) => el.getAttribute("aria-label"))].join(", ")));
+const laneBoxes = (page) => page.locator(".board .lanes > .lane").evaluateAll((all) => all.map((lane) => { const { left, top, width } = lane.getBoundingClientRect(); return [left, top, width].map(Math.round); }));
 
-check("S shows the board: lanes as columns from 1200 with counts and an empty lane's heading; a card opens its session and Back returns", async (page) => {
+check("S shows the board: an equal column per step, empty ones included, Other active across under them; a card shows beside it and Conversation opens it", async (page) => {
   await desktop(page, async (wide) => {
     reset(BOARD_FLEET());
     await wide.setViewportSize({ width: 1440, height: 900 });
@@ -8855,28 +8861,432 @@ check("S shows the board: lanes as columns from 1200 with counts and an empty la
     await wide.keyboard.press("S");
     await lanes(wide).first().waitFor();
     assert.equal(new URL(wide.url()).hash, "#/board");
-    assert.deepEqual(await laneHeads(wide), ["Plan 1", "Execute 2", "Review 0", "Other active 1"]);
+    assert.deepEqual(await laneHeads(wide), ["Plan 1, 1 running", "Execute 2, 1 request", "Review 0", "Other active 1, 1 running"]);
     assert.equal(await wide.locator("#side").isVisible(), false, "the list pane hides while the board shows");
-    // Columns across the width; the empty lane is narrower.
-    const boxes = await lanes(wide).evaluateAll((all) => all.map((lane) => lane.getBoundingClientRect()));
-    assert.ok(boxes.every((box, index) => index === 0 || Math.abs(box.top - boxes[0].top) < 2), "one row of columns");
-    assert.ok(boxes[2].width < boxes[1].width * 0.75, `an empty lane keeps its heading at half width: ${boxes[2].width} vs ${boxes[1].width}`);
+    const boxes = await laneBoxes(wide);
+    assert.equal(boxes.length, 3);
+    assert.ok(boxes.every(([, top, width]) => top === boxes[0][1] && Math.abs(width - boxes[0][2]) <= 1), `equal columns in a row: ${JSON.stringify(boxes)}`);
+    const other = await wide.locator(".lane.other").boundingBox();
+    assert.ok(other.y > boxes[0][1] && other.width > boxes[0][2] * 3, "Other active spans the board under the columns");
     // The parent's status line may name its subagent; no card or micro row is one.
     assert.equal(await wide.locator(".board .row .title", { hasText: "helper-notes" }).count() + await wide.locator(".board .micro").count(), 0, "no subagent card");
-    // A card is the list row without its step; it keeps a state glyph, ⚑ for a ready request.
-    assert.equal(await lanes(wide).nth(1).locator(".head > .step").count(), 0);
+    assert.equal(await lanes(wide).nth(1).locator(".head > .step").count(), 0, "the lane names the step");
     assert.equal(await lanes(wide).first().locator(".head > .glyph").first().textContent(), nerd.running);
-    await lanes(wide).nth(1).locator(".gsub").first().waitFor();
-    await lanes(wide).nth(1).getByText("Project Notes").click();
-    await wide.locator(".chat-band .band-name", { hasText: "Project Notes" }).waitFor();
-    await wide.goBack();
-    await lanes(wide).first().waitFor();
-    assert.equal(new URL(wide.url()).hash, "#/board");
-    // S again returns to where the board was opened from.
+    assert.equal(await cardOf(wide, "Project Notes").locator(".project").textContent(), "beta", "each card names its project");
+    // The step empties and fills: no column moves.
+    change(() => { world.sessions = world.sessions.map((row) => row.id === "spec" ? { ...row, workflow: { ...FLOW(2), updatedAt: 2 } } : row); });
+    await assertSoon(async () => assert.deepEqual(await laneHeads(wide), ["Plan 0", "Execute 2, 1 request", "Review 1, 1 running", "Other active 1, 1 running"]));
+    assert.deepEqual(await laneBoxes(wide), boxes);
+    // S again returns to where the board was opened from, also from a chosen card.
+    await cardOf(wide, "Project Notes").click();
+    await wide.waitForURL(/#\/board\/notes$/u);
     await wide.keyboard.press("S");
     await wide.locator("#side .band-title").waitFor();
     assert.equal(await lanes(wide).count(), 0);
   });
+});
+
+check("a card chosen on the board shows beside it without an acknowledgement or a move; Esc, Back and a reload keep the order of screens", async (page) => {
+  await desktop(page, async (wide) => {
+    reset(BOARD_FLEET());
+    say("notes", "assistant", "Notes so far");
+    await wide.setViewportSize({ width: 1440, height: 900 });
+    await open(wide);
+    await wide.locator("#side .band-title").waitFor();
+    await wide.keyboard.press("S");
+    // With nothing chosen the pane holds the first request, as the inbox's does, and chooses nothing.
+    await wide.locator(".board-pane .preview-band .band-name", { hasText: "Pick Format" }).waitFor();
+    assert.equal(await wide.locator('.board [aria-details="request-pane"] .title').textContent(), "Pick Format");
+    const order = await wide.locator(".board .title").allTextContents();
+    const boxes = await laneBoxes(wide);
+    const length = await wide.evaluate(() => history.length);
+    await cardOf(wide, "Project Notes").click();
+    await wide.waitForURL(/#\/board\/notes$/u);
+    const shown = wide.locator(".board-pane .preview-band .band-name");
+    await shown.filter({ hasText: "Project Notes" }).waitFor();
+    assert.equal(await cardOf(wide, "Project Notes").getAttribute("aria-current"), "page");
+    await cardOf(wide, "Spec web").click();
+    await shown.filter({ hasText: "Spec web" }).waitFor();
+    assert.equal(await wide.evaluate(() => history.length), length + 1, "the first choice adds one entry, the next replaces it");
+    await wide.waitForTimeout(200);
+    assert.deepEqual([world.calls, world.opens], [[], []], "nothing read, opened or stamped");
+    assert.deepEqual([await wide.locator(".board .title").allTextContents(), await laneBoxes(wide)], [order, boxes]);
+    await wide.reload();
+    await shown.filter({ hasText: "Spec web" }).waitFor();
+    await lanes(wide).first().waitFor();
+    // Esc and Back both lead to the plain board; the next Esc leaves it.
+    await wide.keyboard.press("Escape");
+    await wide.waitForURL(/#\/board$/u);
+    await cardOf(wide, "Project Notes").click();
+    await wide.waitForURL(/#\/board\/notes$/u);
+    await wide.goBack();
+    await wide.waitForURL(/#\/board$/u);
+    // A double-click opens the conversation; Back returns to the board with that card.
+    await cardOf(wide, "Project Notes").dblclick();
+    await wide.locator(".chat-band .band-name", { hasText: "Project Notes" }).waitFor();
+    await assertSoon(() => assert.deepEqual(world.opens, ["notes:pi-notes"]));
+    await wide.goBack();
+    await wide.waitForURL(/#\/board\/notes$/u);
+    await shown.filter({ hasText: "Project Notes" }).waitFor();
+    assert.equal(await cardOf(wide, "Project Notes").getAttribute("aria-current"), "page");
+    // So does Enter on the chosen card.
+    await cardOf(wide, "Project Notes").press("Enter");
+    await wide.waitForURL(/#\/s\/notes$/u);
+    await wide.goBack();
+    await shown.filter({ hasText: "Project Notes" }).waitFor();
+    await wide.keyboard.press("Escape");
+    await wide.waitForURL(/#\/board$/u);
+    await wide.keyboard.press("Escape");
+    await wide.locator("#side .band-title").waitFor();
+    // A direct address has no board entry under it: Esc still leads to the board, then the list.
+    await open(wide, "/#/board/spec");
+    await shown.filter({ hasText: "Spec web" }).waitFor();
+    await wide.keyboard.press("Escape");
+    await wide.waitForURL(/#\/board$/u);
+    await wide.keyboard.press("Escape");
+    await wide.locator("#side .band-title").waitFor();
+    // A chosen session that leaves the fleet leaves the board as it is.
+    await open(wide, "/#/board/spec");
+    await shown.filter({ hasText: "Spec web" }).waitFor();
+    change(() => { world.sessions = world.sessions.filter((row) => row.id !== "spec"); });
+    await wide.waitForURL(/#\/board$/u);
+    await cardOf(wide, "Project Notes").waitFor();
+  });
+});
+
+check("the board's keys: j and k in board order, h and l by step, ] the next request; Close leaves from a chosen card", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([...BOARD_FLEET(), session("late", { title: "Late ask", group: "beta", status: "waiting", workflow: FLOW(2), ...attention("ready", "r-late", "Done") }),
+      session("far", { title: "Far ask", group: "beta", status: "waiting", cwd: "/src/web", ...attention("blocked", "r-far", "Which key?") })]);
+    change(() => { world.sessions = world.sessions.map((row) => row.id === "notes" || row.id === "pick" ? { ...row, workflow: FLOW(2) } : row); });
+    await wide.setViewportSize({ width: 1440, height: 900 });
+    await open(wide);
+    await wide.locator("#side .band-title").waitFor();
+    await wide.keyboard.press("S");
+    await lanes(wide).first().waitFor();
+    const order = await wide.locator(".board .title").allTextContents();
+    const chosen = async () => (await wide.locator('.board [aria-current="page"] .title').allTextContents())[0];
+    const pressed = async (key, title) => { await wide.keyboard.press(key); await assertSoon(async () => assert.equal(await chosen(), title, `after ${key}`)); };
+    for (const title of order) await pressed("j", title);
+    await pressed("k", order.at(-2));
+    // Execute is empty: h and l pass over it, to the first card of a step.
+    const first = await wide.locator(".board .lane:has(.row)").evaluateAll((all) => all.map((lane) => lane.querySelector(".title").textContent));
+    assert.equal(first.length, 3);
+    await wide.keyboard.press("Escape");
+    await wide.waitForURL(/#\/board$/u);
+    for (const title of first) await pressed("l", title);
+    await pressed("l", first[2]);
+    await pressed("h", first[1]);
+    await pressed("h", first[0]);
+    const asks = await wide.locator(".board .row:has(.glyph.request) .title").allTextContents();
+    assert.equal(asks.length, 3);
+    for (const title of [...asks, asks[0]]) await pressed("]", title);
+    // A field keeps its letters.
+    await wide.locator(".board-pane").getByLabel("Reply").fill("");
+    await wide.locator(".board-pane").getByLabel("Reply").pressSequentially("jhl");
+    assert.equal(await chosen(), asks[0]);
+    assert.deepEqual([world.calls, world.opens], [[], []]);
+    await wide.getByRole("button", { name: "Close board" }).click();
+    await wide.locator("#side .band-title").waitFor();
+    assert.equal(new URL(wide.url()).hash.replace("#/", ""), "");
+  });
+});
+
+const historyBack = (page) => page.evaluate(() => history.back());
+/** A session as another device would park or remove it. */
+const parked = (id, bucket) => change(() => { world.sessions = world.sessions.map((row) => row.id === id ? { ...row, bucket, bucketChangedAt: Date.now() } : row); });
+const LONG_BOARD = () => [...BOARD_FLEET(), ...Array.from({ length: 9 }, (_, index) => session(`m${index}`, { title: `More ${index}`, group: "beta", workflow: FLOW(1) }))];
+
+check("a chosen card that leaves the board leaves its preview, by snapshot, address or Back, and keeps the draft and the answer begun; a filter does neither", async (page) => {
+  await desktop(page, async (wide) => {
+    const shown = wide.locator(".board-pane .preview-band .band-name");
+    await wide.setViewportSize({ width: 1440, height: 900 });
+    for (const bucket of ["backlog", "archived"]) {
+      reset(BOARD_FLEET());
+      world.pending.set("pick", [QUESTION]);
+      await open(wide, "/#/board");
+      await cardOf(wide, "Project Notes").click();
+      await wide.locator(".board-pane").getByLabel("Reply").fill("keep this reply");
+      parked("notes", bucket);
+      await wide.waitForURL(/#\/board$/u);
+      await wide.locator(".page-status", { hasText: "Project Notes left the board · Your draft is kept" }).waitFor();
+      await shown.filter({ hasText: "Pick Format" }).waitFor();
+      parked("notes", undefined);
+      await cardOf(wide, "Project Notes").click();
+      await assertSoon(async () => assert.equal(await wide.locator(".board-pane").getByLabel("Reply").inputValue(), "keep this reply"));
+      await cardOf(wide, "Pick Format").click();
+      await wide.locator(".board-pane .typed .field").fill("Half an answer");
+      parked("pick", bucket);
+      await wide.waitForURL(/#\/board$/u);
+      parked("pick", undefined);
+      await cardOf(wide, "Pick Format").click();
+      await assertSoon(async () => assert.equal(await wide.locator(".board-pane .typed .field").inputValue(), "Half an answer"));
+      await wide.evaluate(() => sessionStorage.clear());
+    }
+    // Chosen, opened, then parked: Back passes over the choice to the board.
+    reset(BOARD_FLEET());
+    await open(wide, "/#/board");
+    await cardOf(wide, "Project Notes").click();
+    await conversationKey(wide).click();
+    await wide.waitForURL(/#\/s\/notes$/u);
+    parked("notes", "backlog");
+    await historyBack(wide);
+    await wide.waitForURL(/#\/board$/u);
+    await lanes(wide).first().waitFor();
+    // An address of a parked session is the board; from the palette it is a preview of its own.
+    await open(wide, "/#/board/notes");
+    await wide.waitForURL(/#\/board$/u);
+    await wide.getByRole("button", { name: "Search" }).first().click();
+    await palField(wide).fill("Project Notes");
+    await palItem(wide, /^Project Notes/u).first().click();
+    await wide.waitForURL(/#\/preview\/notes$/u);
+    await historyBack(wide);
+    await wide.waitForURL(/#\/board$/u);
+    // A filter hides the card, not the choice.
+    await cardOf(wide, "Spec web").click();
+    await applyFilter(wide, "Group: alpha");
+    await cardOf(wide, "Spec web").waitFor({ state: "detached" });
+    change(() => { world.sessions = world.sessions.map((row) => row.id === "slow" ? { ...row, title: "Slow again" } : row); });
+    await wide.waitForTimeout(300);
+    assert.equal(new URL(wide.url()).hash, "#/board/spec");
+    assert.equal(await shown.textContent(), "Spec web");
+  });
+});
+
+check("backlogged from the board's pane, a session leaves it and the pane shows the receipt with its Undo", async (page) => {
+  await desktop(page, async (wide) => {
+    reset(BOARD_FLEET());
+    world.undoable = true;
+    await wide.setViewportSize({ width: 1440, height: 900 });
+    await open(wide, "/#/board");
+    await cardOf(wide, "Project Notes").click();
+    await wide.locator(".board-pane .preview-band .band-name", { hasText: "Project Notes" }).waitFor();
+    await wide.keyboard.press("B");
+    await wide.waitForURL(/#\/board$/u);
+    await wide.locator(".board-pane .receipt", { hasText: "Project Notes" }).getByRole("button", { name: "Undo" }).click();
+    await cardOf(wide, "Project Notes").waitFor();
+  });
+  // A phone has no pane: the board holds the receipt.
+  reset(BOARD_FLEET());
+  world.undoable = true;
+  await open(page, "/#/board");
+  await cardOf(page, "Project Notes").click();
+  await page.locator(".preview-band .band-name", { hasText: "Project Notes" }).waitFor();
+  await page.keyboard.press("B");
+  await page.waitForURL(/#\/board$/u);
+  await page.locator(".board > .receipt", { hasText: "Project Notes" }).getByRole("button", { name: "Undo" }).click();
+  await cardOf(page, "Project Notes").waitFor();
+});
+
+check("a hidden tab leaves a card parked meanwhile once it is shown", async (page) => {
+  await desktop(page, async (wide) => {
+    reset(BOARD_FLEET());
+    await wide.setViewportSize({ width: 1440, height: 900 });
+    await open(wide, "/#/board");
+    await cardOf(wide, "Project Notes").click();
+    await wide.waitForURL(/#\/board\/notes$/u);
+    await wide.evaluate(() => { Object.defineProperty(document, "hidden", { configurable: true, get: () => true }); });
+    parked("notes", "backlog");
+    parked("notes", undefined);
+    await wide.waitForTimeout(300);
+    await wide.evaluate(() => { delete document.hidden; document.dispatchEvent(new Event("visibilitychange")); });
+    await wide.waitForURL(/#\/board$/u);
+    await cardOf(wide, "Project Notes").waitFor();
+  });
+});
+
+check("a chosen session deleted elsewhere steps back over its entry: the next Back leaves the board, a phone keeps its place, a direct link adds nothing", async (page) => {
+  const gone = (id) => change(() => { world.sessions = world.sessions.filter((row) => row.id !== id); });
+  await desktop(page, async (wide) => {
+    reset(BOARD_FLEET());
+    await wide.setViewportSize({ width: 1440, height: 900 });
+    await open(wide);
+    await wide.locator("#side .band-title").waitFor();
+    await wide.keyboard.press("S");
+    await cardOf(wide, "Project Notes").click();
+    await wide.waitForURL(/#\/board\/notes$/u);
+    // Two snapshots at once step back once.
+    gone("notes");
+    gone("slow");
+    await wide.waitForURL(/#\/board$/u);
+    await cardOf(wide, "Slow Counter").waitFor({ state: "detached" });
+    await wide.waitForTimeout(200);
+    assert.equal(new URL(wide.url()).hash, "#/board");
+    await historyBack(wide);
+    await wide.locator("#side .band-title").waitFor();
+    // Deleted from the board's own pane, too.
+    await wide.keyboard.press("S");
+    await cardOf(wide, "Spec web").click();
+    await wide.waitForURL(/#\/board\/spec$/u);
+    await wide.keyboard.press("d");
+    await palette(wide).getByRole("button", { name: "Delete", exact: true }).click();
+    await wide.waitForURL(/#\/board$/u);
+    await wide.waitForTimeout(200);
+    assert.equal(new URL(wide.url()).hash, "#/board");
+    await historyBack(wide);
+    await wide.locator("#side .band-title").waitFor();
+  });
+  reset(LONG_BOARD());
+  await open(page, "/#/board");
+  await lanes(page).first().waitFor();
+  await cardOf(page, "More 6").scrollIntoViewIfNeeded();
+  await cardOf(page, "More 6").click();
+  await page.waitForURL(/#\/board\/m6$/u);
+  gone("m6");
+  await page.waitForURL(/#\/board$/u);
+  await cardOf(page, "More 5").waitFor();
+  await assertSoon(async () => assert.ok(await page.evaluate(() => window.scrollY) > 100, "the board's place"));
+  await open(page, "/#/board/m1");
+  await page.locator(".preview-band .band-name", { hasText: "More 1" }).waitFor();
+  const length = await page.evaluate(() => history.length);
+  gone("m1");
+  await page.waitForURL(/#\/board$/u);
+  assert.equal(await page.evaluate(() => history.length), length);
+});
+
+check("on a phone, Back to board from a direct link takes its entry: the browser's Back never reopens the card", async (page) => {
+  reset(BOARD_FLEET());
+  await open(page);
+  await page.locator(".row .title", { hasText: "Project Notes" }).waitFor();
+  await page.evaluate(() => { location.hash = "#/board/notes"; });
+  await page.locator(".preview-band .band-name", { hasText: "Project Notes" }).waitFor();
+  const length = await page.evaluate(() => history.length);
+  await page.getByLabel("Back to board").click();
+  await lanes(page).first().waitFor();
+  assert.equal(new URL(page.url()).hash, "#/board");
+  assert.equal(await page.evaluate(() => history.length), length, "no entry of its own");
+  await historyBack(page);
+  await page.locator(".list").waitFor();
+  assert.equal(new URL(page.url()).hash.replace("#/", ""), "");
+});
+
+check("on the board Enter opens only from the focused card; a key that chooses a card focuses it, and the form keeps its keys", async (page) => {
+  await desktop(page, async (wide) => {
+    reset(BOARD_FLEET());
+    world.pending.set("pick", [QUESTION]);
+    await wide.setViewportSize({ width: 1440, height: 900 });
+    await open(wide, "/#/board");
+    await cardOf(wide, "Pick Format").click();
+    await wide.locator(".board-pane .option").first().click();
+    await wide.getByRole("button", { name: "Send answer" }).click();
+    await wide.locator(".board-pane .qform").waitFor({ state: "detached" });
+    await assertSoon(async () => assert.ok(await wide.evaluate(() => document.activeElement.matches("main.detail, body"))));
+    await wide.keyboard.press("Enter");
+    await wide.waitForTimeout(300);
+    assert.deepEqual([new URL(wide.url()).hash, world.opens], ["#/board/pick", []], "Enter after an answer opens nothing");
+    // Each key puts the focus on the card it chooses, also from a key of the pane.
+    const focused = () => wide.evaluate(() => document.activeElement.closest(".board .row")?.querySelector(".title").textContent);
+    reset(BOARD_FLEET());
+    await open(wide, "/#/board");
+    await cardOf(wide, "Spec web").waitFor();
+    for (const [key, title] of [["j", "Spec web"], ["l", "Pick Format"], ["h", "Spec web"], ["k", "Spec web"], ["]", "Pick Format"]]) {
+      await conversationKey(wide).focus();
+      await wide.keyboard.press(key);
+      if (key !== "k") await assertSoon(async () => assert.equal(await focused(), title, `after ${key}`));
+    }
+    await wide.keyboard.press("Enter");
+    await wide.waitForURL(/#\/s\/pick$/u);
+    // `]` into a question: Tab enters its form, a number chooses, and Command+Enter sends, all from the card.
+    reset(BOARD_FLEET());
+    world.pending.set("pick", [QUESTION]);
+    await open(wide, "/#/board/spec");
+    await cardOf(wide, "Spec web").waitFor();
+    await wide.keyboard.press("]");
+    await wide.locator(".board-pane .qform").waitFor();
+    assert.equal(await focused(), "Pick Format");
+    await wide.keyboard.press("Tab");
+    assert.equal(await wide.evaluate(() => document.activeElement.matches(".board-pane .option input")), true, "Tab enters the form");
+    const typed = wide.locator(".board-pane .typed .field");
+    await typed.pressSequentially("jhl]");
+    assert.deepEqual([await typed.inputValue(), await focused()], ["jhl]", undefined], "a field keeps its letters and its focus");
+    await typed.fill("");
+    await cardOf(wide, "Pick Format").focus();
+    await wide.waitForTimeout(1_100);
+    await wide.keyboard.press("2");
+    assert.equal(await wide.locator(".board-pane .option input").nth(1).isChecked(), true);
+    await cardOf(wide, "Pick Format").focus();
+    await wide.keyboard.press(`${MOD_KEY}+Enter`);
+    await assertSoon(() => assert.equal(world.calls.filter((call) => call.startsWith("answer:pick:")).length, 1));
+    assert.deepEqual(world.opens, []);
+  });
+});
+
+check("a question is answered beside the board; live updates of the fleet keep the pane's form, focus and scroll", async (page) => {
+  await desktop(page, async (wide) => {
+    reset(BOARD_FLEET());
+    world.pending.set("pick", [QUESTION]);
+    await wide.setViewportSize({ width: 1440, height: 900 });
+    await open(wide, "/#/board");
+    await lanes(wide).first().waitFor();
+    await cardOf(wide, "Pick Format").click();
+    const typed = wide.locator(".board-pane .typed .field").first();
+    await typed.fill("Both, one per");
+    const form = await wide.locator(".board-pane .qform").elementHandle();
+    const card = await cardOf(wide, "Slow Counter").elementHandle();
+    change(() => { world.sessions = world.sessions.map((row) => row.id === "notes" ? { ...row, title: "Notes renamed" } : row); });
+    await cardOf(wide, "Notes renamed").waitFor();
+    assert.equal(await form.evaluate((el) => el.isConnected && el.contains(document.activeElement)), true, "the form and its caret stay");
+    // The pane's own reads leave the cards alone.
+    await wide.waitForTimeout(2_500);
+    assert.equal(await card.evaluate((el) => el.isConnected), true);
+    assert.equal(await typed.inputValue(), "Both, one per");
+    await typed.fill("");
+    await typed.blur();
+    await cardOf(wide, "Pick Format").focus();
+    await wide.waitForTimeout(1_100);
+    await wide.keyboard.press("2");
+    assert.equal(await wide.locator(".board-pane .option input").nth(1).isChecked(), true, "a number answers with the focus on the board");
+    await wide.getByRole("button", { name: "Send answer" }).click();
+    await assertSoon(() => assert.equal(world.calls.filter((call) => call.startsWith("answer:pick:")).length, 1));
+    assert.equal(new URL(wide.url()).hash, "#/board/pick", "a chosen card stays");
+    assert.deepEqual(world.opens, []);
+  });
+});
+
+check("a lane's heading says what asks, failed, finished and runs; a request or fault leads its card, and the step's check shows in any state", async (page) => {
+  const done = (id, title, at, extra = {}) => session(id, { title, group: "beta", workflow: { ...FLOW(at), currentStepComplete: true }, ...extra });
+  reset([
+    session("ask", { title: "Asks card", group: "beta", status: "waiting", workflow: { ...FLOW(1), currentStepComplete: true }, ...attention("question", "r1", "Which output format?") }),
+    session("bad", { title: "Error card", group: "beta", status: "error", error: "Pi exited with status 1", workflow: { ...FLOW(1), currentStepComplete: true, lens: { progress: { completed: 1, total: 4 } } } }),
+    done("d1", "Done card", 1), done("d2", "Last card", 2),
+    done("busy", "Busy card", 1, { status: "running", activity: { current: { tool: "bash", detail: "npm test", at: Date.now() } } }),
+  ]);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page, "/#/board");
+  await lanes(page).first().waitFor();
+  assert.deepEqual(await laneHeads(page), ["Plan 0", "Execute 4, 1 request, 1 fault, 4 done, 1 running", "Review 1, 1 done"]);
+  const tones = await lanes(page).nth(1).locator(".lane-signal").evaluateAll((all) => all.map((el) => getComputedStyle(el).color));
+  assert.deepEqual(tones, [await resolved(page, "--warning"), await resolved(page, "--error"), await resolved(page, "--muted"), await resolved(page, "--success")]);
+  const status = (title) => cardOf(page, title).locator(".status-line");
+  assert.deepEqual(await stateOf(cardOf(page, "Asks card")), { word: "Asks", value: "Which output format?" });
+  assert.deepEqual(await stateOf(cardOf(page, "Error card")), { word: "Error", value: "Pi exited with status 1" });
+  assert.equal(await cardOf(page, "Error card").locator(".row-tasks").count(), 0);
+  // Evidence, then project and facts, then the title; the other cards start with their project.
+  const parts = (title) => cardOf(page, title).evaluate((el) => [...el.children].map((part) => part.classList[part.classList.contains("outcome") ? 1 : 0]));
+  assert.deepEqual([await parts("Asks card"), await parts("Error card"), await parts("Done card")], [["outcome", "head", "card-title"], ["outcome", "head", "card-title"], ["head", "card-title", "status-line"]]);
+  assert.equal(await page.locator(".board .card-title").getByLabel("Step done").count(), 5, "the check is the step's, in every state");
+  // Its subagents' hidden requests are their own signal: the lane still counts one request.
+  change(() => { world.sessions = [...world.sessions, session("kid", { kind: "subagent", parentId: "busy", status: "waiting", agentName: "kid", piSessionId: undefined, interaction: undefined, ...attention("question", "r-kid", "Which CDN?") })]; });
+  await assertSoon(async () => assert.equal(await cardOf(page, "Busy card").locator(".head > .request:not(.glyph)").textContent(), "?1 subagent"));
+  assert.equal((await laneHeads(page))[1], "Execute 4, 1 request, 1 fault, 4 done, 1 running");
+  assert.equal(await status("Done card").textContent(), "Done · next Review");
+  assert.equal(await status("Last card").textContent(), "Done · last step");
+  assert.equal(await status("Done card").locator(".row-value").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--muted"));
+  assert.equal(new Set(await lanes(page).nth(1).locator(".project").evaluateAll((all) => all.map((el) => Math.round(el.getBoundingClientRect().left)))).size, 1, "projects line up in every state");
+  // Work past the finished step keeps its live line.
+  assert.deepEqual(await stateOf(cardOf(page, "Busy card")), { word: "Doing", value: "bash npm test" });
+  assert.equal(await page.locator(".board .step-done").count(), 2);
+});
+
+check("the board without a workflow is Other active alone; without Active sessions it says so", async (page) => {
+  reset([session("a", { title: "Plain", group: "beta", status: "running" })]);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page, "/#/board");
+  await cardOf(page, "Plain").waitFor();
+  assert.deepEqual(await laneHeads(page), ["Other active 1, 1 running"]);
+  assert.equal(await page.locator(".board .empty").count(), 0);
+  change(() => { world.sessions = [session("a", { bucket: "archived", bucketChangedAt: 1 })]; });
+  await page.locator(".board .empty", { hasText: "No workflow sessions are Active." }).waitFor();
 });
 
 check("the board opened from a conversation closes back to it with its draft", async (page) => {
@@ -8889,23 +9299,26 @@ check("the board opened from a conversation closes back to it with its draft", a
     await wide.keyboard.press("S");
     await lanes(wide).first().waitFor();
     await wide.keyboard.press("Escape");
-    await reply(wide).waitFor();
+    // The board's pane has a reply box of its own.
+    await wide.locator(".chat-band .band-name", { hasText: "Project Notes" }).waitFor();
     assert.equal(new URL(wide.url()).hash, "#/s/notes");
     assert.equal(await reply(wide).inputValue(), "keep this draft");
     // The close control does the same.
     await reply(wide).evaluate((box) => box.blur());
     await wide.keyboard.press("S");
     await wide.getByRole("button", { name: "Close board" }).click();
-    await reply(wide).waitFor();
+    await wide.locator(".chat-band .band-name", { hasText: "Project Notes" }).waitFor();
     assert.equal(await reply(wide).inputValue(), "keep this draft");
     // A card visited from the board and Back keep the conversation the board was opened from.
     const transcript = await wide.locator(".transcript").elementHandle();
     await reply(wide).evaluate((box) => box.blur());
     await wide.keyboard.press("S");
-    await lanes(wide).nth(1).getByText("Pick Format").click();
+    await cardOf(wide, "Pick Format").dblclick();
     await wide.locator(".chat-band .band-name", { hasText: "Pick Format" }).waitFor();
     await wide.goBack();
-    await lanes(wide).first().waitFor();
+    await wide.waitForURL(/#\/board\/pick$/u);
+    await wide.keyboard.press("Escape");
+    await wide.waitForURL(/#\/board$/u);
     await wide.keyboard.press("Escape");
     await wide.locator(".chat-band .band-name", { hasText: "Project Notes" }).waitFor();
     assert.equal(await reply(wide).inputValue(), "keep this draft");
@@ -8913,12 +9326,14 @@ check("the board opened from a conversation closes back to it with its draft", a
     // The same conversation's own card, then Back and close: still the conversation the board was opened from.
     await reply(wide).evaluate((box) => box.blur());
     await wide.keyboard.press("S");
-    await lanes(wide).nth(1).getByText("Project Notes").click();
+    await cardOf(wide, "Project Notes").dblclick();
     await wide.locator(".chat-band .band-name", { hasText: "Project Notes" }).waitFor();
     await wide.goBack();
-    await lanes(wide).first().waitFor();
+    await wide.waitForURL(/#\/board\/notes$/u);
     await wide.keyboard.press("Escape");
-    await reply(wide).waitFor();
+    await wide.waitForURL(/#\/board$/u);
+    await wide.keyboard.press("Escape");
+    await wide.locator(".chat-band .band-name", { hasText: "Project Notes" }).waitFor();
     assert.equal(await reply(wide).inputValue(), "keep this draft");
     // While a write is in flight, S stays on its conversation.
     world.hold = null;
@@ -8933,14 +9348,16 @@ check("the board opened from a conversation closes back to it with its draft", a
   });
 });
 
-check("at 900 the board stacks its lanes, each row with its step rail", async (page) => {
+check("at 900 the lanes stack beside the preview and leave empty steps out", async (page) => {
   reset(BOARD_FLEET());
   await page.setViewportSize({ width: 900, height: 900 });
   await open(page, "/#/board");
   await lanes(page).first().waitFor();
-  const boxes = await lanes(page).evaluateAll((all) => all.map((lane) => lane.getBoundingClientRect()));
-  assert.ok(boxes[1].top > boxes[0].bottom - 1, "stacked");
-  assert.equal(await lanes(page).nth(1).locator(".row").first().locator(".board-rail").textContent(), `${nerd.ready}PL ${nerd.running}EX ·RV`);
+  const boxes = await laneBoxes(page);
+  assert.ok(boxes[1][1] > boxes[0][1], "stacked");
+  assert.deepEqual(await laneHeads(page), ["Plan 1, 1 running", "Execute 2, 1 request", "Other active 1, 1 running"]);
+  assert.equal(await page.locator(".board-pane").evaluate((el) => Math.round(el.getBoundingClientRect().width)), 352, "clamp(360px, 30vw, 480px) less its margin");
+  assert.equal(await page.locator(".step-strip").count(), 0);
   // Opened from the palette, too.
   await open(page);
   await page.getByRole("button", { name: "Search" }).first().click();
@@ -8948,7 +9365,6 @@ check("at 900 the board stacks its lanes, each row with its step rail", async (p
   await lanes(page).first().waitFor();
 });
 
-const NARROW_BOARD = "The board needs more width. Rotate or use a wider screen.";
 check("a phone's Board and Usage bands keep Search, the connection and Close on one row at 360, 375 and 390; the tabs move under them when needed", async (page) => {
   reset(BOARD_FLEET());
   world.usage = USAGE_DATA();
@@ -8970,69 +9386,67 @@ check("a phone's Board and Usage bands keep Search, the connection and Close on 
   }
 });
 
-check("a phone has no Board tab or palette entry; S and an old address show the width the board needs; rotation swaps the message and the board without a new snapshot", async (page) => {
-  reset(BOARD_FLEET());
+check("a phone's board: stacked lanes under a step strip; a card opens its preview, and Back returns to the same place", async (page) => {
+  const more = Array.from({ length: 9 }, (_, index) => session(`m${index}`, { title: `More ${index}`, group: "beta", workflow: FLOW(1) }));
+  reset([...BOARD_FLEET(), ...more]);
   await open(page);
   await page.getByRole("button", { name: "Search" }).first().click();
-  await palItem(page, /^Usage/u).waitFor();
-  assert.equal(await palItem(page, /^Board/u).count(), 0);
+  await palItem(page, /^Board/u).waitFor();
   await page.keyboard.press("Escape");
   await sheetGone(page);
-  assert.equal(await page.locator(".band .tab", { hasText: "Board" }).count(), 0);
-  await open(page, "/#/board");
-  const message = page.locator(".board .empty", { hasText: NARROW_BOARD });
-  await message.waitFor();
-  assert.equal(await lanes(page).count(), 0);
-  assert.equal(await page.locator(".board .row").count(), 0, "no cards below the tablet step");
-  assert.equal(await page.locator(".band .tab[aria-current]").textContent(), "Board");
-  // Rotation shows the board itself, with no extra tap; back below the step, the message again, from the snapshot the page holds.
-  for (const [width, board] of [[759, false], [TABLET, true], [390, false], [820, true]]) {
-    await page.setViewportSize({ width, height: 700 });
-    if (board) await lanes(page).first().waitFor();
-    else await message.waitFor();
-    assert.equal(await lanes(page).count() > 0, board, `board at ${width}`);
-    assert.equal(await message.count(), board ? 0 : 1, `message at ${width}`);
-  }
-  // The Inbox tab returns to the list; S from the list opens the page too.
+  await page.locator(".band .tab", { hasText: "Board" }).click();
+  await lanes(page).first().waitFor();
+  assert.equal(await page.locator(".board-pane").count(), 0);
+  const keys = page.locator(".step-strip button");
+  assert.deepEqual(await keys.evaluateAll((all) => all.map((el) => [el.querySelector(".strip-name").textContent, el.getAttribute("aria-label"), el.disabled])),
+    [["PL", "Plan, 1 session", false], ["EX", "Execute, 11 sessions, 1 request", false], ["RV", "Review, 0 sessions", true], ["Other", "Other active, 1 session", false]]);
+  for (const box of await keys.evaluateAll((all) => all.map((el) => el.getBoundingClientRect()))) assert.ok(box.height >= 44 && box.width >= 44, JSON.stringify(box));
+  assert.deepEqual(await laneHeads(page), ["Plan 1, 1 running", "Execute 11, 1 request", "Other active 1, 1 running"]);
+  // A tap brings the step's heading right under the strip, which stays.
+  await keys.nth(1).click();
+  await assertSoon(async () => {
+    const { head, strip } = await page.evaluate(() => ({ head: document.querySelector('.lane[data-lane="1"]').getBoundingClientRect().top, strip: document.querySelector(".step-strip").getBoundingClientRect() }));
+    assert.ok(head >= strip.bottom - 1 && head - strip.bottom < 24, JSON.stringify({ head, strip }));
+  });
+  const y = await page.evaluate(() => window.scrollY);
+  assert.ok(y > 0);
+  await cardOf(page, "More 1").click();
+  await page.waitForURL(/#\/board\/m1$/u);
+  await page.locator(".preview-band .band-name", { hasText: "More 1" }).waitFor();
+  assert.equal(await page.locator(".board").count(), 0, "the preview takes the screen");
+  assert.deepEqual(world.opens, []);
+  const left = await page.evaluate(async () => { history.back(); await new Promise((done) => addEventListener("hashchange", () => requestAnimationFrame(done), { once: true })); return window.scrollY; });
+  await cardOf(page, "More 1").waitFor();
+  const seen = await cardOf(page, "More 1").boundingBox();
+  assert.ok(seen.y > 0 && seen.y < VIEWPORT.height && left > 0, `the card is on screen again: ${JSON.stringify([seen, left])}`);
+  // The preview's own Back does the same, and a rotation past 900 puts the choice beside the board.
+  await cardOf(page, "More 1").click();
+  await page.getByLabel("Back to board").click();
+  await page.waitForURL(/#\/board$/u);
+  await cardOf(page, "More 1").click();
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await page.locator(".board-pane .preview-band .band-name", { hasText: "More 1" }).waitFor();
   await page.setViewportSize(VIEWPORT);
-  await page.locator(".band .tab", { hasText: "Inbox" }).click();
-  await page.locator(".row .title", { hasText: "Spec web" }).waitFor();
-  await page.keyboard.press("S");
-  await message.waitFor();
-  await page.keyboard.press("Escape");
-  await page.locator(".row .title", { hasText: "Spec web" }).waitFor();
+  await page.locator("#app > .preview-band .band-name", { hasText: "More 1" }).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 });
 
-check("stacked lanes show a long step name when it fits and its short when it does not, at 760, 820 and 1200; a card opens and Back returns", async (page) => {
-  // The server bounds a step's name to 60 characters, so a stacked lane fits it from the tablet step at the default text size.
+check("a long step name is cut in its heading with the whole name kept; enlarged text stacks the columns", async (page) => {
   const steps = [{ id: "plan-md", short: "PL", label: "Plan" }, { id: "execute", short: "EX", label: "Execute the approved implementation plan with every check and every review note" }, { id: "review", short: "RV", label: "Review" }];
   const long = "Execute the approved implementation plan with every check a…";
   reset(BOARD_FLEET().map((row) => row.workflow ? { ...row, workflow: { ...row.workflow, steps } } : row));
-  for (const width of [TABLET, 820, 1100]) {
-    await page.setViewportSize({ width, height: 900 });
-    await open(page, "/#/board");
-    await lanes(page).first().waitFor();
-    assert.deepEqual(await laneHeads(page), ["Plan 1", `${long} 2`, "Review 0", "Other active 1"], `at ${width}`);
-  }
-  // Enlarged text: the long name no longer fits, so its lane keeps the short, named in full for assistive tech and the pointer.
-  await page.setViewportSize({ width: TABLET, height: 900 });
-  await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
-  await assertSoon(async () => assert.deepEqual(await laneHeads(page), ["Plan 1", "EX 2", "Review 0", "Other active 1"]));
-  assert.equal(await page.locator(".board .lane-name").nth(1).getAttribute("aria-label"), long);
-  assert.equal(await page.locator(".board .lane-name").nth(1).getAttribute("title"), long);
-  await page.evaluate(() => { document.documentElement.style.fontSize = ""; });
-  await assertSoon(async () => assert.deepEqual(await laneHeads(page), ["Plan 1", `${long} 2`, "Review 0", "Other active 1"]));
-  // Columns from 1200 keep the full name, ending in an ellipsis when long, and never the short.
   await page.setViewportSize({ width: 1200, height: 900 });
-  await assertSoon(async () => assert.equal(await page.locator(".board .lane-name:visible").count(), 0));
-  assert.equal(await page.locator(".board .lane-title:visible").count(), 4);
-  // A card opens its session, and Back returns to the board.
-  await page.setViewportSize({ width: 820, height: 900 });
-  await lanes(page).nth(1).getByText("Project Notes").click();
-  await page.locator(".chat-band .band-name", { hasText: "Project Notes" }).waitFor();
-  await page.goBack();
+  await open(page, "/#/board");
   await lanes(page).first().waitFor();
-  assert.deepEqual(await laneHeads(page), ["Plan 1", `${long} 2`, "Review 0", "Other active 1"]);
+  await page.locator(".lanes.columns").waitFor();
+  assert.deepEqual(await laneHeads(page), ["Plan 1, 1 running", `${long} 2, 1 request`, "Review 0", "Other active 1, 1 running"]);
+  assert.equal(await page.locator(".lane-title").nth(1).getAttribute("title"), long);
+  const fit = () => page.evaluate(() => ({ page: document.documentElement.scrollWidth - innerWidth, heads: Math.max(...[...document.querySelectorAll(".lane-head")].map((head) => head.scrollWidth - head.clientWidth)) }));
+  assert.deepEqual(await fit(), { page: 0, heads: 0 });
+  await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+  await page.locator(".lanes:not(.columns)").waitFor();
+  assert.deepEqual(await laneHeads(page), ["Plan 1, 1 running", `${long} 2, 1 request`, "Other active 1, 1 running"]);
+  assert.deepEqual(await fit(), { page: 0, heads: 0 });
 });
 
 const LIFECYCLE = (state) => ({ worktreeLifecycle: { version: 1, recordId: "r", producer: "rules", revision: 1, updatedAt: 1,
@@ -9222,20 +9636,20 @@ check("rows in words: a ready request's glyph is the flag in a micro row and the
   assert.equal(await page.locator(".board .row", { hasText: "Ready" }).locator(".head > .glyph").textContent(), nerd.requestReady);
 });
 
-check("rows in words: Inbox, Board and Usage tabs mark the current view; Board shows from 760; a tab never stacks history", async (page) => {
+check("rows in words: Inbox, Board and Usage tabs mark the current view at every width; a tab never stacks history", async (page) => {
   reset(BOARD_FLEET());
   world.usage = USAGE_DATA();
   const tabs = (p) => p.locator(".band .tabs .tab:visible").evaluateAll((all) => all.map((el) => `${el.textContent}${el.getAttribute("aria-current") ? "*" : ""}`));
   await open(page);
   await page.locator(".band .tabs").waitFor();
-  assert.deepEqual(await tabs(page), ["Inbox*", "Usage"], "a phone has no Board tab");
+  assert.deepEqual(await tabs(page), ["Inbox*", "Board", "Usage"]);
   assert.deepEqual(await page.locator(".tab[aria-current]").evaluate((el) => {
     const style = getComputedStyle(el);
     return [style.color, style.fontWeight, style.backgroundColor, style.boxShadow, style.textDecorationLine];
   }), [await resolved(page, "--accent"), "700", "rgba(0, 0, 0, 0)", "none", "none"], "the label alone marks the current view");
   await page.locator(".band .tab", { hasText: "Usage" }).click();
   await page.waitForURL(/#\/usage$/u);
-  assert.deepEqual(await tabs(page), ["Inbox", "Usage*"]);
+  assert.deepEqual(await tabs(page), ["Inbox", "Board", "Usage*"]);
   // The current tab is inert; Back returns to the list in one step.
   await page.locator(".band .tab", { hasText: "Usage" }).click();
   await page.goBack();
@@ -9636,10 +10050,10 @@ check("F5: the board's cards follow the list's filters, its chips remove them, a
   await palItem(page, /^Board/u).click();
   await lanes(page).first().waitFor();
   assert.deepEqual(await page.locator(".board .row .title").allTextContents(), ["Pick Format"]);
-  assert.deepEqual(await laneHeads(page), ["Plan 0/1", "Execute 1/2", "Review 0", "Other active 0/1"]);
+  assert.deepEqual(await laneHeads(page), ["Plan 0/1", "Execute 1/2, 1 request", "Other active 0/1"]);
   if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, "f5-board-900.png") });
   await page.locator(".view-band").getByRole("button", { name: "Remove Group: alpha" }).click();
-  await assertSoon(async () => assert.deepEqual(await laneHeads(page), ["Plan 1", "Execute 2", "Review 0", "Other active 1"]));
+  await assertSoon(async () => assert.deepEqual(await laneHeads(page), ["Plan 1, 1 running", "Execute 2, 1 request", "Other active 1, 1 running"]));
   assert.equal(await page.locator(".board .row").count(), 4);
   assert.equal(await page.locator(".view-band .filter-chip").count(), 0);
   // At 760 with three filters and repo grouping: the chips wrap under the keys, Close stays, and By repo is the list's only.
@@ -9665,7 +10079,8 @@ check("F6: a conversation opened from the board names the board on its back link
   reset(BOARD_FLEET());
   await page.setViewportSize({ width: 810, height: 900 });
   await open(page, "/#/board");
-  await lanes(page).nth(1).getByText("Project Notes").click();
+  await cardOf(page, "Project Notes").click();
+  await conversationKey(page).click();
   await page.locator(".chat-band .band-name", { hasText: "Project Notes" }).waitFor();
   await page.getByLabel("Back to board").click();
   await lanes(page).first().waitFor();
@@ -9686,7 +10101,7 @@ check("F6: a conversation opened from the board names the board on its back link
     reset(BOARD_FLEET());
     await wide.setViewportSize({ width: 1440, height: 900 });
     await open(wide, "/#/board");
-    await lanes(wide).nth(1).getByText("Project Notes").click();
+    await cardOf(wide, "Project Notes").dblclick();
     await wide.locator("#side .band-title").waitFor();
     const back = wide.getByRole("link", { name: "Back to board" });
     await back.waitFor();
@@ -9798,7 +10213,8 @@ check("F6: the board's back label follows the history entry through Back, Forwar
   reset(BOARD_FLEET());
   await page.setViewportSize({ width: 810, height: 900 });
   await open(page, "/#/board");
-  await lanes(page).nth(1).getByText("Project Notes").click();
+  await cardOf(page, "Project Notes").click();
+  await conversationKey(page).click();
   await page.getByLabel("Back to board").waitFor();
   // A session found in the palette from the board names the board too.
   await page.goBack();
@@ -9806,13 +10222,14 @@ check("F6: the board's back label follows the history entry through Back, Forwar
   await page.getByRole("button", { name: "Search" }).first().click();
   await palField(page).fill("Spec web");
   await palItem(page, /^Spec web/u).first().click();
-  await page.waitForURL(/#\/preview\/spec$/u);
+  await page.waitForURL(/#\/board\/spec$/u);
   assert.deepEqual(world.opens, ["notes:pi-notes"]);
   await page.getByRole("button", { name: "Conversation" }).click();
   await page.locator(".chat-band .band-name", { hasText: "Spec web" }).waitFor();
   await page.getByLabel("Back to board").waitFor();
   await page.goBack();
-  await lanes(page).nth(1).getByText("Project Notes").click();
+  await cardOf(page, "Project Notes").click();
+  await conversationKey(page).click();
   // A session started with + from the board too.
   await page.goBack();
   await lanes(page).first().waitFor();
@@ -9823,7 +10240,8 @@ check("F6: the board's back label follows the history entry through Back, Forwar
   await page.locator(".band-name", { hasText: "New · beta" }).waitFor();
   await page.getByLabel("Back to board").waitFor();
   await page.goBack();
-  await lanes(page).nth(1).getByText("Project Notes").click();
+  await cardOf(page, "Project Notes").click();
+  await conversationKey(page).click();
   // A reload keeps the history entry's state, and with it the label.
   await page.reload();
   await page.getByLabel("Back to board").waitFor();
@@ -10988,12 +11406,11 @@ check("step nodes: a board card shows its nodes from the card's edge, wrapped, n
     const fit = await cards.evaluateAll((rows) => rows.map((row) => {
       const nodes = row.querySelector(".step-nodes");
       const box = nodes.getBoundingClientRect();
-      const title = row.querySelector(".title").getBoundingClientRect();
       return { labels: row.querySelectorAll(".state-word").length, text: [...nodes.querySelectorAll(".sp-node")].map((node) => node.textContent).join(" "),
         cut: [...nodes.querySelectorAll(".sp-node")].some((node) => node.getBoundingClientRect().right > box.right + 0.5 || node.getBoundingClientRect().bottom > box.bottom + 0.5),
-        indent: Math.round(box.left - title.left) };
+        indent: Math.round(box.left - row.querySelector(".head").getBoundingClientRect().left) };
     }));
-    // The lane names the step, so a card has no step name or word: its nodes start under its title.
+    // The lane names the step, so a card has no step name or word: its nodes start at the card's edge.
     for (const row of fit) assert.deepEqual([row.labels, row.cut, row.indent], [0, false, 0], `${row.text} at ${width}`);
     // The board's full form, as the dashboard's board card draws it: labels kept where they fit.
     assert.ok(fit.some((row) => row.text === `${nerd.ready}12 ${nerd.activeStep} Phase number 13 3/7 ·18 ◇ 0/5`), JSON.stringify(fit.map((row) => row.text)));
@@ -11082,7 +11499,7 @@ check("a board card shows its ticket line, the full stepper with the meter, coun
   const card = (title) => page.locator(".board .row", { has: page.locator(".title", { hasText: title }) });
   await card("Board card").locator(".step-nodes").waitFor();
   // Columns name the step in full.
-  assert.deepEqual(await laneHeads(page), ["Plan 1", "Execute 2", "Review 0"]);
+  assert.deepEqual(await laneHeads(page), ["Plan 1", "Execute 2, 2 running", "Review 0"]);
   const full = card("Board card");
   assert.equal(await full.locator(".ticket-line").textContent(), "web-012 · Board and summary");
   assert.deepEqual(await full.locator(".sp-node").allTextContents(), [`${nerd.ready} Types`, `${nerd.activeStep} Render 3/7`, "· Docs"]);
@@ -11097,32 +11514,21 @@ check("a board card shows its ticket line, the full stepper with the meter, coun
   const task = card("Task card");
   assert.equal(await task.locator(".ticket-line").textContent(), "web-013 · Only the task");
   assert.equal(await task.locator(".status-line").count(), 0);
-  // Stacked lanes name the step in full when it fits; the short keeps the name for assistive tech and the pointer.
-  await page.setViewportSize({ width: 900, height: 900 });
-  await assertSoon(async () => assert.deepEqual(await laneHeads(page), ["Plan 2", "Execute 2", "Review 0"]));
-  assert.equal(await page.locator(".board .lane-name").nth(1).getAttribute("title"), "Execute");
-  assert.equal(await page.locator(".board .lane-name").nth(1).getAttribute("aria-label"), "Execute");
-  // Many columns: the meter wraps under the nodes with its unit rather than squeezing them or dropping.
-  const many = Array.from({ length: 10 }, (_, index) => ({ id: `s${index}`, short: `S${index}`, label: `Step ${index}` }));
-  change(() => { world.sessions = world.sessions.map((row) => row.workflow ? { ...row, workflow: { ...row.workflow, steps: many } } : row); });
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await assertSoon(async () => assert.equal(await page.locator(".board .lane").count(), 10));
-  const narrow = await full.locator(".status-line").evaluate((line) => ({ value: line.querySelector(".row-value").getBoundingClientRect().width, tasks: getComputedStyle(line.querySelector(".row-tasks")).display, unit: getComputedStyle(line.querySelector(".unit")).display }));
-  assert.ok(narrow.value >= 60, `nodes keep their width: ${narrow.value}`);
-  assert.ok(narrow.tasks !== "none" && narrow.unit !== "none", JSON.stringify(narrow));
-  // Twelve lanes at 1200, seven occupied: columns wrap to a second row, and no card spills or scrolls sideways.
+  // More steps than fit at 180px: the lanes stack rather than squeeze, and no card spills or scrolls sideways.
   const twelve = Array.from({ length: 12 }, (_, index) => ({ id: `t${index}`, short: `T${index}`, label: `Step ${index}` }));
-  // Five lanes stay empty: their headings keep a readable width too.
   change(() => { world.sessions = twelve.slice(0, 7).map((_, index) => session(`t${index}`, { title: `Card ${index}`, status: "running", workflow: { steps: twelve, activeIndex: index, updatedAt: 1, lens: { stages, progress: { completed: 3, total: 8, unit: "tasks" } } } })); });
-  await page.setViewportSize({ width: 1200, height: 900 });
   await assertSoon(async () => assert.equal(await page.locator(".board .row").count(), 7));
+  assert.equal(await page.locator(".lanes.columns").count(), 0);
+  assert.equal((await laneHeads(page)).length, 7, "empty steps leave the stack");
+  // Five steps at 1440 have the narrowest columns: the ticket line gives way, and the meter wraps under the nodes with its unit.
+  const five = twelve.slice(0, 5);
+  change(() => { world.sessions = five.map((_, index) => session(`t${index}`, { title: `Card ${index}`, status: "running", context: { version: 1, updatedAt: 10, ticket: { id: "web-012", subtitle: "Board and summary" } }, workflow: { steps: five, activeIndex: index, updatedAt: 1, lens: { stages, progress: { completed: 3, total: 8, unit: "tasks" } } } })); });
+  await page.locator(".lanes.columns").waitFor();
+  await assertSoon(async () => assert.equal(await page.locator(".board .lane").count(), 5));
+  assert.equal(await card("Card 0").locator(".ticket-line").isVisible(), false);
   const spill = await page.evaluate(() => ({ page: document.documentElement.scrollWidth - innerWidth, rows: Math.max(...[...document.querySelectorAll(".board .row")].map((row) => row.scrollWidth - row.clientWidth)),
-    tops: new Set([...document.querySelectorAll(".board .lane")].map((lane) => Math.round(lane.getBoundingClientRect().top))).size }));
-  assert.deepEqual([spill.page, spill.rows], [0, 0]);
-  const empty = await page.locator(".board .lane.empty-lane").evaluateAll((all) => Math.min(...all.map((lane) => lane.getBoundingClientRect().width)));
-  assert.ok(empty >= 90, `empty lane width ${empty}`);
-  assert.ok(spill.tops > 1, "columns wrap");
-  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true);
+    lane: Math.min(...[...document.querySelectorAll(".board .lane")].map((lane) => lane.getBoundingClientRect().width)), unit: getComputedStyle(document.querySelector(".board .unit")).display }));
+  assert.ok(spill.page <= 0 && spill.rows <= 0 && spill.lane >= 180 && spill.unit !== "none", JSON.stringify(spill));
 });
 
 check("the summary keeps the goal and live tool, ignores legacy notes, says Thinking…, shows the whole fault and names the idle age", async (page) => {
@@ -11254,7 +11660,7 @@ check("a folded ACTIVE or QUIET heading counts its unread sessions after its hid
   await assertSoon(async () => assert.doesNotMatch(await text(quiet), /unread/u));
 });
 
-check("step nodes: an OTHER ACTIVE board card names its own step before its nodes", async (page) => {
+check("step nodes: an OTHER ACTIVE board card names its own step", async (page) => {
   const other = { steps: [{ id: "draft", short: "DR", label: "Draft" }, { id: "ship", short: "SH", label: "Ship" }], activeIndex: 1, updatedAt: 1,
     lens: { stages: [{ label: "pack", state: "done" }, { label: "sign", state: "active", progress: { completed: 1, total: 2 } }] } };
   reset([...STEP_FLEET(), session("alt", { title: "Other pipeline", group: "hub", status: "running", workflow: other })]);
@@ -11262,7 +11668,7 @@ check("step nodes: an OTHER ACTIVE board card names its own step before its node
   await open(page, "/#/board");
   const card = page.locator(".board .lane", { hasText: "Other active" }).locator(".row", { hasText: "Other pipeline" });
   await card.locator(".step-nodes").waitFor();
-  assert.equal(await card.locator(".step-name.inline").textContent(), "Ship");
+  assert.equal(await card.locator(".head > .step").textContent(), "Ship");
   assert.deepEqual(await card.locator(".sp-node").allTextContents(), [`${nerd.ready} pack`, `${nerd.activeStep} sign 1/2`]);
   assert.equal(await card.locator(".state-word").count(), 0);
 });
@@ -11371,12 +11777,49 @@ check("readme screenshots", async (page) => {
   }
 });
 
+/** A busy fleet on the board: every state, a full and an empty step, another workflow and sessions without one. */
+const BOARD_SHOT_FLEET = () => {
+  const minutes = (n) => Date.now() - n * 60_000;
+  const steps = [["plan-md", "PL", "Plan"], ["execute", "EX", "Execute"], ["review", "RV", "Review"], ["reflect", "RF", "Reflect"], ["commit", "CM", "Commit"]].map(([id, short, label]) => ({ id, short, label }));
+  const at = (activeIndex, lens, extra = {}) => ({ workflow: { steps, activeIndex, updatedAt: 1, ...(lens ? { lens } : {}), ...extra } });
+  const said = (ticket, request) => ({ context: { version: 1, updatedAt: 10, ...(ticket ? { ticket: { id: ticket[0], subtitle: ticket[1] } } : {}), ...(request ? { attention: request } : {}) } });
+  const row = (id, group, title, status, age, ...extra) => session(id, Object.assign({ group, title, status, cwd: `/src/${group}`, lastActivityAt: minutes(age), acknowledgedAt: Date.now() }, ...extra));
+  return [
+    row("docs", "data", "Docs refresh", "waiting", 4, at(2), said(["docs-014", "Refresh the public changelog"], { requestId: "r-docs", kind: "question", text: "Keep the old entry dates in the changelog, or use the release tags?", recommendation: "Keep them: readers link to them." })),
+    row("offline", "mobile", "Offline mode", "waiting", 1440, at(0), said(["mob-031", "Read articles without a connection"], { requestId: "r-off", kind: "blocked", text: "Needs the sync API key from you before the plan can name an endpoint." })),
+    row("geo", "maps", "Geocoder swap", "waiting", 55, at(4), said(["map-009", "Move to the open geocoder"], { requestId: "r-geo", kind: "ready", text: "The swap is ready to merge. 212 tests pass.", recommendation: "Merge, then watch the error rate for a day." })),
+    row("jobs", "data", "Nightly jobs", "waiting", 4, said(undefined, { requestId: "r-jobs", kind: "ready", text: "The failure report is written.", recommendation: "Read the report, then restart the runner." })),
+    row("flaky", "core", "Flaky test hunt", "error", 4, { error: "Pi exited with status 1 after the provider returned 529 three times" }),
+    row("cart", "storefront", "Checkout flow for guests on mobile and tablet", "running", 1, at(1, { stages: [{ label: "build", state: "done" }, { label: "verify", state: "active" }, { label: "fix", state: "pending" }], progress: { completed: 3, total: 7, unit: "tasks" } }), said(["shop-042", "Guest checkout for mobile shoppers"]), { activity: { current: { tool: "edit", detail: "src/cart.ts", at: Date.now() } } }),
+    session("critic", { kind: "subagent", parentId: "cart", status: "running", agentName: "code-critic", taskPreview: "Review the address diff", piSessionId: undefined, interaction: undefined }),
+    row("token", "storefront", "Session tokens", "running", 1, at(1), { activity: { current: { tool: "bash", detail: "npm test -- tokens", at: Date.now() } } }),
+    session("cdn", { kind: "subagent", parentId: "token", status: "waiting", agentName: "scout", taskPreview: "Compare token stores", piSessionId: undefined, interaction: undefined, ...attention("question", "r-cdn", "Which store?") }),
+    row("rank", "search", "Search ranking", "idle", 4, at(1, undefined, { currentStepComplete: true }), said(["find-007", "Rank by recency and match"])),
+    row("round", "storefront", "Price rounding", "idle", 180, at(1, undefined, { currentStepComplete: true })),
+    row("widget", "mobile", "Widget sizes", "running", 2, at(0, { doing: "Drafting the plan", progress: { completed: 1, total: 4, unit: "tasks" } }), said(["mob-040", "Three home screen sizes"])),
+    row("tiles", "maps", "Map tiles review", "running", 2, at(2, { doing: "Reviewing changes", progress: { completed: 2, total: 5 } }, { activity: { id: "rv", label: "Reviewing changes", pass: 2 } })),
+    row("cache", "maps", "Tile cache", "idle", 2880, at(4, undefined, { currentStepComplete: true })),
+    row("export", "data", "Export pipeline", "running", 1, { activity: { current: { tool: "bash", detail: "uv run python scripts/export_reports.py --dry-run", at: Date.now() } } }),
+    row("tablet", "mobile", "Tablet navigation", "running", 6, { workflow: { steps: [{ id: "draft", short: "DR", label: "Draft" }, { id: "ship", short: "SH", label: "Ship" }], activeIndex: 1, updatedAt: 1, lens: { stages: [{ label: "pack", state: "done" }, { label: "sign", state: "active" }] } } }),
+  ];
+};
+const BOARD_QUESTION = { toolCallId: "call-docs", params: { questions: [{ question: "Keep the old entry dates in the changelog, or use the release tags?", header: "Dates", options: [
+  { label: "Keep the old dates (Recommended)", description: "Readers link to them" }, { label: "Use the release tags", description: "Twelve entries change" }] }] } };
+
 check("view screenshots", async (page) => {
   if (!process.env.SHOTS) return;
   for (const scheme of ["light", "dark"]) {
+    for (const [name, viewport, path] of [
+      ["board-390", VIEWPORT, "/#/board"], ["board-900", { width: 900, height: 800 }, "/#/board"], ["board-1440", { width: 1440, height: 900 }, "/#/board"], ["board-1920", { width: 1920, height: 1080 }, "/#/board"],
+      // A chosen card with its question, and a working one.
+      ["board-pick-390", VIEWPORT, "/#/board/docs"], ["board-pick-900", { width: 900, height: 800 }, "/#/board/docs"], ["board-pick-1440", { width: 1440, height: 900 }, "/#/board/cart"], ["board-pick-1920", { width: 1920, height: 1080 }, "/#/board/docs"],
+    ]) {
+      reset(BOARD_SHOT_FLEET());
+      world.pending.set("docs", [BOARD_QUESTION]);
+      world.said.set("cart", "The address check passes. Next is the payment form.");
+      await shoot(page, { viewport, colorScheme: scheme, hasTouch: viewport === VIEWPORT }, path, async (themed) => { await themed.locator(viewport === VIEWPORT && path !== "/#/board" ? ".qform" : ".board .row-main").first().waitFor(); await hubFonts(themed); }, `${name}-${scheme}.png`, 500);
+    }
     for (const [name, viewport, path, run] of [
-      ["board-1440", { width: 1440, height: 800 }, "/#/board", async (themed) => { await lanes(themed).first().waitFor(); }],
-      ["board-900", { width: 900, height: 800 }, "/#/board", async (themed) => { await lanes(themed).first().waitFor(); }],
       ["usage-390", VIEWPORT, "/#/usage", async (themed) => { await usage(themed).locator(".usage-bars").waitFor(); }],
       ["usage-810", { width: 810, height: 700 }, "/#/usage", async (themed) => { await usage(themed).locator(".usage-bars").waitFor(); }],
       ["repo-1180", WIDE, "/#/s/notes", async (themed) => { await reply(themed).waitFor(); await reply(themed).evaluate((box) => box.blur()); await themed.keyboard.press("v"); await themed.locator(".repo-head").first().waitFor(); }],
@@ -12626,7 +13069,7 @@ check("widths: Hub and the tabs stay put across Inbox, Board and Usage", async (
       assert.deepEqual(await positions(), inbox, "standalone Inbox");
       assert.deepEqual(await spanOf(page, "#app > .list"), [360, 720, 360], "the list keeps its reading width");
     }
-    for (const view of width < TABLET ? ["Usage"] : ["Board", "Usage"]) {
+    for (const view of ["Board", "Usage"]) {
       await page.locator(".tabs").getByRole("button", { name: view }).click();
       await page.locator(".view-band .tab[aria-current]", { hasText: view }).waitFor();
       assert.deepEqual(await positions(), inbox, `${view} at ${width}`);
@@ -14970,13 +15413,15 @@ check("Fork links: Restart as new on a session opened by a link shows its new co
   await p.waitForURL(/#\/s\/a$/u);
   await bubble(p, "Prompt of a").waitFor();
   await p.keyboard.press("S");
-  await p.locator(".board .row-main", { hasText: "Fork a" }).click();
+  await p.locator(".board .row-main", { hasText: "Fork a" }).dblclick();
   await p.waitForURL(/#\/s\/a$/u);
   await bubble(p, "Prompt of a").waitFor();
   await restartAs("New conversation");
   await p.locator(".dock").getByText(/^Accepted · New conversation/u).waitFor();
   world.branches.delete("a");
   say("a", "user", "First words of the new a");
+  await p.goBack();
+  await p.waitForURL(/#\/board\/a$/u);
   await p.goBack();
   await p.waitForURL(/#\/board$/u);
   await p.goBack();

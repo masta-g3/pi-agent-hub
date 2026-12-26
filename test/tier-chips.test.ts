@@ -89,7 +89,7 @@ test("Repo headings truncate long repository names and name no workflow columns 
 });
 
 test("board, Repo, pin and full-screen workspace headers have no chip targets", () => {
-  for (const options of [{ grouping: "stage" as const }, { fleetGrouping: "repo" as const }, { pinSlots: ["docs"] }, { width: 60, grouping: "stage" as const, workspaceFullScreen: true }]) {
+  for (const options of [{ grouping: "stage" as const }, { fleetGrouping: "repo" as const }, { pinSlots: ["docs"] }, { width: 60, grouping: "stage" as const }]) {
     const layout = renderSessions(modelWithWorkspace({ sessions: fleet(), selectedId: "docs", width: 160, ...options }));
     assert.deepEqual(layout.tierChips, []);
     assert.equal(layout.tierChipRow, undefined);

@@ -32,7 +32,7 @@ const frames = [];
 for (const width of [80,160]) for (const grouping of ['project','stage']) for (const height of [16,40]) {
  const frame = renderSessions(buildRenderModel({sessions,selectedId:'s0',width,height,grouping,now:1000,
    expandedProjectParentIds:new Set(['s0']),expandedBoardParentIds:new Set(['s0']),
-   workspaceFullScreen:width===80 && height===40,
+
    workspaceCommands:selectWorkspaceCommands(sessions[0],commands,4), workspaceEvidenceVisible:true}),darkTheme);
  assert.equal(frame.lines.length,height);
  for (const line of frame.lines) assert.equal(visibleWidth(line),width,JSON.stringify(line));
@@ -208,7 +208,8 @@ test("Nerd Font mode keeps one-cell icons, exact widths and the default geometry
     const board = renderSessions(buildRenderModel({sessions,selectedId:'s0',width:120,height:40,grouping:'stage',now:1000}),darkTheme).lines.map(stripAnsi);
     // Tier icons stay on headings: no row state reuses one, so the board shows none of them.
     assert.ok(Object.values(nerdIcons.tiers).every(icon => !states.includes(icon)));
-    assert.ok(board.every(line => !Object.values(nerdIcons.tiers).some(icon => line.includes(icon))), 'board lanes carry no tier icon');
+    // The preview's own key labels aside, no lane heading carries one.
+    assert.ok(board.filter(line => /OTHER ACTIVE|PLAN|EXECUTE/.test(line)).every(line => !Object.values(nerdIcons.tiers).some(icon => line.includes(icon))), 'board lanes carry no tier icon');
   `, { PI_AGENT_HUB_GLYPHS: "nerd" });
   // An unpainted theme keeps the pill's width, so the header does not shift when keycaps lose their surface.
   run(`

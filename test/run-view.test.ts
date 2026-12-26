@@ -222,13 +222,12 @@ test("a short run keeps its gauge, a long one gets a cell per ticket where it fi
   assert.match(wide, /…y+-003 Needs the staging key/);
 });
 
-test("the board workspace shows the run recap, not the old ticket stepper", () => {
+test("the board card shows the run recap, not a ticket stepper", () => {
   const rows = [orchestrator()];
   const commands = buildDashboardCommands({ sessions: rows, selectedId: "orch", capabilities: { openSession: true } });
   const lines = text(render(rows, { grouping: "stage", width: 140, workspaceCommands: selectWorkspaceCommands(rows[0]!, commands, 3) }));
-  const workspace = lines.map((line) => line.slice(-44)).join("\n");
-  assert.match(workspace, /RUN\s+■■■▲□\s+2\/5/);
-  assert.doesNotMatch(workspace, /◉ 003 RV/);
+  assert.match(lines.join("\n"), /RUN\s+■■■▲□\s+2\/5/);
+  assert.doesNotMatch(lines.join("\n"), /◉ 003 RV/);
 });
 
 test("orchestrator rows and cards stay inside the pane at every width", () => {

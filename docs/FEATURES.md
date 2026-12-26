@@ -76,11 +76,12 @@ Hub works without the optional integrations. See [Configuration](CONFIG.md#optio
 | `?` | Show help and status legend |
 | `q` | Quit the dashboard |
 | `C` | Show or fold the selected card's whole latest message, also while the agent writes it |
-| `i` | Toggle Details in the selected fleet card or pinned strip; below 120 columns the board opens its full-width view |
+| `i` | Toggle Details in the selected card or pinned strip |
 | `↑↓` / `j` / `k` | Move selection |
 | `←` / `→` | Collapse / expand the selected subagent tree |
 | `Shift+←` / `Shift+→` | Collapse / expand all trees in the current view |
 | `Space` | Toggle the selected tree on the workflow board |
+| `h` / `l` | On the workflow board, select the first card of the previous / next step with cards |
 | `r` | Restart choices: `r` resume selected, `n` new conversation, `a` restart all Active parents |
 | `R` | Rename the selected live, unlinked session |
 | `d` | Delete or forget the selected session; in the dialog, `s` closes only its subagents, running ones included |
@@ -331,7 +332,7 @@ An orchestrator running tickets through Rules' `workflow-orchestrator` gets its 
 - **Title badge.** `⊛4/10` after the title (and any worktree marker) says the session runs tickets and how many are committed. It shows in every state, also while the orchestrator plans its next ticket, and on one-line rows. Without the producer's run it reads `⊛` alone. A red `×N` beside it counts subagents in the tree that failed, also on board rows; it is a count only and never moves the row to another tier. On rows it replaces `↳N`; the card keeps `↳N`. The row's age is the time since the last ticket move, not since the agent last started running or you last opened it.
 - **ORCH line.** A gauge with one square per ticket, filled left to right: committed, then active tickets by step, then queued (`□`). A ticket over its step's limit is a warning `▲`; a failed runner or a parked ticket is a red `×`. After the gauge the row names one ticket: a parked ticket, else a failed runner, else the ticket longest over its limit (`▲ 003 RV 36m`, warning), else the slowest active ticket (muted), else `✓ all committed`, or `◆ #37 merged` once the orchestrator reports the pull request merged. Limits come from `dashboard.stallMinutes` (see [CONFIG.md](CONFIG.md#global-config)). On one-line rows the problem ticket stays on the title line without its step.
 - **Card.** `RUN` repeats the gauge with the committed count and the pull request and its state. `STEPS` counts active tickets per step, then committed and queued. `DOING` is the orchestrator's note, `BLOCKED` lists each ticket's blocker, and `TICKETS` gives each open ticket a row with its step, time in step and its runner's own DOING (or `runner waiting`, `runner failed`), then the committed and queued ids on one line each. The run stepper, the `TIX` list, `NOW` and `SUB` do not show for an orchestrator: the table carries what they repeated.
-- **Board.** The card's recap line, and the board and pin workspace, show `RUN`, the gauge, the count, the steps with tickets and the one named ticket.
+- **Board.** The card's line, and the pinned strip, show `RUN`, the gauge, the count, the steps with tickets and the one named ticket.
 
 When a ticket runner's own heartbeat reports a step that comes later in the orchestrator's own step order than it last published, the row and card show the runner's step; its time in that step stays blank until the orchestrator publishes the move. For one ticket, `WHERE` shows that ticket's step rail and the gates the orchestrator accepted, such as `PL✓ EX✓ RV◉ RF· CM· │ 2 gates ✓`. A parked ticket with a question publishes a `BLK` request until it leaves parked; until you mark it read, it places the waiting or idle orchestrator in `FOR YOU`.
 
@@ -341,7 +342,7 @@ Each ticket runner it launched names its ticket, such as `⊛ web-002`, in place
 
 Press `i` to toggle `LIVE DETAILS` inside the card. Details show tmux presence, heartbeat, read state, the evidence behind runtime status and placement, and `LOG`: the finished tool calls, each with how long ago it ran. The CLI equivalent is `pi-hub explain <exact-id-or-unique-prefix>`; it observes the fleet without updating the registry. Neither view captures pane tails or searches conversations.
 
-Only the board keeps a side workspace at 120+ columns. Below 120, `i` opens its full-width view and `Esc` returns. Board and pin actions put labels first and keys on the right; an accent `▌` and bold label mark the primary action. They retain identity, closure, request, task, workflow, and available actions when present. During a workflow step they add that step's own steps, the task bar and what the agent is doing. Progress bars stay on the board.
+Pinned strip actions put labels first and keys on the right; an accent `▌` and bold label mark the primary action. They retain identity, closure, request, task, workflow, and available actions when present. During a workflow step they add that step's own steps, the task bar and what the agent is doing.
 
 ### Requests and notifications
 
@@ -363,13 +364,24 @@ An empty first-run dashboard teaches create, open, and return with `Ctrl+Q`, wit
 
 ### Workflow board
 
-Press `S` to see Active session trees in workflow lanes. A compatible Pi extension supplies the steps and current position. Sessions without compatible workflow data appear in `OTHER ACTIVE`; Backlog and Archived stay summarized in the footer. Each lane groups parent sessions by their existing group labels.
+Press `S` to see Active sessions by workflow step, one column per step. A compatible Pi extension supplies the steps and current position. Empty steps keep their column, so nothing moves when a step fills or empties. Sessions without compatible workflow data are in `OTHER ACTIVE` below the columns; Backlog and Archived sessions are not on the board.
 
-Rules supplies Plan → Execute → Review → Reflect → Commit. Other producers can supply their own ordered steps. Hub's board is read-only: it does not dispatch skills, advance stages, or infer completion from an idle agent.
+Each heading shows the step's sessions, then what needs you: `?` requests, `×` errors, `✓` finished steps and `●` working sessions.
 
-Step checks show position, not an execution audit. Earlier positions are checked; the current position is active until the producer reports it complete. Later positions remain pending. A stopped session can retain its last workflow position.
+| Card | Shows |
+| --- | --- |
+| Asks, is blocked or is ready | The request first, over two or three lines, then the project and title |
+| Error | The error first, then the project and title |
+| Working | Project, title and what it does now, with the task count when known |
+| Step finished | `✓` after the title; at rest also `Done · next Review`, or `Done · last step` |
 
-At wider sizes, board cards show the step's own steps, or else the activity, beside the task bar when available. Rules' active focus mode displays `FOC` without creating another workflow lane. Task progress, workflow position, runtime status, and requests remain separate facts.
+`?1 child` counts requests from subagents you have not unfolded. The selected session's card is the fleet's: beside the board when every column still fits (from 163 columns with five steps), else below it. `Tab`, `p`, `i`, `Enter`, `]` and `PgUp`/`PgDn` work as in the fleet.
+
+`j`/`k` go through every card, and `h`/`l` jump to the first card of the previous or next step with cards. If you configured a shortcut on `h` or `l`, it keeps that key; **Previous lane** and **Next lane** stay in `:`. The mouse wheel moves inside the step under the pointer. A full column says `↑ N above` and `↓ N below`.
+
+Columns need 22 cells each, so five steps fit from 118 columns. In a narrower window, or beside pins, the steps stack in one list and empty ones share an `Empty:` line.
+
+Rules supplies Plan → Execute → Review → Reflect → Commit. Other producers can supply their own ordered steps. Hub's board is read-only: it does not dispatch skills, advance stages, or infer completion from an idle agent. A `✓` means the producer reported the current step complete, not that the session may move on. A stopped session can retain its last workflow position.
 
 Subagent trees start collapsed in both fleet and board; see [Dashboard keys](#dashboard-keys) to unfold them. A selected subagent's card shows `TASK`, `FOR` (its parent), `RUN` (how long it works, or how and when it ended), `AGENT` (its definition, model and context), `USED` (cost and tokens as its producer counts them) and `IN` (repository and branch), each only when known. A subagent that ended stays under its parent, marked `✓` finished, `×` failed or `-` stopped; it never changes the parent's tier or counts. `Enter` or `c` reads its last saved answer. Hub keeps the 20 newest for each parent in memory, until the parent or this dashboard goes. Filtering reveals matching child context without changing saved section preferences. Each visible child remains independently selectable.
 
@@ -430,8 +442,8 @@ A phone and a desktop can attach to the same dashboard. tmux sizes the shared wi
 - Below 100 columns, Hub hides open pins and gives the dashboard the whole window. Pins keep running. Rows keep their `▢N` markers, and the header shows `N pins hidden`.
 - `Enter` or `Alt+1`–`Alt+4` opens a hidden pin full screen. Back on a desktop-size window, Hub restores the pin layout.
 - Below 100 columns the card docks under the roster. Selection does not expand list rows or move the footer: the docked card has a fixed height for the window size and scrolls with PgUp/PgDn when longer. An overflowing list still scrolls to keep the selection visible. An Answer or Reply panel, or Details, grows the dock only as far as it needs. The footer starts with the `]` Next request, `p` Reply, `:` All actions and `?` Help keycaps, or Next, Reply and Actions below 40; it adds New, Filter, Backlog, Group and Board at 140+. It leaves out any key the selected card already shows. Trailing items drop whole; tap to run their key. Card keys stay on one line: **Later…** leaves first, then long labels shorten (`P Pin`, `: Actions`, `Enter Open`), then keys drop from the right. The primary key and `: Actions` always stay; dropped keys still work and are listed under `:`.
-- Fleet cards show a plain workflow step on `WHERE` below 80 columns. Board/pin rows switch below 40. The dashboard works down to 30 columns, including answering and replying.
-- Below 100 columns and 20 rows, unselected fleet neighbors use one line. The selected card keeps task/request content. Focused Answer/Reply panels reserve identity and local keys while their body scrolls. If no body row fits, use **Open in Pi**. The narrow board alone has a tappable `Esc Back` full-width view.
+- Cards show a plain workflow step on `WHERE` below 80 columns. The dashboard works down to 30 columns, including answering and replying.
+- Below 100 columns and 20 rows, unselected fleet neighbors use one line. The selected card keeps task/request content. Focused Answer/Reply panels reserve identity and local keys while their body scrolls. If no body row fits, use **Open in Pi**.
 - Inside a session, tap `ctrl+q return` (or `⌂ hub` on narrow clients) in the status bar to return. Tapping needs tmux 3.4+ and `set -g mouse on`; Hub does not change mouse handling inside Pi sessions.
 
 ### Web app

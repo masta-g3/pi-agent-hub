@@ -49,31 +49,30 @@ test("producer-neutral entries carry completion through heartbeat, lanes, and ca
     };
     const model = buildRenderModel({ sessions: [session], selectedId: session.id, grouping: "stage", width: 100 });
     const layout = renderSessions(model);
-    const rowIndex = layout.rowTargets.findIndex(target => target?.kind === "session" && target.id === session.id);
-    const card = stripAnsi(layout.lines[rowIndex]!);
-    return { heartbeat, model, markers: card.match(/[✓◉·]/g)?.join(""), text: layout.lines.map(stripAnsi).join("\n") };
+    const text = layout.lines.map(stripAnsi).join("\n");
+    return { heartbeat, model, lane: model.sections.find((section) => section.sessionsTotal)?.key, checked: /Neutral Workflow ✓/.test(text), text };
   };
 
   try {
     piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
     await handlers.get("session_start")?.({}, ctx);
     const cases = [
-      ["check", false, "Checking changes", "✓✓◉··", "check"],
-      ["check", true, "Check complete", "✓✓✓··", "check"],
-      ["polish", false, "Polishing result", "✓✓✓◉·", "polish"],
-      ["ship", true, "Ship complete", "✓✓✓✓✓", "ship"],
+      ["check", false, "Checking changes", "check"],
+      ["check", true, "Check complete", "check"],
+      ["polish", false, "Polishing result", "polish"],
+      ["ship", true, "Ship complete", "ship"],
     ] as const;
-    for (const [step, complete, label, marker, lane] of cases) {
+    for (const [step, complete, label, lane] of cases) {
       const result = await publish(step, complete, label, branch.length + 1);
       assert.equal(result.heartbeat.workflow?.currentStepComplete, complete);
-      assert.equal(result.model.sections[0]?.key, lane);
-      assert.equal(result.markers, marker);
-      assert.match(result.text, new RegExp(label));
+      assert.equal(result.lane, lane);
+      assert.equal(result.checked, complete);
+      assert.match(result.text, complete ? /Done · (next|last step)/ : new RegExp(label));
     }
 
     const replacement = await publish("draft", false, "Starting next workflow", branch.length + 1);
-    assert.equal(replacement.model.sections[0]?.key, "draft");
-    assert.equal(replacement.markers, "◉····");
+    assert.equal(replacement.lane, "draft");
+    assert.equal(replacement.checked, false);
     assert.match(replacement.text, /Starting next workflow/);
   } finally {
     await handlers.get("session_shutdown")?.({}, ctx);

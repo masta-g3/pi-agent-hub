@@ -501,7 +501,7 @@ test("help overlay opens and closes", () => {
   assert.match(help, /Theme… · preview and select the dashboard theme/);
   assert.match(help, /◉ NEW {2}a new or forked parent you have not opened, focused, answered, or sent to/);
   assert.match(help, /Esc Dismiss a command message, then clear filter/);
-  assert.match(help, /S Workflow board \(read-only, by workflow step\)/);
+  assert.match(help, /S Workflow board \(read-only, one column per workflow step\)/);
   assert.match(help, /subagent trees: ←\/→ Collapse\/expand selected · Shift\+←\/→ All · board: Space Toggle/);
   view.handleInput("\u001b");
   assert.doesNotMatch(view.render(80).join("\n"), /pi agent hub help/);
@@ -934,7 +934,7 @@ test("Space expands and collapses the selected board parent tree", () => {
   assert.match(fleetText(view.render(120)), /api/);
 
   view.handleInput(" ");
-  assert.match(fleetText(view.render(120)), /▾\s+○ api/);
+  assert.match(fleetText(view.render(120)), /○ default\s+▾/);
   assert.match(fleetText(view.render(120)), /worker/);
   view.handleInput("j");
   assert.equal(controller.snapshot().selectedId, "child");
@@ -1016,7 +1016,7 @@ test("left and right arrows collapse and expand the selected board tree", () => 
 
   view.handleInput("S");
   view.handleInput("\u001b[C");
-  assert.match(fleetText(view.render(120)), /▾\s+○ api[\s\S]*worker/);
+  assert.match(fleetText(view.render(120)), /○ default\s+▾[\s\S]*worker/);
 
   view.handleInput("j");
   assert.equal(controller.snapshot().selectedId, "child");

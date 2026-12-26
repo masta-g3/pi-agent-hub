@@ -68,7 +68,7 @@ export interface InboxSession {
   progress?: { completed: number; total: number; unit?: string };
   /** Archived parents only: the explicit outcome. */
   closure?: SessionClosure;
-  steps?: { short: string; state: "done" | "active" | "pending" }[];
+  steps?: { short: string; label?: string; state: "done" | "active" | "pending" }[];
   attention?: InboxAttention;
   /** Explicit evidence on the current visible ready handoff. */
   evidence?: HandoffEvidence & { action: string };
@@ -155,7 +155,7 @@ interface HelperLink { id: string; name: string }
 
 export interface InboxTier { tier: InboxTierName; sessions: InboxSession[] }
 /** One board lane: a canonical workflow step (empty when no parent is on it), or OTHER ACTIVE. Parent ids only. */
-interface InboxLane { key: string; short?: string; title: string; count: number; sessions: string[] }
+interface InboxLane { key: string; short?: string; title: string; other?: true; count: number; sessions: string[] }
 export interface InboxSnapshot { now: number; requestCount: number; tiers: InboxTier[]; backlog: InboxSession[]; archived: InboxSession[]; archivedTotal?: number; board?: { lanes: InboxLane[] } }
 /** The dashboard's live details for one session, in its words: present only with runtime evidence. */
 interface InboxDetails { tmux: string; heartbeat?: string; read?: string; placement: string; hub?: string }
@@ -289,22 +289,23 @@ export function buildInboxSnapshot(sessions: RuntimeSession[], now: number): Inb
 
 /**
  * The dashboard board's lanes as headings and parent ids: one per step of the canonical workflow, empty when no parent
- * is on it, then OTHER ACTIVE. Cards keep the lane the projection gives them. No canonical workflow, no board.
+ * is on it, then OTHER ACTIVE, which is the whole board without a canonical workflow. Cards keep the lane the
+ * projection gives them. No Active session, no board.
  */
 function boardLanes(projection: DashboardProjection): InboxSnapshot["board"] {
   const { workflow, lanes } = projection.boardProjection;
-  if (!workflow) return undefined;
+  if (!lanes.length) return undefined;
   const parents = (rows: readonly RuntimeSession[]) => rows.filter((row) => row.kind !== "subagent").map((row) => row.id);
-  const other = lanes.find((lane) => lane.key === "other-active");
+  const other = lanes.find((lane) => lane.other);
   return { lanes: [
     // A producer's step list is not capped: empty headings stop after the first few; a step with cards always shows.
-    ...workflow.steps.flatMap((step, index) => {
-      const lane = lanes.find((item) => item.key === step.id);
+    ...(workflow?.steps ?? []).flatMap((step, index) => {
+      const lane = lanes.find((item) => !item.other && item.key === step.id);
       if (!lane && index >= BOARD_EMPTY_STEPS) return [];
       const short = boundedText(step.short, 16);
       return [{ key: boundedText(step.id, 64) ?? "", ...(short ? { short } : {}), title: boundedText(step.label ?? step.id, 60) ?? "", count: lane?.parentCount ?? 0, sessions: lane ? parents(lane.rows) : [] }];
     }),
-    ...(other ? [{ key: other.key, title: other.title, count: other.parentCount, sessions: parents(other.rows) }] : []),
+    ...(other ? [{ key: other.key, title: other.title, other: true as const, count: other.parentCount, sessions: parents(other.rows) }] : []),
   ] };
 }
 
@@ -695,6 +696,7 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
     ...(row.closure ? { closure: row.closure } : {}),
     ...(row.workflow?.steps.length ? { steps: row.workflow.steps.map((item, index) => ({
       short: boundedText(item.short, 16) ?? "",
+      ...optional("label", item.label, 60),
       // Positional cue, as in the dashboard: earlier steps are done, the current one only when the producer says so.
       state: index < row.workflow!.activeIndex || (index === row.workflow!.activeIndex && row.workflow!.currentStepComplete === true) ? "done" as const
         : index === row.workflow!.activeIndex ? "active" as const : "pending" as const,
