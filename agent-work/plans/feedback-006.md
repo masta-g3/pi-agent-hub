@@ -1,0 +1,90 @@
+**Feature:** feedback-006 → Overview order
+**Session:** 01a2b170-7660-752b-b0a9-9e0f90ac88fa
+**Worktree:** /Users/manager/.local/share/agent-worktrees/feedback-006-0f90bc3b5300/hub, branch `feedback-006`
+**Start branch:** `feedback-integration`
+**PR target:** `feedback-integration` (one epic PR into `main`)
+
+## What You'll Get
+
+**Changes**: the web overview reads top to bottom in the order things happened, each message with its age, and sending a message leaves you where you are.
+
+**Looks like**
+
+```text
+Goal    Ship the feedback fixes as one pull request
+
+You     5m ago
+        can you fix the queue too?
+
+Agent   1m ago · latest of 4
+        Found it. The list was cut at two.
+        › 3 earlier
+
+Now     Running npm test · 14s
+        Step 2 of 5: Execute
+
+Queued  also check it on the phone
+          Sent after the current step      ⋯
+        2 more
+
+"3 earlier" opens in place:
+
+Agent   ⌄ 3 earlier · Show fewer
+        4m ago  Looking at the queue code.
+        3m ago  The preview only gets two lines.
+        2m ago  Checking the phone layout.
+
+        1m ago · latest of 4
+        Found it. The list was cut at two.
+```
+
+**Adds**: the time of your prompt and of the agent's message, and how many messages the agent wrote since, in the live bridge read. Live only; nothing stored, nothing in a heartbeat.
+**Removes**: the unlabelled goal and message at the top; the jump to another session after a reply.
+**Not included**: a new dashboard card layout, any change to answers, Mark read or the queued list.
+
+## Acceptance Criteria
+
+- [ ] While the agent works or rests without a request, the web overview shows, in this order: Goal, then You and Agent oldest first, then Now, then Queued. Each text names what it is; You and Agent show an age.
+- [ ] Now shows only while the agent works, with the step note under it. Stopped: no Now, and the step note is in Details.
+- [ ] With several agent messages since the user's last one: `latest of N`, and `N-1 earlier` opens them in place, oldest first, each with its age; `Show fewer` folds them. With one message neither shows. An older bridge shows no age and no count.
+- [ ] When the user wrote last, the agent's message from before shows above You with its age and no count.
+- [ ] Long messages stay cut with `Show all`, so Now stays on screen at 390 and 1440 with ordinary text.
+- [ ] Requests, questions and faults still lead, and their pages keep today's order below.
+- [ ] Sending a message from the overview or the conversation (Send, Steer, Queue, with or without images) never moves the reader to another session, however they got there. The default right pane keeps the session replied to, also after its request clears, until the reader picks another or presses Next request. Answers and Mark read still move on.
+- [ ] Dashboard card: same layout; YOU and SAID show the same ages; a message older than the user's last one is labelled EARLIER, not SAID.
+- [ ] Polling keeps the reading place, focus and what is open; a branch or session change closes it and never shows another conversation's text.
+
+## Reuse
+
+- `syncPreview()`, `saidSection()`/`showSaid()`, `cardField()`, `body.hubMemo`, `.queue-toggle`, `.ago` clock and `previewPlace()` in `web/app.js`.
+- `lastAssistantText()`, `lastPrompt()`, `liveText()` and `readConversation()` in `src/core/conversation.ts`; the state read in `src/extension/session-interaction.ts`; `validResult()` in `src/core/session-interaction.ts`.
+- The conversation route and the paging that feedback-003 uses (`readBack()`, `BRANCH_GONE`).
+- `write(..., { advance })`, `advanceFrom()`, `advancePane()`, `holdPane()` and `paneRequest()`.
+- `detailLines()` prompt and SAID blocks in `src/tui/layout.ts`.
+
+## Approach
+
+- Bridge state gets optional facts beside today's fields: the prompt's time, the message's time, the count of agent messages since the last user message, and, only when the user wrote last, the agent's previous message with its time. Times are the entries' own. `lastMessage` keeps its meaning: other readers rely on "nothing newer than the prompt". Everything stays inside the existing byte budget; the questionnaire and the message come before the new facts. `EXTENSION_PROTOCOL` stays 3: the epic raises it once.
+- The count uses the same definition as the messages that open: agent items with text in the conversation projection after the last user message, notes between tool calls included. Test that count and list agree. A message being written counts as the latest.
+- The earlier messages are read on click from the conversation route, bound to session, conversation and branch, and kept in page memory with the preview body. Show the newest 10 of them; when there are more, a line `N older in the conversation` opens the conversation. A failed read says so on that line and leaves the rest. New messages while open join the list.
+- One keyed part per message in `syncPreview()`, ordered by time, so a poll updates in place. No new sort of facts elsewhere.
+- Replies call `write()` without `advance`. The default pane then holds the replied session the way typing in its form does today; check that the hold survives the request clearing and a finished turn. Remove code that only the reply's advance used.
+- Dashboard: ages through the existing age helper; EARLIER is only a label for the handoff text shown when the user has written since.
+
+## Implementation Phases
+
+### Phase 1: Facts
+- [ ] Test and add the times, count and previous message to the bridge state, its validation and the web route
+
+### Phase 2: Web overview
+- [ ] Write failing web checks for order, labels, ages, expanding, polling, branch change and an older bridge
+- [ ] Draw the overview in time order
+- [ ] Look at it at 390 and 1440, light and dark, with short, long and many messages
+
+### Phase 3: Stay after sending
+- [ ] Change the web checks that expect a reply to advance, then stop replies from advancing and hold the default pane
+
+### Phase 4: Dashboard and close
+- [ ] Test and add the ages and EARLIER on the card
+- [ ] Update CHANGELOG, `docs/FEATURES.md` and `docs/WEB.md` (Preview, Stay or advance)
+- [ ] Run `npm test`, `npm run package:check` and the web checks, one at a time
