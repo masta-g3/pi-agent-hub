@@ -20,17 +20,23 @@ export class McpPoolClient {
       const socket = createConnection(this.socketPath);
       const fail = (error: Error) => { socket.destroy(); reject(error); };
       const timer = setTimeout(() => fail(new Error(`MCP pool did not answer within ${this.timeoutMs} ms`)), this.timeoutMs);
-      socket.on("close", () => clearTimeout(timer));
+      socket.on("close", () => {
+        clearTimeout(timer);
+        reject(new Error("MCP pool closed the connection before it answered")); // No effect once settled.
+      });
       let buffer = "";
       socket.setEncoding("utf8");
       socket.on("connect", () => socket.write(`${JSON.stringify(request)}\n`));
       socket.on("data", (chunk) => {
-        buffer += chunk;
-        const index = buffer.indexOf("\n");
-        if (index === -1) return;
+        // Search only the new text: rescanning the whole buffer makes a large result quadratic.
+        const end = chunk.indexOf("\n");
+        if (end === -1) {
+          buffer += chunk;
+          return;
+        }
         let response: PoolResponse;
         try {
-          response = JSON.parse(buffer.slice(0, index)) as PoolResponse;
+          response = JSON.parse(buffer + chunk.slice(0, end)) as PoolResponse;
         } catch {
           fail(new Error("MCP pool sent an invalid response"));
           return;
