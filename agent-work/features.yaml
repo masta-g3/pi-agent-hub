@@ -3661,3 +3661,11 @@
   - feedback-001
   - feedback-002
   - feedback-007
+- id: phone-tap-001
+  status: pending
+  title: First tap
+  subtitle: Request buttons act on first tap
+  description: User can press a request button in the phone conversation once while
+    the reply box has focus.
+  priority: 4
+  created_at: '2026-12-26'
