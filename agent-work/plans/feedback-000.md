@@ -1,0 +1,34 @@
+# Epic feedback: session feedback, December 2026
+
+Goal: Hub tells the truth about failed and cut-off turns, and replying takes less work.
+
+**Start branch and PR target:** `main`. **Integration branch:** `feedback-integration`. One draft PR, marked ready when all checks pass. Never merged, installed or deployed by the run.
+
+| Ticket | Outcome | After |
+|---|---|---|
+| feedback-001 | Failed and cut-off turns are named on the dashboard and web | |
+| feedback-002 | A hand-off can carry a reply in the user's voice (Hub and Rules) | |
+| feedback-003 | Up and Down recall earlier messages | feedback-002 |
+| feedback-004 | Model panel: search at once, most used first | |
+| feedback-005 | Running calls show their elapsed time | feedback-001 |
+
+Already done: queued messages expand in the web preview (`4095650`). The `/session-name-refresh` button was an entry in the user's own `config.json`; it was removed there, with no code change.
+
+## Approved by the user, 2026-12-26
+
+- Failed turns (provider, credit, token errors) join HEALTH with the reason. Cut-off sessions stay in their tier with `Interrupted · question not answered`. Both clear when the next turn starts. Automatic retries show as running. A turn the user stopped is not a failure. Replying works and nothing resumes by itself.
+- Main agents only. Subagents and notifications do not change.
+- `Use as reply` uses only the suggested reply; without one there is no button and the dashboard reply starts empty. `recommendation` stays the agent's advice, and Next stays the workflow command.
+- Model panel: search always visible over every model; current first, then most used in 30 days; no usage data keeps today's order; the phone keyboard does not open by itself.
+- History: this session's messages; Up at the start of the box, Down returns to the unsent draft; multi-line caret movement and the skill list keep their arrows; no new phone button.
+
+## Limits while the user is away
+
+The parent answers from the plans and makes reversible choices. No changed criteria, wider scope, new dependencies, merge to `main`, install, or session restart. Rules changes stay on a local branch, not pushed or deployed.
+
+## Working rules
+
+- Run a build, `npm test`, `npm run package:check` and the web checks one at a time in a worktree; each build empties `dist`.
+- `web/app.js`, `scripts/web-check.mjs`, `docs/WEB.md` and `CHANGELOG.md` are shared by every ticket: keep edits local and merge the integration tip before reporting a commit.
+
+## Decisions
