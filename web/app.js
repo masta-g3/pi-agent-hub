@@ -55,6 +55,9 @@ const STATUS_WORDS = { starting: "Starting", running: "Working", waiting: "Waiti
 const END_WORDS = { finished: "Finished", failed: "Failed", stopped: "Stopped" };
 const END_GLYPHS = { finished: nerd.ready, failed: nerd.error, stopped: nerd.stopped };
 const rowWord = (row) => row.compacting ? "Compacting" : END_WORDS[row.ended] ?? STATUS_WORDS[row.status] ?? row.status;
+/** Something went wrong: the session stopped with an error, or only its last turn did, and then it still takes a reply. */
+const turnFailed = (row) => row.turnEnd === "failed";
+const isFault = (row) => row.status === "error" || turnFailed(row);
 const isLive = (row) => row.status === "running" || row.status === "starting";
 /** A subagent's state mark: its request's glyph, else its status's, toned request, fault or live. */
 const stateGlyph = (row, kind, attrs) => h("span", { class: `glyph${kind ? " request" : row.status === "error" || row.ended === "failed" ? " fault" : isLive(row) ? " live" : ""}`, ...attrs },
@@ -1355,7 +1358,7 @@ function stepperNodes(stepper, form) {
  */
 const LINE_WORDS = {
   "request-ready": ["Ready", "request"], "request-question": ["Asks", "request"], "request-blocked": ["Blocked", "request"],
-  error: ["Error", "fault"], now: ["Doing", "live"], last: ["Last"], compacting: ["Compacting", "live"], stale: ["Stale"], waiting: ["Waiting"], doing: ["Doing"], sub: ["Subagent"], said: ["Said"], task: ["Task"],
+  error: ["Error", "fault"], failed: ["Turn failed", "fault"], interrupted: ["Interrupted"], now: ["Doing", "live"], last: ["Last"], compacting: ["Compacting", "live"], stale: ["Stale"], waiting: ["Waiting"], doing: ["Doing"], sub: ["Subagent"], said: ["Said"], task: ["Task"],
 };
 /** Parents whose subagents are unfolded in the list: page memory, never stored. */
 const unfolded = new Set();
@@ -1365,7 +1368,7 @@ const endedOpen = new Set();
 const searchFolds = new Map();
 
 /** The task meter with its count and unit, as the end of a status line. A fault hides it. */
-const rowTasks = (session, unit) => session.progress && session.status !== "error" && h("span", { class: "row-tasks", role: "img", "aria-label": `${session.progress.completed} of ${session.progress.total} ${unit ?? "done"}` },
+const rowTasks = (session, unit) => session.progress && !isFault(session) && h("span", { class: "row-tasks", role: "img", "aria-label": `${session.progress.completed} of ${session.progress.total} ${unit ?? "done"}` },
   meter(session.progress.completed, session.progress.total), h("span", { class: "count", "aria-hidden": "true" }, countParts(session.progress, unit)));
 
 /** What a working or resting row says after its name: a state worded alone, a wait, or the lead's word and its value. */
@@ -1376,7 +1379,7 @@ function leadValue(line, name) {
   const [word, tone] = LINE_WORDS[line.kind];
   // The value reads as text after its word; a tool call stays muted in the code face.
   return h("span", { class: `row-value${line.kind === "now" || line.kind === "last" ? " tool" : " text"}${line.kind === "waiting" || name ? " step-line" : ""}` }, named,
-    h("span", { class: "one-line" }, lineWord(name && line.kind === "waiting" ? "Waiting for" : word, tone), " ", h("span", { class: "line-text" }, line.text)));
+    h("span", { class: "one-line" }, lineWord(name && line.kind === "waiting" ? "Waiting for" : word, tone), line.kind === "failed" || line.kind === "interrupted" ? " · " : " ", h("span", { class: "line-text" }, line.text)));
 }
 
 /**
@@ -1400,10 +1403,12 @@ function statusRow(session, childrenShown = false) {
 }
 
 /** What a request or fault leads its board card with, as an Inbox request row does. */
-function cardEvidence({ attention, status, line }) {
-  if (!attention && status !== "error") return undefined;
-  const text = attention ? attention.title || attention.text : line?.kind === "error" ? line.text : undefined;
-  return h("div", { class: "status-line outcome" }, lineWord(...LINE_WORDS[attention ? `request-${attention.kind}` : "error"]), text && [" ", h("span", { class: "line-text" }, text)]);
+function cardEvidence(session) {
+  const { line } = session;
+  const attention = !turnFailed(session) && session.attention;
+  if (!attention && !isFault(session)) return undefined;
+  const text = attention ? attention.title || attention.text : line?.tone === "fault" ? line.text : undefined;
+  return h("div", { class: "status-line outcome" }, lineWord(...LINE_WORDS[attention ? `request-${attention.kind}` : turnFailed(session) ? "failed" : "error"]), text && [" ", h("span", { class: "line-text" }, text)]);
 }
 
 /**
@@ -1416,7 +1421,7 @@ function cardStatus(session, foreign) {
   const next = session.steps?.[session.stepAt];
   const done = () => h("div", { class: "status-line" }, h("span", { class: "row-value step-done one-line" }, `Done · ${next ? `next ${titleCase(next.label ?? next.short)}` : "last step"}`));
   // Work that goes on past the finished step keeps its line; the check beside the title says the step is done.
-  const busy = isLive(session) || session.wait || line?.kind === "compacting" || line?.kind === "stale";
+  const busy = isLive(session) || session.wait || line?.kind === "compacting" || line?.kind === "stale" || line?.kind === "interrupted";
   if (session.stepDone && !busy) return done();
   const progress = rowTasks(session, session.progress?.unit);
   const stepper = session.boardStepper ?? session.stepper;
@@ -1486,13 +1491,13 @@ function syncRow(li, row) {
  * card beside the board; the lane is its step, so only a card under Other active (`foreign`) names its own.
  */
 function cardMain(session, foreign, { fault, hidden, link }) {
-  const { attention } = session;
+  const attention = !fault && session.attention;
   const step = foreign && (session.step ?? session.stepShort);
   const evidence = cardEvidence(session);
   return h("a", link, evidence,
     h("div", { class: "head" },
       attention ? h("span", { class: "glyph request", title: KIND_LABELS[attention.kind] }, KIND_GLYPHS[attention.kind])
-        : h("span", { class: `glyph${fault ? " fault" : isLive(session) ? " live" : ""}`, title: STATUS_WORDS[session.status] ?? session.status }, STATUS_GLYPHS[session.status]),
+        : h("span", { class: `glyph${fault ? " fault" : isLive(session) ? " live" : ""}`, title: turnFailed(session) ? LINE_WORDS.failed[0] : STATUS_WORDS[session.status] ?? session.status }, fault ? nerd.error : STATUS_GLYPHS[session.status]),
       h("span", { class: "project", title: session.group }, session.group || "—"), h("span", { class: "fill" }),
       step && h("span", { class: "step" }, step), rowFacts(session, false, hidden)),
     h("div", { class: "card-title" }, h("span", { class: "title", title: session.title }, session.title),
@@ -1506,8 +1511,9 @@ function cardMain(session, foreign, { fault, hidden, link }) {
  * node. `board` is `"step"` or `"other"` for a card, by its lane. `micro` is the subagents' own `li`, a sibling of the row.
  */
 function rowParts(session, board, tier, preview = false) {
-  const attention = session.attention;
-  const fault = session.status === "error";
+  const fault = isFault(session);
+  // A failed turn leads its row; the older request stays in the session's own view.
+  const attention = turnFailed(session) ? undefined : session.attention;
   const open = session.id === route();
   const fold = childFold(session, board);
   const { query, children, treeOpen, shown, ended } = fold;
@@ -1517,7 +1523,7 @@ function rowParts(session, board, tier, preview = false) {
   const showGroup = Boolean(archived && session.group && manyGroups());
   const hidden = hiddenRequests(session, fold);
   const underNew = tier === "new";
-  const compact = (tier === "quiet" || tier === "archived") && !fault && session.line?.kind !== "stale";
+  const compact = (tier === "quiet" || tier === "archived") && !fault && session.line?.kind !== "stale" && session.line?.kind !== "interrupted";
   const proof = session.evidence;
   const cue = proof ? proof.kind === "file" ? `${proof.action} · ${proof.label}` : proof.action : attention?.recommendation;
   const link = { class: "row-main", href: previewHref(session.id), "data-focus": `row:${session.id}`,
@@ -1525,7 +1531,7 @@ function rowParts(session, board, tier, preview = false) {
   const main = board ? () => cardMain(session, board === "other", { fault, hidden, link }) : () => {
     const titleWords = [
       // Without fault text the lead can be absent or belong to another fact. Keep it intact.
-      fault && session.line?.kind !== "error" && lineWord(...LINE_WORDS.error),
+      fault && session.line?.tone !== "fault" && lineWord(...LINE_WORDS[turnFailed(session) ? "failed" : "error"]),
       // `new` follows the title unless the row sits under the NEW heading, which already says it.
       h("span", { class: "title" }, session.title), session.unopened && !underNew && h("span", { class: "new", title: "not opened yet" }, "new")];
     return h("a", link,
@@ -3129,8 +3135,13 @@ function keepTiles(chat, retired, appended) {
   }
 }
 
-/** One message. Only the agent writes Markdown; what a person typed is shown as typed, minus Pi's expansions. `replaced`: the prompt an edit takes the place of. `forks`: the sessions made from this prompt. */
-function turn(item, time, replaced = false, forks = []) {
+/** What closes a conversation whose last turn did not finish: a failure under its reason, an interruption as a sentence. */
+const noticeLine = ({ kind, title, text }) => kind === "failed"
+  ? h("div", { class: "turn-notice" }, h("p", { class: "notice-title fault" }, h("span", { "aria-hidden": "true" }, `${nerd.error} `), title), text && h("p", { class: "pre" }, text))
+  : h("p", { class: "turn-notice" }, h("strong", {}, `${title}.`), text && ` ${text}`);
+
+/** One message. Only the agent writes Markdown; what a person typed is shown as typed, minus Pi's expansions. `replaced`: the prompt an edit takes the place of. `forks`: the sessions made from this prompt. `cutOff`: a question that nothing can answer any more. */
+function turn(item, time, replaced = false, forks = [], cutOff = false) {
   // A kind this page does not know yet is still shown, as plain text under its own name.
   const role = String(item.role);
   // Not a message: a rule across the transcript where Pi summarized what came before.
@@ -3147,7 +3158,7 @@ function turn(item, time, replaced = false, forks = []) {
     body = h("div", { class: text ? "turn-body" : "turn-body bare" }, picturesPart(item), attachments.map(attachment), text && h("div", { class: "pre" }, text));
   } else body = h("div", { class: "turn-body pre" }, item.text);
   // Said on the way to a tool call: quieter than the reply that ends the turn.
-  return h("article", { class: `turn is-${role.replace(/[^a-z0-9]/giu, "")}${item.interim ? " interim" : ""}${replaced ? " replaced" : ""}`, "data-turn": role === "user" ? item.id : undefined },
+  return h("article", { class: `turn is-${role.replace(/[^a-z0-9]/giu, "")}${item.interim ? " interim" : ""}${replaced ? " replaced" : ""}${cutOff ? " cut-off" : ""}`, "data-turn": role === "user" ? item.id : undefined },
     time && h("time", { class: "stamp" }, time),
     h("div", { class: QUIET_ROLES.has(role) ? "turn-role sr" : "turn-role" }, label),
     // The pencil hangs at the bubble's left tail, so choosing a prompt moves nothing.
@@ -3722,11 +3733,11 @@ const tokenCount = (n) => n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `$
 const contextText = (use) => use.percent === undefined ? "after compaction" : `${use.percent}%`;
 const contextTitle = (use) => `Context window: ${use.tokens === undefined ? "" : `${use.afterCompaction ? "about " : ""}${tokenCount(use.tokens)} of `}${tokenCount(use.window)} tokens${use.afterCompaction ? ", after compaction" : ""}`;
 
-const stateTone = (session) => session.attention ? "request" : session.ended === "failed" ? "error" : session.status;
-const stateWord = (session) => session.attention ? KIND_LABELS[session.attention.kind] : session.work?.compacting ? "Compacting" : session.wait?.word ?? rowWord(session);
+const stateTone = (session) => turnFailed(session) ? "error" : session.attention ? "request" : session.ended === "failed" ? "error" : session.status;
+const stateWord = (session) => turnFailed(session) ? LINE_WORDS.failed[0] : session.attention ? KIND_LABELS[session.attention.kind] : session.turnEnd ? LINE_WORDS.interrupted[0] : session.work?.compacting ? "Compacting" : session.wait?.word ?? rowWord(session);
 /** The readout's state segment: the request's or the status's glyph, then the state word. */
 const stateSegment = (session, attrs) => h("span", { class: "ro-seg ro-state", ...attrs },
-  h("span", { class: `ro-glyph is-${stateTone(session)}`, "aria-hidden": "true" }, session.attention ? KIND_GLYPHS[session.attention.kind] : END_GLYPHS[session.ended] ?? STATUS_GLYPHS[session.status]), stateWord(session));
+  h("span", { class: `ro-glyph is-${stateTone(session)}`, "aria-hidden": "true" }, turnFailed(session) ? nerd.error : session.attention ? KIND_GLYPHS[session.attention.kind] : END_GLYPHS[session.ended] ?? STATUS_GLYPHS[session.status]), stateWord(session));
 
 /** The workflow position: the step label (`stepLabel()`) and its place, `RV` and `3/5`, kept when the step is complete. */
 function stepPosition(session) {
@@ -3908,6 +3919,8 @@ function renderDetail() {
   const end = shown.at(-1);
   const ending = Boolean(end) && !end.interim && end.id === chat?.said?.id && Date.now() - chat.said.time < WRITTEN_LAG_MS;
   const now = working && !ending && (!parent || chat) ? liveNow(session, writing) : undefined;
+  // It goes the moment the agent works again, also before the next read.
+  const notice = working || interaction?.messageDelivery === "busy" ? undefined : chat?.notice;
   let startKey = false;        // the key of a running turn's earlier notes starts the page: it goes before Earlier messages
   let lineLive = false;        // a run of calls ends the transcript, and its line says what happens now
   for (let index = 0; index < shown.length; index += 1) {
@@ -3924,7 +3937,8 @@ function renderDetail() {
       const mark = made.map((fork) => `${fork.id}:${fork.piSessionId}`).join(" ");
       // Read as it was written, the answer keeps its element, without a time above it that would move its words.
       const adopted = chat.adopted.get(item.id);
-      turns.push([`t:${item.id}`, adopted ? [item] : [item, time, replaced, mark], adopted ? () => settleLive(adopted, item) : () => turn(item, time, replaced, made)]);
+      const cutOff = item.role === "question" && item.toolCallId === notice?.toolCallId;
+      turns.push([`t:${item.id}`, adopted ? [item] : [item, time, replaced, mark, cutOff], adopted ? () => settleLive(adopted, item) : () => turn(item, time, replaced, made, cutOff)]);
       continue;
     }
     // A run of work between your message and the agent's reply: its notes, and between them each run of calls as one line.
@@ -3993,7 +4007,7 @@ function renderDetail() {
   body.hubStill = request?.tone === "read" && !body.hubParts?.has("request") && Boolean(last) && chat.adopted.has(last.id);
   body.hubFolds = folds;
   // A finished answer with nothing to answer or decide below it: the one a conversation can open at.
-  body.hubAnswer = !working && interaction?.messageDelivery !== "busy" && !interaction?.pending?.length && (!request || request.tone === "read") && last?.role === "assistant" && !last.interim ? last.id : undefined;
+  body.hubAnswer = !working && !notice && interaction?.messageDelivery !== "busy" && !interaction?.pending?.length && (!request || request.tone === "read") && last?.role === "assistant" && !last.interim ? last.id : undefined;
   const held = heldWords(body);
   const sent = chat ? state.sent : [];
   const local = (reply) => [`l:${reply.localId}`, reply.status, () => localTurn(reply)];
@@ -4001,6 +4015,7 @@ function renderDetail() {
     ["helper", "helper", parent && (() => h("section", { class: "preview-body helper-page", "aria-label": "Overview" }))],
     ["earlier", String(state.earlier), chat?.before && !unavailable && !(parent && session.status === "stopped") && !startKey && (() => h("button", { class: "btn earlier", type: "button", disabled: state.earlier, onclick: () => loadEarlier() }, "Earlier messages"))],
     ...turns,
+    ["notice", JSON.stringify(notice), notice && (() => noticeLine(notice))],
     ...sent.filter((reply) => reply.delivery === "send").map(local),
     // Where the agent is: after what it answers, before what waits.
     ["live", JSON.stringify(now), now && !lineLive && (() => h("div", { class: "turn-line live-line" }, liveFace(now)))],
@@ -5389,7 +5404,7 @@ function cardBody(live, card, memo, showSubs, { request, thinking }) {
     lifecycle && h("p", { class: "card-lifecycle muted" }, lifecycle),
     context && h("p", { class: "card-context" }, context),
     // A request or fault is something to report: the conversation shows it.
-    !reported && !request && live.status !== "error" && h("p", { class: "notice card-quiet" }, quietLine(live)),
+    !reported && !request && !isFault(live) && !live.turnEnd && h("p", { class: "notice card-quiet" }, quietLine(live)),
     fields.length ? h("div", { class: "card-fields" }, fields) : undefined,
   ];
 }
@@ -5973,8 +5988,8 @@ function renderPalette() {
         // A press keeps the caret in the field, so the phone's keyboard stays up.
         onpointerdown: (event) => event.preventDefault(),
         onclick: () => { entry.at = index; choose(entry, item); } },
-        row && h("span", { class: `glyph${row.attention ? " request" : row.status === "error" ? " fault" : isLive(row) ? " live" : ""}`, "aria-hidden": "true" },
-          row.attention ? KIND_GLYPHS[row.attention.kind] : STATUS_GLYPHS[row.status]),
+        row && h("span", { class: `glyph${isFault(row) ? " fault" : row.attention ? " request" : isLive(row) ? " live" : ""}`, "aria-hidden": "true" },
+          isFault(row) ? nerd.error : row.attention ? KIND_GLYPHS[row.attention.kind] : STATUS_GLYPHS[row.status]),
         item.turn && h("span", { class: "pal-lead" }, item.lead ?? ""),
         h("span", { class: item.turn ? "pal-label pal-prompt" : "pal-label" }, item.label),
         item.detail && h("span", { class: item.id === "go:next" ? "pal-detail request" : "pal-detail" }, item.detail),
@@ -6114,8 +6129,8 @@ function boardLanes() {
 const signalMark = (glyph) => h("span", { class: "signal-mark" }, glyph);
 /** What a lane's cards say at a glance, only what there is, the least pressing last: how many ask, failed, finished the step or run. */
 function laneSignals({ cards }) {
-  const asks = cards.filter((card) => card.attention).length;
-  const faults = cards.filter((card) => !card.attention && card.status === "error").length;
+  const faults = cards.filter((card) => turnFailed(card) || !card.attention && isFault(card)).length;
+  const asks = cards.filter((card) => card.attention && !turnFailed(card)).length;
   const done = cards.filter((card) => card.stepDone).length;
   const running = cards.filter(isLive).length;
   return [["request", asks, nerd.requestQuestion, plural(asks, "request")], ["fault", faults, nerd.error, plural(faults, "fault")], ["done", done, nerd.ready, `${done} done`], ["live", running, nerd.running, `${running} running`]].filter(([, count]) => count);
@@ -6445,14 +6460,16 @@ function previewPlace(body, header) {
 
 /** A preview's and a helper page's status line: the state in words, since when it failed, its last activity and its model. */
 function syncStatusLine(root, session, card, { interaction, asking, writable } = {}) {
-  const { attention } = session;
-  const fault = session.status === "error";
+  const attention = turnFailed(session) ? undefined : session.attention;
+  const fault = isFault(session);
   // Pi's own times: the newer of the heartbeat's and the live bridge's. Unknown says nothing.
   const eventAt = session.status === "running" ? Math.max(card?.eventAt ?? 0, interaction?.eventAt ?? 0) : 0;
-  const word = attention ? PREVIEW_WORDS[attention.kind] : asking ? PREVIEW_WORDS.question : fault ? "Error" : undefined;
+  const word = attention ? PREVIEW_WORDS[attention.kind] : asking ? PREVIEW_WORDS.question : fault ? LINE_WORDS[turnFailed(session) ? "failed" : "error"][0] : undefined;
   const failedAt = fault && !attention && card?.errorAt;
   sync(root, [
     ["state", [word ?? stateWord(session), fault, stateTone(session)], () => word ? h("strong", { class: `ro-state ${fault && !attention ? "fault" : "request"}` }, word) : stateSegment(session)],
+    // A state word alone would not say what was cut off.
+    ["cut-off", session.line?.kind === "interrupted" ? session.line.text : "", session.line?.kind === "interrupted" && !word && (() => h("span", { class: "ro-cut muted" }, " · ", session.line.text))],
     ["failed", failedAt || 0, failedAt && (() => h("span", { class: "ro-failed" }, " ", h("span", { class: "ago", "data-at": String(failedAt) }, agoText(failedAt))))],
     ["activity", true, eventAt > 0 && (() => h("span", { class: "ro-activity" }, h("span", { class: "ro-comma" }, ", "), "last activity ", h("span", { class: "ago" })))],
     modelPart(session, card, writable),
@@ -6476,7 +6493,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const blocked = state.pending.has(session.id) || state.stale || !data || settling;
   const open = session.canInteract && Boolean(interaction);
   const asking = showsForm(session, interaction);
-  const fault = session.status === "error";
+  const fault = isFault(session);
   const resting = session.status === "idle" || session.status === "waiting";
   const project = session.group;
   const scope = session.ticketCount ? plural(session.ticketCount, "ticket") : session.ticketId;
@@ -6583,7 +6600,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const goalFact = ["goal", goal, goal && (() => cardField("Goal", goal))];
   const artifact = attention?.artifact;
   const proof = session.evidence && !spentRequest(session) ? session.evidence : undefined;
-  const facts = (question ? [queuedPart] : fault ? [] : copy ? [
+  const facts = (question ? [queuedPart] : session.status === "error" ? [] : copy ? [
     ["evidence", [artifact, proof?.token], artifact && (() => evidenceFact(session, proof))], goalFact, you, queuedPart,
   ] : [...(headline ? [goalFact] : []), ...work(), you, queuedPart]).filter(([, , build]) => build);
 
@@ -6605,8 +6622,8 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   ].filter(Boolean);
   const folds = [
     ["message", "Latest message", folded],
-    ["tasks", complete ? `${list.progress?.total ?? list.items.length} of ${list.progress?.total ?? list.items.length} complete` : "All tasks", list && !question && !fault],
-    ["commands", "Commands", card?.log.length > 0 && !question && !copy && !fault],
+    ["tasks", complete ? `${list.progress?.total ?? list.items.length} of ${list.progress?.total ?? list.items.length} complete` : "All tasks", list && !question && session.status !== "error"],
+    ["commands", "Commands", card?.log.length > 0 && !question && !copy && session.status !== "error"],
     ["details", "Details", extra.length > 0],
   ].filter(([, , shown]) => shown);
   const foldKey = (name) => h("button", { class: `fold-key ${name}-key`, type: "button", "aria-controls": `fold-${name}`, onclick: () => {
@@ -6615,7 +6632,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   } });
   const opened = (name) => memo.folds.has(name) && folds.some((fold) => fold[0] === name);
   const fold = (name) => [`fold-${name}`, true, opened(name) && (() => h("div", { class: `preview-${name} fold-body`, id: `fold-${name}` }))];
-  const quiet = card && !working && !copy && !question && !fault && !goal && !headline && !message && !showPrompt && !session.closure && !facts.length;
+  const quiet = card && !session.turnEnd && !working && !copy && !question && !fault && !goal && !headline && !message && !showPrompt && !session.closure && !facts.length;
   const lifecycle = card && lifecycleText(session, card);
   const faultText = card?.error ?? (session.line?.tone === "fault" ? session.line.text : undefined) ?? "Session reported an error";
   sync(body, [
@@ -6623,15 +6640,16 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ["lifecycle", lifecycle, lifecycle && (() => h("p", { class: "card-lifecycle muted" }, lifecycle))],
     ["asked", true, question && showPrompt && (() => h("div", { class: "preview-asked" }))],
     ["goal", goal ?? "", !copy && !question && !headline && goal && (() => h("p", { class: "preview-copy preview-goal" }, goal))],
+    // Before an older request: the failure is what brought the session up.
+    ["fault", faultText, fault && (turnFailed(session) || !copy && !question) && (() => h("p", { class: "pre preview-copy preview-fault" }, faultText))],
     // A question has its form's look from the start, so nothing changes size when the form arrives.
     ["headline", [headline ?? "", question], headline && (() => question
       ? h("section", { class: "question" }, h("h2", { class: "ask pre preview-headline" }, headline))
       : h("h2", { class: "preview-headline" }, headline))],
     ["request-text", copy?.text ?? "", !asking && copy?.text && copy.text !== headline && (() => h("p", { class: "pre preview-copy" }, copy.text))],
     ["recommendation", copy?.recommendation ?? "", copy?.recommendation && (() => h("p", { class: "pre preview-copy preview-next" }, copy.recommendation))],
-    ["fault", faultText, fault && !copy && !question && (() => h("p", { class: "pre preview-copy preview-fault" }, faultText))],
-    ["resume", blocked, fault && !question && !reloading(session) && (() => h("div", {}, resumeKey(session, blocked, "btn")))],
-    ["said", true, showMessage && !folded && !fault && (() => saidSection(memo))],
+    ["resume", blocked, session.status === "error" && !question && !reloading(session) && (() => h("div", {}, resumeKey(session, blocked, "btn")))],
+    ["said", true, showMessage && !folded && session.status !== "error" && (() => saidSection(memo))],
     ["held-patch", true, patch?.hubComplete && (() => patch)],
     ["request", request?.tone, (request?.parts.length || next) && (() => h("section", { class: `block ${request?.tone ?? "request"}` }))],
     ["quiet", true, quiet && (() => h("p", { class: "card-quiet" }))],

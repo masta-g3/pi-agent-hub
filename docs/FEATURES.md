@@ -271,6 +271,9 @@ Status describes runtime state, not workflow completion or a request for input. 
 
 - **Stopped** means the tmux session is gone: you quit Pi, killed the session, or the machine rebooted. The card says "Restart to continue", and `Enter` resumes the same conversation. Stopped sessions stay out of HEALTH.
 - **Error** means Pi reported an error, or Pi (or `session.prelude`) exited with a non-zero status. When Pi or the prelude exits non-zero, the tmux pane stays open with its output and "Press Enter to close". The row reads "Pi exited with status N", `Enter` opens that pane, and `r` restarts.
+- **Turn failed** means the last turn ended in an error, such as low credit or an overloaded provider, while Pi itself still runs. The row reads `Turn failed · <reason>` in HEALTH, and Conversation ends with the same reason. Reply to try again. While Pi retries or compacts to recover, the session shows as running. A turn you stopped is not a failure.
+- **Interrupted** means Pi ended in the middle of a turn, for example in a crash or a restart. The row reads `Interrupted · question not answered` or `Interrupted · turn did not finish` and stays in its usual section. Conversation ends with **Not answered** or **Interrupted**. The old question can no longer be answered, and nothing resumes by itself: reply to continue.
+- Both marks stay until the next turn starts; opening the session does not clear them. They cover main agents only, and sessions started before this version need `/reload`.
 - **Not reporting** (`STALE not reporting 3m`, muted): the pane lives, but Pi has not written a heartbeat for over a minute. The row keeps its last state; staleness never makes a session `waiting`. The web list shows the same line.
 - If Hub cannot query tmux, every row keeps its previous state and the dashboard shows the tmux error until a refresh succeeds.
 
@@ -279,7 +282,7 @@ Status view groups complete session trees into these sections:
 | Section | What belongs here |
 | --- | --- |
 | FOR YOU | A waiting/idle parent with an explicit request from a Pi extension |
-| HEALTH | A parent with a runtime error |
+| HEALTH | A parent with a runtime error, or whose last turn failed |
 | NEW | A new or forked parent you have not opened, focused, answered, or sent to yet |
 | WORKING | A running/starting parent or child |
 | RESTING | Other non-archived sessions, not necessarily finished |
@@ -316,7 +319,7 @@ The selected agent's card sits beside the list at 100+ columns and in a fixed st
 | Field | Meaning |
 |---|---|
 | `ASK` / `RDY` / `BLK` | The request in full, with its `→` recommendation, suggested `Reply:` and `▤` evidence path |
-| `ERR` | The runtime error |
+| `ERR` | The runtime error, or why the last turn failed |
 | `GOAL` | The intended outcome when there is no ticket subtitle or description. Hidden while answering or replying |
 | `YOU` | Your latest prompt, two lines at most, when the card has rows to spare |
 | `QUEUED` | Messages waiting in Pi, typed there or sent from Hub, until Pi takes them, each with when that is: `after this step` or `when the agent finishes`. Two at most, then a count; the first to go when rows run short. `:` changes the ones sent from Hub |

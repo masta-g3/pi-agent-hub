@@ -8,7 +8,7 @@ export type StatusEvidenceField =
   | { kind: "result"; label: "result"; marker: string; status: RenderSession["displayStatus"]; tier: CockpitTier; reason: string };
 
 export function hasUsefulStatusResult(session: RenderSession): boolean {
-  if (["archived", "owner-error", "descendant-active"].includes(session.cockpitPlacement.kind)) return true;
+  if (["archived", "owner-error", "owner-turn-failed", "descendant-active"].includes(session.cockpitPlacement.kind)) return true;
   const reason = session.statusEvidence?.reason;
   return reason === "tmux-missing"
     || reason === "tmux-unknown"
@@ -109,6 +109,7 @@ export function placementReason(placement: CockpitPlacementReason, selectedId: s
     case "archived": return `lifecycle archived${owner}`;
     case "explicit-attention": return `${attentionReason(placement.attentionKind)}${owner}`;
     case "owner-error": return `owner reported an error${owner}`;
+    case "owner-turn-failed": return `last turn failed${owner}`;
     case "unopened": return `not opened yet${owner}`;
     case "owner-active": return placement.ownerId === selectedId ? "" : `owner is ${placement.status}${owner}`;
     case "descendant-active": return `${placement.driverTitle} is ${placement.status}${owner}`;

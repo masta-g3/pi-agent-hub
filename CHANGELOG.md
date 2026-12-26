@@ -94,6 +94,8 @@ Use this section while developing. Move entries into a versioned section before 
 
 ### Fixed
 
+- Say when a main agent's turn did not finish, on the dashboard and the web. One that died on a provider, credit or token error moves to HEALTH as `Turn failed` with the reason. One cut off by a crash or restart reads `Interrupted · question not answered` or `Interrupted · turn did not finish`. The conversation ends with the same news, and a reply continues. A session stays running while Pi retries. Reload running sessions to use it.
+- Answer and reply from Hub again after restarting a session that had a question open. The new Pi gave up because the old one still held the connection for a few seconds; it now takes over once the old one is gone.
 - Web app: the model panel lists every model Pi offers. It stopped at 60 without saying so, which hid newer OpenAI models and the whole `openai-codex` provider. Restart `pi-hub web` and reload running sessions to use it.
 - Refuse a branch shorthand such as `@{-1}` for a new worktree: a failed start could delete the branch it stands for.
 - Web app: keep live text in place while the agent works, never redraw an answered question as unanswered, keep notes typed during a send, and keep a second open question visible after you answer the first.
