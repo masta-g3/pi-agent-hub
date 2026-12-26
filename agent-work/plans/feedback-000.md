@@ -13,6 +13,9 @@ Goal: Hub tells the truth about failed and cut-off turns, and replying takes les
 | feedback-005 | Running calls show their elapsed time | feedback-001 |
 | feedback-006 | The overview reads in time order, with ages | feedback-001, feedback-002 |
 | feedback-007 | Web questions and answers get a careful redesign; the user approves a mockup before it is built | feedback-001, feedback-002 |
+| feedback-008 | Hub blocks an agent command that would close the live tmux server. Installed ahead of the rest, with the queued-message change, as the user approved | |
+| feedback-009 | `d` removes one finished subagent, or all from the fold line; undo; nothing on disk is deleted; web has Remove and Remove all with Undo; the two surfaces keep separate lists | feedback-001 |
+| feedback-010 | List rows word a wait for subagents the same way; ORCH rows show the run | feedback-001 |
 
 Already done: queued messages expand in the web preview (`4095650`). The `/session-name-refresh` button was an entry in the user's own `config.json`; it was removed there, with no code change.
 
@@ -26,6 +29,7 @@ Already done: queued messages expand in the web preview (`4095650`). The `/sessi
 - Overview (web): You and Agent in real time order, oldest first, each with an age; then Now, only while the agent works, with the step note under it; then the queued messages. Stopped: no Now, and the step note moves to Details. Requests and questions still lead. Long messages stay folded so Now stays visible. Dashboard card: layout kept, same ages, and a message older than the user's is labelled EARLIER, not SAID.
 - Overview example from the user, 2026-12-26: the run goal and the agent's latest message showed one after the other at the top with no labels, so the second did not read as the agent's answer. Every text there names what it is: `Goal`, `Agent`, `You`.
 - Question design (feedback-007): designed and built by GPT-6.3 Astra (`openai-codex/gpt-6.3-astra`). No build before the user approves the mockup.
+- List rows, dashboard and web: a session whose turn ended while subagents run reads `WAITING  for 3 subagents`, an orchestrator adds ` · 2 of 7 done`. A working orchestrator reads `ORCH  Planning · 2 of 7 done`, never the stage symbols of its own step. Ordinary workflow rows keep their symbols (`PLAN  ✓✓✓ ◉ audit · ◇`). The count beside the title stays, and the card tells direct from nested subagents.
 
 ## Limits while the user is away
 
@@ -33,6 +37,7 @@ The parent answers from the plans and makes reversible choices. No changed crite
 
 ## Working rules
 
+- `$TMUX` beats `TMUX_TMPDIR`: a plain `tmux kill-server` from an agent's shell closes every live session (it did on 2026-12-26 at 10:40, 13:27 and 13:44). Use `env -u TMUX -u TMUX_PANE tmux -S <own socket>`.
 - Run a build, `npm test`, `npm run package:check` and the web checks one at a time in a worktree; each build empties `dist`.
 - `web/app.js`, `scripts/web-check.mjs`, `docs/WEB.md` and `CHANGELOG.md` are shared by every ticket: keep edits local and merge the integration tip before reporting a commit.
 

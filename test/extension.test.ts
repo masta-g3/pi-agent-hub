@@ -65,16 +65,29 @@ test("piAgentHubExtension registers handlers once per active process", async () 
   piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
   piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
 
-  assert.deepEqual(events, ["before_agent_start", "session_start", "input", "context", "turn_end", "message_start", "message_update", "message_end", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown"]);
+  assert.deepEqual(events, ["before_agent_start", "tool_call", "session_start", "input", "context", "turn_end", "message_start", "message_update", "message_end", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown"]);
 
   await handlers.get("session_shutdown")?.({}, { cwd: "/repo" });
   piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
 
   assert.deepEqual(events, [
-    "before_agent_start", "session_start", "input", "context", "turn_end", "message_start", "message_update", "message_end", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown",
-    "before_agent_start", "session_start", "input", "context", "turn_end", "message_start", "message_update", "message_end", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown",
+    "before_agent_start", "tool_call", "session_start", "input", "context", "turn_end", "message_start", "message_update", "message_end", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown",
+    "before_agent_start", "tool_call", "session_start", "input", "context", "turn_end", "message_start", "message_update", "message_end", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown",
   ]);
   delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+});
+
+for (const kind of [undefined, "subagent"]) test(`a command that would close every session is blocked in a ${kind ?? "main"} session`, async () => {
+  const { handlers, load, close } = await extensionHarness("guarded", "guard-", { env: { [KIND_ENV]: kind, TMUX: "/tmp/tmux-501/default,1,0" } });
+  try {
+    load();
+    const call = (toolName: string, command: string) => handlers.get("tool_call")!({ toolName, input: { command } }, {}) as unknown as { block?: boolean; reason?: string } | undefined;
+    const blocked = call("bash", "TMUX_TMPDIR=/tmp/x tmux kill-server");
+    assert.equal(blocked?.block, true);
+    assert.match(blocked?.reason ?? "", /-S <socket>/u);
+    assert.equal(call("bash", "tmux -S /tmp/x/sock kill-server"), undefined);
+    assert.equal(call("write", "tmux kill-server"), undefined);
+  } finally { close(); }
 });
 
 test("name commands apply once to the exact conversation and ignore stale, expired, or malformed requests", async (t) => {
