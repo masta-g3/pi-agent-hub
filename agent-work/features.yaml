@@ -3610,6 +3610,7 @@
   depends_on:
   - feedback-001
   - feedback-002
+  plan_file: agent-work/plans/feedback-006.md
 - id: feedback-007
   status: pending
   title: Question design
