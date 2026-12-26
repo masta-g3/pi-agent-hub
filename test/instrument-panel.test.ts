@@ -844,6 +844,32 @@ test("a resting card puts RECENT after SAID, and RECENT never takes a row from S
   }
 });
 
+test("YOU and SAID show their ages in the same layout, and a message from before yours reads EARLIER", () => {
+  const card = (width: number, input: Partial<BuildRenderModelInput> = {}, row: RuntimeSession = mission) => {
+    const lines = render([row, ...panelFleet], { width, height: 60, selectedId: "mission", selectedPrompt: "Add the pane", ...input });
+    return width < 100 ? dockLines(lines).map((line) => line.replace(/^▌/u, " ")) : cardText(lines);
+  };
+  const ages = { lastPromptAt: NOW - 5 * 60_000, lastMessageAt: NOW - 60_000 };
+  const plain = card(130, { selectedMessage: said });
+  const dated = card(130, { selectedMessage: said, selectedWords: ages });
+  assert.ok(dated.some((line) => /^ *YOU +5m ago · Add the pane$/.test(line)), dated.join("\n"));
+  assert.ok(dated.some((line) => /^ *── SAID · 1m ago ─+$/.test(line)), dated.join("\n"));
+  assert.deepEqual(dated.map((line) => line.replace("5m ago · ", "").replace(/(SAID) · 1m ago (─+)/u, "$1 $2─────────")), plain, "nothing else moves");
+  // You wrote last: the message from before is not what it says now, whoever knows it.
+  const previousMessage = { text: said, at: NOW - 9 * 60_000 };
+  const waiting = card(130, { selectedWords: { lastPromptAt: ages.lastPromptAt, previousMessage } });
+  assert.ok(waiting.some((line) => /^ *── EARLIER · 9m ago ─+$/.test(line)) && !waiting.some((line) => /SAID/.test(line)), waiting.join("\n"));
+  const read = { ...mission, status: "idle" as const, acknowledgedAt: NOW, context: { version: 1 as const, updatedAt: 1, attention: { kind: "ready" as const, text: "Shipped it." } } };
+  assert.match(card(130, {}, read).join("\n"), /── EARLIER ─/, "a read handoff older than your prompt");
+  assert.match(card(130, { selectedPrompt: undefined }, read).join("\n"), /── SAID ─/, "without a prompt nothing says it is older");
+  // Packed below 100 columns: at the end of the first line, else on its own.
+  const bare = session("mission", { status: "idle" });
+  const short = card(80, { selectedMessage: "Done.", selectedWords: ages }, bare);
+  assert.ok(short.some((line) => /^ *SAID +Done\. {2}1m ago$/.test(line)), short.join("\n"));
+  const wide = card(80, { selectedMessage: "word ".repeat(60), selectedWords: ages }, bare);
+  assert.ok(wide.some((line) => /^ *SAID +1m ago$/.test(line)), wide.join("\n"));
+});
+
 test("SAID renders the selected session's latest message as markdown and caps it", () => {
   const card = cardText(render(missionFleet, { width: 130, height: 60, selectedId: "mission", selectedMessage: said }));
   // The side pane rules the message off and starts it at the label column, with its emphasis kept.

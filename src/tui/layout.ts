@@ -15,6 +15,7 @@ import { callWords } from "../core/tool-action.js";
 import { alwaysExpanded, COCKPIT_ROW_LABELS, type CockpitTier, type RenderModel, type RenderSection, type RenderSession, type RenderWorkspace } from "./render-model.js";
 import { ageLabel, agoLabel } from "./age.js";
 import { inGlyphs, renderMarkdown } from "./conversation.js";
+import { shownMessage } from "../core/conversation.js";
 import { hunkLabel } from "../core/transcript.js";
 import { formatKey } from "./dashboard-shortcuts.js";
 import { createTextInput, cursorRow, renderTextInput, rowTextBefore, textRows, type TextInputState } from "./text-input.js";
@@ -2870,7 +2871,8 @@ function forkedFromLine(session: RenderSession, width: number, styles: LayoutSty
 /**
  * The selected session's fields in fixed order: the request (ASK/RDY/BLK) or ERR, GOAL without ticket copy, YOU,
  * WHERE, FROM on a fork, the stepper named after the workflow step, the lens DOING,
- * the lens list, the live NOW tool call, SUB, then SAID, the agent's latest message. Below the roster a
+ * the lens list, the live NOW tool call, SUB, then SAID, the agent's latest message
+ * (EARLIER when you wrote after it). Below the roster a
  * card with a stepper shows WHERE after NOW, and a run's card FROM after its tickets. A label appears only with a value. Returns the fields with where the
  * work (from WHERE) and the message (SAID) start, so a wide card can set each in its own column.
  */
@@ -2895,7 +2897,8 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   const previous = session.context?.attention;
   const previousReady = !request && !options.replying && session.kind !== "subagent" && (session.cockpitTier === "quiet" || session.section === "archived")
     && session.displayStatus !== "running" && previous?.kind === "ready" ? previous : undefined;
-  const lastOutcome = previousReady && (session.lastMessage || previousReady.title) ? plainAttentionText(outcomeHeadline(previousReady)) : undefined;
+  const latest = shownMessage(session, previousReady?.text);
+  const lastOutcome = previousReady && (session.lastMessage || session.previousMessage || previousReady.title) ? plainAttentionText(outcomeHeadline(previousReady)) : undefined;
   if (lastOutcome) lines.push(...fieldLines("LAST", styles.muted, wrapWords(lastOutcome, proseWidth, proseWidth).map(styles.text), [0]));
   if (session.deliveryResult) lines.push({ line: receiptLine(session, width, styles), priority: 0 });
   const helper = session.helper;
@@ -2920,9 +2923,10 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   const prompt = options.prompt && !options.replying ? session.lastPrompt : undefined;
   const beside = [session.title, goal, session.ticketSubtitle, session.ticketDescription, request?.text, attention?.title, attention?.recommendation, question?.question, lastOutcome, lensOf(session)?.doing];
   if (prompt && !repeatsText(prompt, beside)) {
-    const words = wrapWords(plainAttentionText(prompt), proseWidth, proseWidth);
+    const age = session.lastPromptAt === undefined ? "" : `${agoLabel(options.now - session.lastPromptAt)} ${glyphs.pendingStep} `;
+    const words = wrapWords(plainAttentionText(prompt), Math.max(1, proseWidth - displayWidth(age)), proseWidth);
     const shown = words.length > PROMPT_LINES ? [...words.slice(0, PROMPT_LINES - 1), truncate(words.slice(PROMPT_LINES - 1).join(" "), proseWidth)] : words;
-    lines.push(...fieldLines("YOU", styles.muted, shown.map(styles.text), [3]));
+    lines.push(...fieldLines("YOU", styles.muted, shown.map((line, index) => `${index ? "" : styles.muted(age)}${styles.text(line)}`), [3]));
   }
   if (options.prompt === "queued" && !options.replying) {
     const { lines: waiting, rest } = queuedLines(session.queued, [...beside, prompt]);
@@ -2972,8 +2976,7 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   // The newest finished calls, muted and aged, never in the live tone. A request or a run keeps them in Details, as the web does.
   const recent = options.replying || runCard || attention || question ? [] : (session.activity?.recent ?? []).slice(0, options.recent ?? 0);
   const recentLines = recent.length ? fieldLines("RECENT", styles.muted, recent.map((action) => actionRow(action, options.now, valueWidth, styles, styles.muted)), [3]) : [];
-  const latest = session.lastMessage ?? previousReady?.text;
-  const message = latest !== lastOutcome && latest !== request?.text ? latest : undefined;
+  const message = latest?.text !== lastOutcome && latest?.text !== request?.text ? latest?.text : undefined;
   // At rest the message is the turn's answer: the calls that led to it follow it, never sit above it.
   const recentAfterSaid = !live && Boolean(message) && !helper;
   if (!recentAfterSaid) lines.push(...recentLines);
@@ -2993,6 +2996,8 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   if (message) {
     // The side pane sets the message apart under its own rule, from the label column, with its emphasis kept.
     const ruled = !compact;
+    const label = latest!.earlier ? "EARLIER" : "SAID";
+    const age = latest!.at === undefined ? "" : agoLabel(options.now - latest!.at);
     const said = renderMarkdown(message, ruled ? Math.min(width, PROSE_MEASURE + FIELD_INDENT.length) : valueWidth, styles.theme, true).filter((line, index, all) => stripAnsi(line).trim() || stripAnsi(all[index - 1] ?? "").trim());
     // Collapsed, the cap counts text lines only, so paragraph breaks do not halve it.
     let textLines = 0;
@@ -3014,9 +3019,14 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
     if (shown.length < said.length) shown.push(styles.muted(`${glyphs.ellipsis} ${said.length - shown.length} more lines${options.replying ? "" : ` ${glyphs.pendingStep} ${helper ? "c Read all" : "C Full message"}`}`));
     else if (session.messageExpanded) shown.push(styles.muted(`C Fold ${glyphs.pendingStep} c Conversation`));
     if (ruled) {
-      const head = `${styles.dim(glyphs.horizontal.repeat(2))} ${styles.muted(`${fieldIcon("SAID")}SAID`)} `;
+      const head = `${styles.dim(glyphs.horizontal.repeat(2))} ${styles.muted(`${fieldIcon(label)}${label}${age && ` ${glyphs.pendingStep} ${age}`}`)} `;
       lines.push({ line: `${head}${styles.dim(glyphs.horizontal.repeat(Math.max(0, width - displayWidth(head))))}`, priority: 3 }, ...shown.map((line) => ({ line, priority: 3 })));
-    } else lines.push(...fieldLines("SAID", styles.muted, shown, [3]));
+    } else {
+      // At the end of the first line, else on a line of its own.
+      const first = (shown[0] ?? "").replace(/ +((?:\x1b\[[\d;]*m)*)$/u, "$1");
+      const room = age && displayWidth(first) + 2 + displayWidth(age) <= valueWidth;
+      lines.push(...fieldLines(label, styles.muted, !age ? shown : room ? [`${first}  ${styles.muted(age)}`, ...shown.slice(1)] : [styles.muted(age), ...shown], [3]));
+    }
   }
   if (recentAfterSaid && recentLines.length) lines.push(...(compact ? [] : [{ line: "", priority: 4 }]), ...recentLines);
   while (lines.at(-1)?.line === "") lines.pop();

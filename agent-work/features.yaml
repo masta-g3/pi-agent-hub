@@ -3602,7 +3602,7 @@
   depends_on:
   - feedback-001
 - id: feedback-006
-  status: pending
+  status: in_progress
   title: Overview order
   subtitle: Show messages and work by time
   description: User can tell from the overview what was said first, what came after

@@ -77,7 +77,7 @@ Agent   ⌄ 3 earlier · Show fewer
 ## Implementation Phases
 
 ### Phase 1: Facts
-- [ ] Test and add the times, count and previous message to the bridge state, its validation and the web route
+- [x] Test and add the times, count and previous message to the bridge state, its validation and the web route
 
 ### Phase 2: Web overview
 - [ ] Write failing web checks for order, labels, ages, expanding, more than one page, polling, branch change, failed and interrupted turns, and an older bridge
@@ -88,6 +88,6 @@ Agent   ⌄ 3 earlier · Show fewer
 - [ ] Change the web checks that expect a reply to advance, then stop replies from advancing and hold the default pane, also when the request clears before the receipt
 
 ### Phase 4: Dashboard and close
-- [ ] Test and add the ages and EARLIER on the card
+- [x] Test and add the ages and EARLIER on the card
 - [ ] Update CHANGELOG, `docs/FEATURES.md` and `docs/WEB.md` (Preview, Stay or advance)
 - [ ] Run `npm test`, `npm run package:check` and the web checks, one at a time

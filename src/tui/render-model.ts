@@ -18,6 +18,7 @@ import { effectiveWorktreeLifecycle, worktreeMarker } from "../core/worktree-lif
 import type { HelperEnd, PiAgentHubContextV1, RuntimeSession, HeartbeatModel, SessionActivity, SessionAttention, SessionProgress, SessionSpend, SessionClosure, SessionStatus, TurnEnd, WorkflowLens, WorkflowRuntimeSnapshot, WorkflowSnapshot, WorktreeLifecycleSnapshot } from "../core/types.js";
 import { archiveSectionRows, effectiveSessionLifecycle } from "./archive-section.js";
 import { ageLabel } from "./age.js";
+import type { LastWords } from "../core/conversation.js";
 import type { CollapsibleSection } from "./dialog.js";
 import type { TextInputState } from "./text-input.js";
 import type { QueuedMessages } from "../core/prompt.js";
@@ -80,9 +81,13 @@ export interface RenderSession {
   /** The selected session's latest message to the user, read live from its Pi branch; never persisted. */
   lastMessage?: string;
   /** `lastMessage` is the text so far of a message the agent is still writing. */
-  writing?: boolean;
+  writing?: true;
   /** Your latest prompt in that conversation as one bounded line; shown only on rows the card has spare. */
   lastPrompt?: string;
+  lastPromptAt?: number;
+  lastMessageAt?: number;
+  /** When you wrote last, what the agent said before that. */
+  previousMessage?: LastWords["previousMessage"];
   /** Messages waiting in that conversation's Pi queue; shown like `lastPrompt`. */
   queued?: QueuedMessages;
   /** That conversation's last event as its live bridge gives it; see `lastEventAt()`. */
@@ -640,6 +645,8 @@ export interface BuildRenderModelInput {
   selectedMessage?: string;
   selectedWriting?: boolean;
   selectedPrompt?: string;
+  /** The times of both, and the agent's message from before yours; only from a parent's current bridge. */
+  selectedWords?: Pick<LastWords, "lastPromptAt" | "lastMessageAt" | "previousMessage">;
   /** Messages waiting in the selected session's Pi queue. */
   selectedQueued?: QueuedMessages;
   selectedEventAt?: number;
@@ -730,8 +737,9 @@ export function buildRenderModel(input: BuildRenderModelInput): RenderModel {
       session.forkedFrom = session.kind === "subagent" ? undefined : historicalForkSource({ sessions: input.sessions }, session.id)?.title;
       session.pendingQuestion = input.selectedQuestion;
       session.lastMessage = input.selectedMessage;
-      session.writing = Boolean(input.selectedMessage && input.selectedWriting);
+      session.writing = input.selectedMessage && input.selectedWriting ? true : undefined;
       session.lastPrompt = session.kind === "subagent" ? undefined : input.selectedPrompt;
+      if (session.kind !== "subagent") ({ lastPromptAt: session.lastPromptAt, lastMessageAt: session.lastMessageAt, previousMessage: session.previousMessage } = input.selectedWords ?? {});
       session.queued = session.kind === "subagent" ? undefined : input.selectedQueued;
       session.eventAt = session.kind === "subagent" ? undefined : input.selectedEventAt;
       session.messageExpanded = input.selectedMessageExpanded;
