@@ -151,6 +151,7 @@ const pushSender = createPushSender({ path: pushPath, fetch: async (url) => { pu
 
 web = createWebServer({
   staticDir: join(repo, "web"),
+  instanceId: "hub-check",
   sessions: () => world.sessions,
   async loadState(target) {
     if (world.stateError) throw new Error(world.stateError);
@@ -2098,6 +2099,62 @@ check("a silent stream shows Reconnecting, blocks Send, then recovers", async (p
   } finally { resume(); }
   await connected(page);
   assert.equal(await page.getByRole("button", { name: "Send" }).isDisabled(), false);
+});
+
+check("back online, a silent stream is reopened once the path works: one stream, few probes, nothing typed or sent is lost", async (page) => {
+  reset([session("a", { title: "Before" })]);
+  say("a", "assistant", "First answer");
+  await page.addInitScript(() => {
+    const Real = EventSource, all = [];
+    window.streams = { made: 0, most: 0 };
+    window.EventSource = class extends Real { constructor(url) { super(url); all.push(this); window.streams.made += 1; window.streams.most = Math.max(window.streams.most, all.filter((one) => one.readyState !== 2).length); } };
+    new MutationObserver(() => { if (document.querySelector(".stale")?.textContent.startsWith("Reconnecting")) window.sawStale = true; }).observe(document, { subtree: true, childList: true, characterData: true });
+  });
+  const made = () => page.evaluate(() => window.streams.made);
+  const fire = (...names) => page.evaluate((all) => { for (const name of all) window.dispatchEvent(new Event(name)); }, names);
+  let probes = 0, works = true;
+  await page.route("**/api/instance", (route) => { probes += 1; return works ? route.continue() : route.abort(); });
+  await open(page, "/#/s/a");
+  await page.getByText("First answer").waitFor();
+  // A stream that still delivers is kept.
+  await fire("offline");
+  change(() => { world.sessions = [session("a", { title: "Still live" })]; });
+  await page.locator(".band-name", { hasText: "Still live" }).waitFor();
+  await fire("online");
+  await page.waitForTimeout(1_500);
+  assert.deepEqual([await made(), probes], [1, 0], "a healthy stream is neither probed nor reopened");
+  // A reply is on its way and the next one is being typed when the network drops.
+  world.hold = null;
+  await reply(page).fill("sent once");
+  await page.getByRole("button", { name: "Send" }).click();
+  await assertSoon(() => assert.equal(typeof world.hold, "function"));
+  await reply(page).fill("next draft");
+  stall();
+  try {
+    await fire("offline");
+    change(() => { world.sessions = [session("a", { title: "Fresh" })]; });
+    silenceStreams = false;
+    // Hidden, `online` does nothing.
+    await page.evaluate(() => { Object.defineProperty(document, "hidden", { configurable: true, get: () => true }); });
+    await fire("online");
+    await page.waitForTimeout(1_200);
+    assert.deepEqual([await made(), probes], [1, 0], "a hidden tab waits until it is shown");
+    await page.evaluate(() => { delete document.hidden; });
+    // Online, but the path does not work yet: the stream stays. A flapping network asks no more often.
+    works = false;
+    await fire(...Array.from({ length: 50 }, () => ["offline", "online"]).flat());
+    await assertSoon(() => assert.ok(probes >= 2));
+    assert.ok(probes <= 3, `${probes} probes`);
+    assert.equal(await made(), 1, "no new stream before the path works");
+    works = true;
+    await page.locator(".band-name", { hasText: "Fresh" }).waitFor();
+  } finally { resume(); }
+  assert.deepEqual(await page.evaluate(() => [window.streams, Boolean(window.sawStale)]), [{ made: 2, most: 1 }, false], "one new stream, before the stale wait");
+  assert.equal(await reply(page).inputValue(), "next draft");
+  world.hold();
+  await page.getByText(/^Accepted/u).waitFor();
+  assert.deepEqual(sends(), ["send:a:send:sent once"]);
+  assert.equal(await reply(page).inputValue(), "next draft");
 });
 
 // ---- controls ----
