@@ -110,7 +110,7 @@ test("group names are flat labels", () => {
   assert.throws(() => normalizeGroup("work/api"), /flat labels/);
 });
 
-/** The pi-tmux-subagents registry writer: a bare mkdir lock, read-modify-write, rm -r. */
+/** The registry writer of older pi-tmux-subagents builds: a bare mkdir lock, read-modify-write, rm -r. */
 async function siblingMirror(path: string, id: string): Promise<void> {
   const lockDir = join(dirname(path), "registry.lock");
   const started = Date.now();

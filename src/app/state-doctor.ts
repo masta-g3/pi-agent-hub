@@ -52,6 +52,6 @@ async function lockLine(now: number): Promise<string> {
   }
   const age = ageLabel(Math.max(0, now - mtimeMs));
   const pids = owners.map((owner) => Number(OWNER.exec(owner)?.[1])).filter((pid) => pid > 0);
-  if (!pids.length) return `present, ${age}, no owner recorded (${lockDir})`;
+  if (!pids.length) return `present, ${age}, no owner recorded, left or held by an older build (${lockDir})`;
   return `present, ${age}, ${pids.map((pid) => `owner ${pid} ${processIsAlive(pid) ? "alive" : "dead"}`).join(", ")} (${lockDir})`;
 }

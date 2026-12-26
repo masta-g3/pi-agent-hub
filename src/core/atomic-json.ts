@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, fsyncSync, openSync } from "node:fs";
-import { mkdir, open, readdir, readFile, rename, rmdir, unlink, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 
 export interface JsonStore<T> {
   path: string;
@@ -137,35 +137,37 @@ export function processIsAlive(pid: number): boolean {
 }
 
 /**
- * Removes a lock whose every owner file names a dead process. A lock without an owner file
- * (another program's, or one still being published) is never removed. `unlink` fails for all but
- * one recoverer, and only that one removes the directory, so it can never remove a newer lock.
+ * One attempt at the lock. The symlink appears together with its owner and, like an older build's `mkdir`, only where
+ * nothing exists. A dead owner's lock is taken over by renaming its entry: APFS can report success to several
+ * concurrent `unlink` or `rmdir` calls on one path, but only one `rename` of it succeeds.
  */
-async function recoverDeadLock(lockDir: string): Promise<{ recovered: boolean; owners: string[] }> {
-  let owners: string[];
+async function tryLock(lockDir: string, candidate: string, owner: string): Promise<{ held: boolean; owners: string[] }> {
   try {
-    owners = await readdir(lockDir);
+    await symlink(basename(candidate), lockDir);
+    return { held: true, owners: [] };
   } catch (error) {
-    if (isErrno(error, "ENOENT")) return { recovered: true, owners: [] };
+    if (!isErrno(error, "EEXIST")) throw error;
+  }
+  let owners: string[] = [];
+  try {
+    // Sorted, so that everyone who saw the same dead owners competes for the same entry.
+    owners = (await readdir(lockDir)).sort();
+    const pids = owners.map((name) => Number(OWNER.exec(name)?.[1]));
+    if (!owners.length || pids.some((pid) => !Number.isSafeInteger(pid) || pid <= 0 || processIsAlive(pid))) return { held: false, owners };
+    await rename(join(lockDir, owners[0]!), join(lockDir, owner));
+    return { held: true, owners };
+  } catch (error) {
+    // Released, or another process took it over first (APFS may answer EINVAL when the directory goes too).
+    if (isErrno(error, "ENOENT") || isErrno(error, "EINVAL")) return { held: false, owners };
     throw error;
   }
-  const pids = owners.map((owner) => Number(OWNER.exec(owner)?.[1]));
-  if (!owners.length || pids.some((pid) => !Number.isSafeInteger(pid) || pid <= 0 || processIsAlive(pid))) return { recovered: false, owners };
-  try {
-    for (const owner of owners) await unlink(join(lockDir, owner));
-    await rmdir(lockDir);
-  } catch (error) {
-    if (isErrno(error, "ENOENT") || isErrno(error, "ENOTEMPTY") || isErrno(error, "EEXIST")) return { recovered: false, owners };
-    throw error;
-  }
-  return { recovered: true, owners };
 }
 
 function lockTimeout(lockDir: string, owners: string[]): Error {
   const pid = owners.map((owner) => OWNER.exec(owner)?.[1]).find(Boolean);
   const holder = pid
     ? `held by process ${pid}`
-    : "no owner recorded; if no pi-hub or pi-tmux-subagents process is writing, remove the directory";
+    : "no owner recorded, so an older pi-hub or pi-tmux-subagents left it; if none is writing, remove it";
   return new Error(`Timed out waiting for file lock: ${lockDir} (${holder})`);
 }
 
@@ -173,36 +175,47 @@ export function withFileLock<T>(path: string, fn: () => Promise<T>, timeoutMs = 
   return withLockDir(`${path}.lock`, fn, timeoutMs);
 }
 
-/** Holds `lockDir` with a `<pid>.<uuid>.owner` file inside, taking it over only from a dead owner. */
+/**
+ * Holds `lockDir`, a symlink to a private directory whose one entry, `<pid>.<uuid>.owner`, names the holder. Only a
+ * dead process's lock is taken over. A plain directory without an owner is an older build's and may be live.
+ */
 export async function withLockDir<T>(lockDir: string, fn: () => Promise<T>, timeoutMs = 5000): Promise<T> {
-  await mkdir(dirname(lockDir), { recursive: true });
-  const ownerFile = join(lockDir, `${process.pid}.${randomUUID()}.owner`);
-  const started = Date.now();
-  while (true) {
-    try {
-      await mkdir(lockDir);
-      break;
-    } catch (error) {
-      if (!isErrno(error, "EEXIST")) throw error;
-      const { recovered, owners } = await recoverDeadLock(lockDir);
-      if (recovered) continue;
+  const owner = `${process.pid}.${randomUUID()}.owner`;
+  const candidate = `${lockDir}.${owner}`;
+  // The owner is a directory so that an older build's recovery cannot unlink it.
+  await mkdir(join(candidate, owner), { recursive: true });
+  try {
+    const started = Date.now();
+    while (true) {
+      const { held, owners } = await tryLock(lockDir, candidate, owner);
+      if (held) break;
       if (Date.now() - started > timeoutMs) throw lockTimeout(lockDir, owners);
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
-  }
-  try {
-    await writeFile(ownerFile, "", { flag: "wx" });
   } catch (error) {
-    await rmdir(lockDir).catch(() => {});
+    await rm(candidate, { recursive: true, force: true });
     throw error;
   }
   try {
     return await fn();
   } finally {
-    // A missing token means someone else removed this lock; the directory may now be another holder's.
-    const owned = await unlink(ownerFile).then(() => true, (error: unknown) => { if (isErrno(error, "ENOENT")) return false; throw error; });
-    if (owned) await rmdir(lockDir).catch((error: unknown) => { if (!isErrno(error, "ENOENT")) throw error; });
+    await releaseLock(lockDir, candidate, owner);
   }
+}
+
+/** Frees the lock in one rename, then deletes it. Without our entry, someone removed it and it may be another holder's. */
+async function releaseLock(lockDir: string, candidate: string, owner: string): Promise<void> {
+  const released = `${candidate}.released`;
+  try {
+    await lstat(join(lockDir, owner));
+    await rename(lockDir, released);
+    // After a takeover this is the dead holder's directory, not our candidate.
+    await rm(await realpath(released), { recursive: true, force: true });
+    await rm(released, { force: true });
+  } catch (error) {
+    if (!isErrno(error, "ENOENT")) throw error;
+  }
+  await rm(candidate, { recursive: true, force: true });
 }
 
 /**

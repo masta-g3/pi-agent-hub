@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -134,7 +134,7 @@ test("withLockDir takes over a lock whose owner process is dead", async () => {
   await assert.rejects(() => stat(lockDir), { code: "ENOENT" });
 });
 
-test("withLockDir never takes over an ownerless lock, however old, and names it on timeout", async () => {
+test("withLockDir waits for an older build's ownerless directory, however old, and names it on timeout", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pi-agent-hub-lock-"));
   const lockDir = join(dir, "registry.lock");
   await mkdir(lockDir);
@@ -143,6 +143,61 @@ test("withLockDir never takes over an ownerless lock, however old, and names it 
 
   await assert.rejects(() => withLockDir(lockDir, async () => "late", 150), (error: Error) => error.message.includes(lockDir) && /no owner recorded/.test(error.message));
   assert.equal((await stat(lockDir)).isDirectory(), true);
+});
+
+/** Runs `body` in a child that SIGKILLs itself just before (odd k) or after (even k) its k-th file-system call. */
+async function killedAtStep(k: number, moduleUrl: string, body: string): Promise<boolean> {
+  const { spawn } = await import("node:child_process");
+  const script = `
+    import fsp from "node:fs/promises";
+    import { syncBuiltinESMExports } from "node:module";
+    let step = 0;
+    const die = () => { process.kill(process.pid, "SIGKILL"); return new Promise(() => {}); };
+    for (const name of ["mkdir", "symlink", "readdir", "stat", "lstat", "realpath", "rename", "rm", "rmdir", "unlink", "writeFile"]) {
+      const real = fsp[name];
+      fsp[name] = async (...args) => {
+        if (++step === ${k}) return die();
+        const result = await real(...args);
+        if (++step === ${k}) return die();
+        return result;
+      };
+    }
+    syncBuiltinESMExports();
+    const lock = await import(${JSON.stringify(moduleUrl)});
+    ${body}
+  `;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: "inherit" });
+  const [code, signal] = await new Promise<[number | null, string | null]>((resolve) => child.on("exit", (...args) => resolve(args)));
+  if (signal !== "SIGKILL") assert.equal(code, 0);
+  return signal === "SIGKILL";
+}
+
+test("a process killed at any step of taking or releasing a lock never blocks the next writer", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-agent-hub-lock-"));
+  const lockDir = join(dir, "registry.lock");
+  const moduleUrl = new URL("../src/core/atomic-json.js", import.meta.url).href;
+  let k = 1;
+  // Each kill also leaves the next child a dead lock to take over, or none.
+  while (await killedAtStep(k, moduleUrl, `await lock.withLockDir(${JSON.stringify(lockDir)}, async () => {}, 200);`)) {
+    if (k % 2) assert.equal(await withLockDir(lockDir, async () => "ok", 200), "ok", `killed at step ${k}`);
+    k += 1;
+  }
+  assert.ok(k > 10, `only ${k} steps`);
+  assert.equal(await withLockDir(lockDir, async () => "ok", 200), "ok");
+});
+
+test("a held lock names its owner from the moment it exists, and leaves nothing behind", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-agent-hub-lock-"));
+  const lockDir = join(dir, "registry.lock");
+  await withLockDir(lockDir, async () => {
+    const [owner, ...others] = await readdir(lockDir);
+    assert.match(owner!, new RegExp(`^${process.pid}\\.`));
+    assert.deepEqual(others, []);
+    // An older build takes the lock with mkdir and recovers a dead one with unlink: both must fail.
+    await assert.rejects(() => mkdir(lockDir), { code: "EEXIST" });
+    assert.equal((await stat(join(lockDir, owner!))).isDirectory(), true);
+  });
+  assert.deepEqual(await readdir(dir), []);
 });
 
 test("withLockDir respects a lock held by a live process", async () => {
