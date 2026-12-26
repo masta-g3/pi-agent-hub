@@ -863,8 +863,8 @@ check("a hidden tab draws no snapshot but keeps its title count, and when shown 
   await page.setViewportSize({ width: 1000, height: 820 });
   await open(page, "/#/preview/w");
   await page.locator("#side").getByText("Other").waitFor();
-  // The browser asks for gzip and the stream arrives compressed, yet each frame lands live.
-  assert.deepEqual(encodings, ["gzip"]);
+  // The browser asks for brotli and the stream arrives compressed, yet each frame lands live.
+  assert.deepEqual(encodings, ["br"]);
   change(() => { world.sessions = [world.sessions[0], session("b", { title: "Other live", status: "running" })]; });
   await page.locator("#side").getByText("Other live").waitFor();
   await page.evaluate(() => {

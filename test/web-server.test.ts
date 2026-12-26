@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { request, type IncomingMessage } from "node:http";
 import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { brotliDecompressSync, createGunzip, gunzipSync } from "node:zlib";
+import { brotliDecompressSync, createBrotliDecompress, createGunzip, gunzipSync } from "node:zlib";
 import { join } from "node:path";
 import { createWebServer, expectedOrigin, type WebServerDeps } from "../src/web/server.js";
 import { buildDashboardCommands } from "../src/tui/dashboard-commands.js";
@@ -1551,21 +1551,41 @@ test("fonts keep their lasting cache and are never recompressed", async () => {
   });
 });
 
-test("a gzip client receives each event as it is sent, and a client without gzip gets the plain stream", async () => {
+test("a compressed stream delivers each event as it is sent, and a client without compression gets the plain stream", async () => {
   await withServer(async (h) => {
     const plain = await rawStream(h.base, {});
     assert.equal(plain.res.headers["content-encoding"], undefined);
     assert.equal((await plain.next()).tiers[0].sessions[0].title, "Ask");
-    const zipped = await rawStream(h.base, { "Accept-Encoding": "gzip, deflate" });
+    const zipped = await rawStream(h.base, { "Accept-Encoding": "gzip, deflate, br;q=0" });
     assert.equal(zipped.res.headers["content-encoding"], "gzip");
-    assert.equal((await zipped.next()).tiers[0].sessions[0].title, "Ask");
+    const brotli = await rawStream(h.base, { "Accept-Encoding": "gzip, deflate, br" });
+    assert.equal(brotli.res.headers["content-encoding"], "br");
+    for (const stream of [zipped, brotli]) assert.equal((await stream.next()).tiers[0].sessions[0].title, "Ask");
     // The second frame decodes before anything else is sent: nothing waits in the compressor.
     h.sessions = [asking({ title: "Renamed" })];
     h.publish();
-    assert.equal((await zipped.next()).tiers[0].sessions[0].title, "Renamed");
-    assert.equal((await plain.next()).tiers[0].sessions[0].title, "Renamed");
-    plain.res.destroy();
-    zipped.res.destroy();
+    for (const stream of [zipped, brotli, plain]) {
+      assert.equal((await stream.next()).tiers[0].sessions[0].title, "Renamed");
+      stream.res.destroy();
+    }
+  });
+});
+
+test("one changed row costs a browser little, also when the snapshot is far larger than gzip's 32 KB window", async () => {
+  await withServer(async (h) => {
+    // Titles that do not repeat within a frame: only the frame before it can make the next one small.
+    const rows = Array.from({ length: 300 }, (_, index) => asking({ id: `s${index}`, title: randomBytes(60).toString("hex") }));
+    h.sessions = rows;
+    const stream = await rawStream(h.base, { "Accept-Encoding": "gzip, deflate, br" });
+    let bytes = 0;
+    stream.res.on("data", (chunk: Buffer) => { bytes += chunk.length; });
+    assert.ok(JSON.stringify(await stream.next()).length > 100_000);
+    const first = bytes;
+    h.sessions = rows.map((row, index) => index === 150 ? { ...row, title: "Renamed" } : row);
+    h.publish();
+    assert.match(JSON.stringify(await stream.next()), /"Renamed"/u);
+    assert.ok(bytes - first < 2_000, `${bytes - first} bytes after a first frame of ${first}`);
+    stream.res.destroy();
   });
 });
 
@@ -1575,7 +1595,8 @@ test("a gzip client receives each event as it is sent, and a client without gzip
  */
 async function rawStream(base: string, headers: Record<string, string>) {
   const res = await new Promise<IncomingMessage>((done, fail) => { request(`${base}/api/events`, { headers }, done).on("error", fail).end(); });
-  const body = res.headers["content-encoding"] === "gzip" ? res.pipe(createGunzip()) : res;
+  const coding = res.headers["content-encoding"];
+  const body = coding === "br" ? res.pipe(createBrotliDecompress()) : coding === "gzip" ? res.pipe(createGunzip()) : res;
   let text = "";
   let ended = false;
   const waiting: (() => void)[] = [];
@@ -1597,7 +1618,7 @@ async function rawStream(base: string, headers: Record<string, string>) {
 }
 
 test("a client that stops reading is dropped before its stream holds more than the bound", async () => {
-  for (const encoding of ["identity", "gzip"]) {
+  for (const encoding of ["identity", "gzip", "br"]) {
     // Titles that do not repeat, so even the compressed stream grows.
     let tick = 0;
     const fleet = () => Array.from({ length: 300 }, (_, index) => asking({ id: `s${index}`, title: randomBytes(60).toString("hex"), piSessionId: `pi-${index}-${tick}` }));
@@ -1630,7 +1651,7 @@ test("a client that stops reading is dropped before its stream holds more than t
 test("a frame larger than the bound still reaches a reader with nothing queued", async () => {
   await withServer(async (h) => {
     h.theme = { css: "", key: "k".repeat(1_200_000) };
-    for (const headers of [{}, { "Accept-Encoding": "gzip" }] as Record<string, string>[]) {
+    for (const headers of [{}, { "Accept-Encoding": "gzip" }, { "Accept-Encoding": "br" }] as Record<string, string>[]) {
       const stream = await rawStream(h.base, headers);
       assert.equal((await stream.next()).look.length, 1_200_000);
       stream.res.destroy();
