@@ -121,6 +121,10 @@ function add(total: UsageTotal, row: UsageRow | UsageProject, metric: UsageMetri
   const denominator = total.input + total.cacheRead + total.cacheWrite;
   total.cacheHit = denominator ? total.cacheRead / denominator : 0;
 }
+/** Days are the producer's: its histories name the time zone. */
+function dayFormatter(data: UsageData): Intl.DateTimeFormat {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: data.histories[0]?.timeZone ?? "UTC", year: "numeric", month: "2-digit", day: "2-digit" });
+}
 function usageDay(now: number, formatter: Intl.DateTimeFormat): string {
   const parts = formatter.formatToParts(now);
   return ["year", "month", "day"].map(type => parts.find(p => p.type === type)!.value).join("-");
@@ -136,8 +140,7 @@ export function mergeUsageBuckets(buckets: UsageBucket[], width: number): UsageB
   });
 }
 export function aggregateUsage(data: UsageData, period: UsagePeriod, metric: UsageMetric, breakdown: UsageBreakdown, now = Date.now()): UsageAggregation {
-  const zone = data.histories[0]?.timeZone ?? "UTC";
-  const formatter = new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" });
+  const formatter = dayFormatter(data);
   const today = usageDay(now, formatter), todayMs = Date.parse(today);
   const days = period === "7d" ? 7 : period === "30d" ? 30 : period === "90d" ? 90 : Infinity;
   const start = period === "24h" ? Math.floor(now / HOUR) * HOUR - 23 * HOUR : todayMs - (days - 1) * DAY;
@@ -188,4 +191,17 @@ export function aggregateUsage(data: UsageData, period: UsagePeriod, metric: Usa
   }
   for (const hour of activeHours) activeDays.add(usageDay(hour, formatter));
   return { total, delta: prior.value > 0 ? (total.value - prior.value) / prior.value : undefined, activeDays: activeDays.size, streak, unpriced, breakdown: sorted, buckets, providerLabels: labels, dailyActivity: [...activity].filter(([day]) => Date.parse(day) >= actualStart && Date.parse(day) < end).map(([day, tokens]) => ({ day, tokens })).sort((a, b) => a.day.localeCompare(b.day)) };
+}
+/** Each model with its place by messages in the last 30 days, the most used first; a model without any gets none. Ties keep the given order. */
+export function rankByUse<T extends { provider: string; id: string }>(models: readonly T[], data: UsageData | undefined, now = Date.now()): (T & { rank?: number })[] {
+  if (!data?.histories.length) return [...models];
+  const today = usageDay(now, dayFormatter(data)), start = new Date(Date.parse(today) - 29 * DAY).toISOString().slice(0, 10);
+  const key = (provider: string, model: string) => `${provider}\0${model}`;
+  const messages = new Map<string, number>();
+  for (const h of data.histories) for (const row of h.daily) {
+    if (row.day >= start && row.day <= today) messages.set(key(row.provider, row.model), (messages.get(key(row.provider, row.model)) ?? 0) + row.messages);
+  }
+  const used = (model: T) => messages.get(key(model.provider, model.id)) ?? 0;
+  const ranks = new Map(models.filter((model) => used(model) > 0).sort((a, b) => used(b) - used(a)).map((model, rank) => [model, rank]));
+  return models.map((model) => ranks.has(model) ? { ...model, rank: ranks.get(model)! } : model);
 }

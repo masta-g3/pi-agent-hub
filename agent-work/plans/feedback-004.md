@@ -26,12 +26,12 @@ All models...
 
 ## Acceptance Criteria
 
-- [ ] The filter shows as soon as the models load, and typing searches every model Hub lists, not only the five shown.
-- [ ] At rest the current model is first, then the most used by messages in the last 30 days, five rows in all; `All models…` still shows the rest.
-- [ ] A model used under two providers ranks per provider; unused models keep today's order after the used ones.
-- [ ] Without usage data the order is today's.
-- [ ] On a phone the keyboard does not open by itself; with a hardware keyboard the arrows and Enter work at once, as today.
-- [ ] Clearing the filter returns to the short list; Apply never acts on a hidden choice.
+- [x] The filter shows as soon as the models load, and typing searches every model Hub lists, not only the five shown.
+- [x] At rest the current model is first, then the most used by messages in the last 30 days, five rows in all; `All models…` still shows the rest.
+- [x] A model used under two providers ranks per provider; unused models keep today's order after the used ones.
+- [x] Without usage data the order is today's.
+- [x] On a phone the keyboard does not open by itself; with a hardware keyboard the arrows and Enter work at once, as today.
+- [x] Clearing the filter returns to the short list; Apply never acts on a hidden choice.
 
 ## Reuse
 
@@ -49,18 +49,26 @@ All models...
 ## Implementation Phases
 
 ### Phase 1: Order
-- [ ] Write a failing server test for rank, ties, provider pairs, the 30-day edge and no usage
-- [ ] Add the use order to the models answer
+- [x] Write a failing server test for rank, ties, provider pairs, the 30-day edge and no usage
+- [x] Add the use order to the models answer
 
 ### Phase 2: Panel
-- [ ] Extend the web checks for search at rest, order, keys, clearing and phone focus
-- [ ] Show the filter at once and rank the short list
+- [x] Extend the web checks for search at rest, order, keys, clearing and phone focus
+- [x] Show the filter at once and rank the short list
 
 ### Phase 3: Check
-- [ ] Update CHANGELOG and `docs/WEB.md`
-- [ ] Run `npm test`, `npm run package:check` and the web checks, one at a time
+- [x] Update CHANGELOG and `docs/WEB.md`
+- [x] Run `npm test`, `npm run package:check` and the web checks, one at a time
 
 ## Reflection Candidates
-The model panel entry in `docs/STRUCTURE.md`.
+The Readout entry in `docs/STRUCTURE.md` does not say how the model panel takes focus and orders its rows.
 
 ## Discovered Work
+None.
+
+## Execution Notes
+
+- A letter typed on a row moves to the search, so a hardware keyboard searches on touch devices too; the page cannot detect such a keyboard beforehand.
+- In an empty search, left and right still change the effort; in typed text they move the caret.
+- Clearing the filter returns to the short list also after `All models…`.
+- Checks: `npm test` 2,649 passed and 1 skipped, `npm run package:check` passed, all web checks passed.

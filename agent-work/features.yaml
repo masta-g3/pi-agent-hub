@@ -3576,7 +3576,7 @@
   depends_on:
   - feedback-002
 - id: feedback-004
-  status: pending
+  status: in_progress
   title: Model search
   subtitle: Search models and see frequent ones
   description: User can search every model at once in the web model panel and sees
