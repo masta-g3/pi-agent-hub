@@ -3565,6 +3565,7 @@
     when it handed work back.
   priority: 2
   created_at: '2026-12-26'
+  plan_file: agent-work/plans/feedback-002.md
 - id: feedback-003
   status: pending
   title: Reply history
