@@ -10,6 +10,9 @@ import { CAPTION_BYTES_MAX, IMAGE_BYTES_MAX, IMAGE_COUNT_MAX, IMAGE_REPLY_TYPE }
 import { base64, imageFiles, openImage, prepareImage } from "/screenshots.js";
 
 const STALE_MS = 10_000;
+const PROBE_MS = 1_000;
+// Longer than a slow phone link needs to connect and answer; a few can overlap.
+const PROBE_TIMEOUT_MS = 3_000;
 const DETAIL_POLL_MS = 1_500;
 const USAGE_POLL_MS = 60_000;
 const FOLLOW_PX = 120;             // this close to the end, the view follows new messages
@@ -389,6 +392,10 @@ function ageSince(at) {
 
 let events;
 let connectedAt = 0;
+let openedAt = 0;              // the stream last answered, also after the browser's own retry
+let lostAt = 0;                // the browser last said the network went away
+let backAt;                    // it said the network is back, and the stream has not shown it yet
+let probedAt = 0;
 let shownLimits;
 /** A hidden tab's snapshot work for when it is shown: undefined when none waits; `reset` when its preview was left. */
 let unshown;
@@ -398,6 +405,7 @@ function connect() {
   events?.close();
   connectedAt = Date.now();
   events = new EventSource("/api/events");
+  events.addEventListener("open", () => { openedAt = Date.now(); });
   events.addEventListener("snapshot", (event) => {
     const selected = previewRoute() && rows().find((row) => row.id === previewRoute());
     state.snapshot = JSON.parse(event.data);
@@ -479,6 +487,30 @@ function watchConnection() {
   else if (settleAwaits() && !document.hidden) render();
   // Reopen a silent stream, at most once per stale interval.
   if (stale && Date.now() - connectedAt > STALE_MS) connect();
+}
+
+/**
+ * After `online`: a stream silent since the drop is reopened once a small read shows that the path works. `online` alone
+ * does not show it (a VPN or a Wi-Fi login can lag), so until then the current stream and its own retries stay.
+ */
+async function probeNetwork() {
+  const settled = () => !backAt || document.hidden || Math.max(state.lastEventAt, openedAt) > lostAt;
+  // After this long the stale rule above has taken over.
+  if (settled() || Date.now() - backAt > STALE_MS) { backAt = undefined; return; }
+  const from = probedAt = Date.now();
+  const back = backAt;
+  const answered = await fetch("/api/instance", { cache: "no-store", signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) }).then((response) => response.ok, () => false);
+  // An answer from before another drop says nothing now. A stream asked for just now gets its turn; the next probe looks again.
+  if (!answered || back !== backAt || settled() || Date.now() - connectedAt < PROBE_MS) return;
+  backAt = undefined;
+  // The browser's own retry can be about to succeed: it gets as long again as the probe took.
+  if (events.readyState === EventSource.CONNECTING) {
+    await new Promise((resolve) => setTimeout(resolve, Date.now() - from));
+    if (document.hidden || Math.max(state.lastEventAt, openedAt, connectedAt) > from || lostAt > from) return;
+  }
+  connect();
+  // A read from before the drop can hang until its deadline. As for the poll, a write in flight reads on its own.
+  if (route() && !state.pending.size) { detailAbort?.abort(); void loadDetail(); }
 }
 
 async function getJson(path, signal) {
@@ -7392,8 +7424,17 @@ document.addEventListener("visibilitychange", () => {
   else void closeSpentNotifications();
   if (route()) void loadDetail();
 });
+window.addEventListener("offline", () => { lostAt = Date.now(); backAt = undefined; });
+window.addEventListener("online", () => {
+  // A hidden tab checks its stream when shown.
+  if (document.hidden) return;
+  backAt = Date.now();
+  // However often the network flaps, at most one probe a second starts here; the timer below adds one.
+  if (backAt - probedAt >= PROBE_MS) void probeNetwork();
+});
 setInterval(() => {
   watchConnection();
+  if (backAt) void probeNetwork();
   for (const el of document.querySelectorAll(".activity-time")) el.textContent = runTime(Number(el.dataset.since));
   for (const el of document.querySelectorAll(".log-age")) el.textContent = ageShort(Number(el.dataset.at));
   for (const el of document.querySelectorAll(".usage-age")) el.textContent = ageSince(Number(el.dataset.at));
