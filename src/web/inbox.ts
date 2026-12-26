@@ -352,7 +352,7 @@ export function inboxDetail(sessions: RuntimeSession[], id: string, now: number,
   const details = inboxDetails(row, projection, now);
   const card = inboxCard(row, descendants, section, now);
   Object.assign(card, forkLinks(sessions, row.id));
-  if (row.lens?.run?.tickets?.length) card.run = previewRun(row, projection, now, stallMinutes);
+  if (declaredRun(row)) card.run = previewRun(row, projection, now, stallMinutes);
   return { session: inboxSession(row, descendants, now, projection, section !== "archived", repoOf(projection, row)), card, ...(details ? { details } : {}) };
 }
 
@@ -371,7 +371,7 @@ export function forkLinks(sessions: RuntimeSession[], id: string): Pick<InboxCar
 /** The dashboard's ticket facts. Time goes as its minute label, so the card changes at most once a minute. */
 function previewRun(row: RuntimeSession, projection: DashboardProjection, now: number, stallMinutes?: StallMinutes) {
   const run = orchestratorRun(row, projection.allTree, now, stallMinutes);
-  if (!run) return undefined;
+  if (!run?.tickets.length) return undefined;
   const labels = new Map<string, string>();
   for (const child of projection.allTree.descendants(row.id)) {
     if (!runnerTicket(child, row)) continue;
@@ -381,9 +381,10 @@ function previewRun(row: RuntimeSession, projection: DashboardProjection, now: n
     }
   }
   return {
-    done: run.done, pr: run.pr,
-    tickets: run.tickets.map(({ short, title, kind, step, blocker, commit, inStepMs, stalled, runner }) => ({
-      short, title, kind, step: step && (labels.get(step) ?? step), blocker, commit, stalled,
+    done: run.done, pr: run.pr, summary: run.summary, stepOrder: run.stepOrder,
+    tickets: run.tickets.map(({ id, short, title, kind, step, blocker, commit, inStepMs, stalled, runner }) => ({
+      id, short, title, kind, code: step, step: step && (labels.get(step) ?? step), blocker, commit, stalled,
+      runnerId: runner?.status === "stopped" ? undefined : runner?.sessionId, doing: boundedText(runner?.doing, CARD_CHARS),
       time: inStepMs === undefined ? undefined : inStepLabel(inStepMs),
       // A working runner is the normal case, and a failed one already names the ticket's state.
       runner: runner && runner.status !== "running" && runner.status !== "error" ? runner.status : undefined,

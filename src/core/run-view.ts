@@ -6,6 +6,8 @@ export const DEFAULT_STALL_MINUTES: StallMinutes = { PL: 30, EX: 45, RV: 45, RF:
 
 /** What a runner child reports for its ticket, read from its own heartbeat. */
 export interface RunnerFacts {
+  /** Exact direct child behind these facts, for read-only inspection. */
+  sessionId?: string;
   step?: string;
   /** When the runner's workflow last changed. */
   since?: number;
@@ -39,8 +41,20 @@ export interface RunView {
   done: number;
   total: number;
   tickets: RunTicketView[];
+  summary: {
+    active: number;
+    queued: number;
+    parked: number;
+    failed: number;
+    slow: number;
+    /** Only active tickets; the summary counts failed runners separately. */
+    steps: { step: string; count: number }[];
+    /** Disjoint lists of full ids in producer order; a blocker takes precedence over elapsed time. */
+    issues: string[];
+    slowIds: string[];
+  };
   exception?: RunException;
-  /** Active tickets per step short, in step order. */
+  /** Board positions retain failed runners at their step. */
   steps: { step: string; count: number }[];
   pr?: { label: string; state?: "open" | "checks-failed" | "merged" };
   /** Newest ticket move, from the producer or a runner. */
@@ -53,6 +67,12 @@ export interface RunView {
 function stepRank(order: readonly string[], step: string | undefined): number {
   const index = step ? order.indexOf(step) : -1;
   return index < 0 ? order.length : index;
+}
+
+function stepCounts(tickets: RunTicketView[], order: readonly string[]): RunView["steps"] {
+  const counts = new Map<string, number>();
+  for (const { step = "?" } of tickets) counts.set(step, (counts.get(step) ?? 0) + 1);
+  return [...counts].sort(([a], [b]) => stepRank(order, a) - stepRank(order, b)).map(([step, count]) => ({ step, count }));
 }
 
 /** The id's tail after the prefix every ticket shares, else the whole id. */
@@ -113,6 +133,20 @@ export function runView(run: WorkflowLensRun, now: number, runners: ReadonlyMap<
   });
   const done = tickets.filter((ticket) => ticket.kind === "done").length;
   const active = tickets.filter((ticket) => ticket.kind === "active");
+  const issues: string[] = [];
+  const slowIds: string[] = [];
+  for (const ticket of tickets) {
+    if (ticket.kind === "parked" || ticket.kind === "failed" || (ticket.kind === "active" && ticket.blocker)) issues.push(ticket.id);
+    else if (ticket.stalled) slowIds.push(ticket.id);
+  }
+  const summary = {
+    active: active.length,
+    queued: tickets.filter((ticket) => ticket.kind === "queued").length,
+    parked: tickets.filter((ticket) => ticket.kind === "parked").length,
+    failed: tickets.filter((ticket) => ticket.kind === "failed").length,
+    steps: stepCounts(active, order),
+    slow: slowIds.length, issues, slowIds,
+  };
   // Longest past its own limit among stalled tickets, so a long execute does not hide a stuck review; else the longest open.
   const pressure = (ticket: RunTicketView) => (ticket.inStepMs ?? 0) - limits[ticket.step!]! * 60_000;
   const stalled = active.filter((ticket) => ticket.stalled).sort((a, b) => pressure(b) - pressure(a))[0];
@@ -125,12 +159,10 @@ export function runView(run: WorkflowLensRun, now: number, runners: ReadonlyMap<
     : slowest ? { kind: "slowest", ticket: slowest }
     : done === tickets.length && tickets.length ? { kind: "committed" }
     : undefined;
-  const counts = new Map<string, number>();
-  for (const ticket of tickets) if (ticket.kind === "active" || ticket.kind === "failed") counts.set(ticket.step ?? "?", (counts.get(ticket.step ?? "?") ?? 0) + 1);
-  const steps = [...counts].sort(([a], [b]) => stepRank(order, a) - stepRank(order, b)).map(([step, count]) => ({ step, count }));
+  const steps = failed ? stepCounts(tickets.filter(ticket => ticket.kind === "active" || ticket.kind === "failed"), order) : summary.steps;
   const gate = run.nodes.find((node) => node.gate);
   const pr = run.pr ?? (gate ? { label: gate.label.replace(/^PR\s*/u, "") || "PR", ...(gate.state === "done" ? { state: "merged" as const } : {}) } : undefined);
-  return { done, total: tickets.length, tickets, ...(exception ? { exception } : {}), steps, ...(pr ? { pr } : {}), ...(lastMoveAt !== undefined ? { lastMoveAt } : {}), stepOrder: order };
+  return { done, total: tickets.length, tickets, summary, ...(exception ? { exception } : {}), steps, ...(pr ? { pr } : {}), ...(lastMoveAt !== undefined ? { lastMoveAt } : {}), stepOrder: order };
 }
 
 /** Gauge order: committed, active by the producer's step order (failed and stalled in place), parked, then queued. */

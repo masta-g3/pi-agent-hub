@@ -6382,20 +6382,123 @@ function cardLog(entries) {
     h("span", { class: "log-age", "data-at": String(entry.at) }, ageShort(entry.at)), h("span", { class: "log-text" }, entry.text))));
 }
 
-function previewTickets(run) {
-  const labels = { done: "Committed", queued: "Queued", failed: "Failed", parked: "Parked" };
-  return h("div", { class: "preview-run" },
-    h("strong", {}, `${run.done}/${run.tickets.length} committed`),
-    run.pr && h("span", { class: "muted" }, `  PR ${run.pr.label} ${run.pr.state ?? ""}`),
-    h("ul", {}, run.tickets.map((ticket) => {
+const TICKET_STATES = { done: "Committed", queued: "Queued", failed: "Failed", parked: "Parked" };
+
+/** Small runs still fit in the preview. Show each ticket once, even when a blocked step also runs slow. */
+function ticketSummary({ tickets, summary }) {
+  const group = (heading, rows) => rows.length > 0 && h("div", { class: "ticket-group" }, heading && h("strong", {}, heading),
+    h("ul", {}, rows.map((ticket) => {
       const [glyph, tone, word] = ticketMark(ticket);
       return h("li", {},
-        h("span", { class: "muted" }, h("span", { class: `glyph ${tone}`, ...(word ? { role: "img", "aria-label": word, title: word } : { "aria-hidden": "true" }) }, glyph), ` ${ticket.short}`),
+        h("span", { class: "muted", title: ticket.id }, h("span", { class: `glyph ${tone}`, ...(word ? { role: "img", "aria-label": word, title: word } : { "aria-hidden": "true" }) }, glyph), ` ${ticket.short}`),
         h("span", {}, ticket.title, ticket.commit && ` ${ticket.commit}`),
-        h("strong", { class: tone }, labels[ticket.kind] ?? ticket.step ?? "Running", ticket.time && ` ${ticket.time}`),
+        h("strong", { class: tone }, TICKET_STATES[ticket.kind] ?? ticket.step ?? "Running", ticket.time && ` ${ticket.time}`),
         ticket.blocker && h("span", { class: "request" }, ticket.blocker),
         ticket.runner && h("span", { class: "request" }, `Runner ${ticket.runner}`));
     })));
+  return [group("Problems", tickets.filter(t => summary.issues.includes(t.id))),
+    group("Slow", tickets.filter(t => summary.slowIds.includes(t.id))),
+    tickets.length <= 5 && group(summary.issues.length || summary.slow ? "Other tickets" : undefined,
+      tickets.filter(t => !summary.issues.includes(t.id) && !summary.slowIds.includes(t.id)))];
+}
+
+/** The map stays inside the preview. Remember only disclosure and exact ids, never a runner or ticket snapshot. */
+function syncTickets(root, session, run, target) {
+  const memo = cardMemo(session.id);
+  const binding = draftKey(session);
+  if (memo.map?.binding !== binding) memo.map = { binding };
+  const map = memo.map;
+  const { summary, tickets, pr, stepOrder } = run;
+  const { issues, queued, active, failed, parked, slow } = summary;
+  const selected = tickets.find(t => t.id === map.id);
+  // A refresh may move the selected ticket under a folded group. Only an explicit collapse lets it go.
+  if (!selected) map.id = undefined;
+  else if (selected.kind === "done" || selected.kind === "queued") map[selected.kind] = true;
+  const shown = tickets.filter(t => (t.kind !== "done" || map.done) && (t.kind !== "queued" || map.queued));
+  const focus = root.contains(document.activeElement) && document.activeElement.dataset.focus;
+  const pick = (id, collapse = false) => {
+    map.id = collapse ? undefined : id;
+    syncTickets(root, session, run, `ticket:${id}`);
+  };
+  const move = (by) => {
+    const at = shown.indexOf(selected);
+    const ticket = shown[at < 0 && by < 0 ? shown.length - 1 : at + by];
+    if (ticket) pick(ticket.id);
+  };
+  const next = () => {
+    const rest = shown.slice(shown.indexOf(selected) + 1);
+    const problem = [...rest, ...shown].find(t => issues.includes(t.id));
+    if (problem) pick(problem.id);
+  };
+  const toggle = (name) => {
+    map[name] = !map[name];
+    if (selected?.kind === name) map.id = undefined;
+    syncTickets(root, session, run, `tickets:${name}`);
+  };
+  const keys = (event) => {
+    if (!map.open || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    const act = { j: () => move(1), k: () => move(-1), n: next, Escape: () => toggle("open") }[event.key];
+    if (!act) return;
+    event.preventDefault();
+    event.stopPropagation();
+    act();
+  };
+  const fold = (name, text) => h("button", { type: "button", class: "fold-key", "data-focus": `tickets:${name}`,
+    "aria-expanded": String(Boolean(map[name])), onclick: () => toggle(name) }, text);
+  const steps = tickets.length > 5 ? summary.steps.filter(({ step }) => step !== "?").map(({ step, count }) => `${step} ${count}`) : [];
+  const counts = [active && `${active} active`, queued && `${queued} queued`, parked && `${parked} parked`, failed && `${failed} failed`, slow && `${slow} slow`].filter(Boolean);
+  const openRunner = (id) => {
+    state.runnerReturn = { hash: location.hash, held: state.paneHeld, map };
+    helperFolds(`${session.id}/${id}`).add("conversation");
+    openChild(session.id, id);
+  };
+  // Long or ambiguous producer vocabularies use the plain step, just as on a phone.
+  const columns = stepOrder.length > 0 && stepOrder.length <= 6 && new Set(stepOrder).size === stepOrder.length && stepOrder.every(code => code.length <= 3);
+  const markers = (ticket) => columns && h("span", { class: "ticket-steps", "aria-hidden": "true" },
+    stepOrder.map(code => h("span", {}, !ticket ? code : ticket.code === code ? nerd.activeStep : "")));
+  const row = (ticket) => {
+    const [glyph, tone] = ticketMark(ticket);
+    const name = TICKET_STATES[ticket.kind] ?? (ticket.blocker ? "Blocked" : ticket.stalled ? "Slow" : "");
+    const known = columns && stepOrder.includes(ticket.code);
+    const open = selected === ticket;
+    return h("li", {}, h("button", { type: "button", class: "ticket-row", "data-ticket": ticket.id, "data-focus": `ticket:${ticket.id}`,
+      "aria-expanded": String(open), onclick: () => pick(ticket.id, open) },
+      h("span", { class: `glyph ${tone}`, "aria-hidden": "true" }, glyph),
+      h("span", { class: "ticket-name" }, h("strong", {}, ticket.short), ticket.title && ` ${ticket.title}`),
+      markers(ticket),
+      h("span", { class: `ticket-state ${tone}` }, name, ticket.step && h("span", { class: known ? "ticket-code" : "" }, ` ${ticket.step}`), ticket.time && ` ${ticket.time}`)),
+    open && h("div", { class: "ticket-info" },
+      h("strong", {}, ticket.id), [TICKET_STATES[ticket.kind] ?? "Active", ticket.step, ticket.time].filter(Boolean).join(" · "),
+      ticket.blocker && h("p", { class: "request" }, ticket.blocker), ticket.commit && h("p", {}, `Commit ${ticket.commit}`),
+      ticket.runner && h("p", {}, `Runner ${ticket.runner}`), ticket.doing && h("p", {}, ticket.doing),
+      ticket.runnerId && h("button", { type: "button", class: "btn", "data-focus": "tickets:runner", onclick: () => openRunner(ticket.runnerId) }, "Open runner")));
+  };
+  sync(root, [["tickets", JSON.stringify([run, map]), () => h("div", { class: "ticket-view", onkeydown: keys },
+    h("div", { class: "ticket-head" }, h("strong", {}, `${run.done}/${tickets.length} committed`),
+      pr && h("span", { class: pr.state === "checks-failed" ? "fault" : "muted" }, pr.label === "PR" ? "PR" : `PR ${pr.label}`, pr.state && ` ${pr.state.replace("-", " ")}`),
+      fold("open", map.open ? "Hide ticket map" : "View ticket map")),
+    counts.length > 0 && h("p", { class: "ticket-counts muted" }, counts.map(text => h("span", {}, text))),
+    steps.length > 0 && h("p", { class: "muted" }, `Active: ${steps.join(" · ")}`),
+    !map.open ? ticketSummary(run) : [
+      h("div", { class: "ticket-controls" },
+        issues.length > 0 && h("button", { type: "button", class: "btn", "data-focus": "tickets:next", onclick: next }, "Next problem"),
+        queued > 0 && fold("queued", `Queued (${queued})`), run.done > 0 && fold("done", `Committed (${run.done})`)),
+      shown.length > 0 && h("ul", { class: "ticket-map", "aria-label": "Ticket map" },
+        columns && h("li", { class: "ticket-axis", "aria-hidden": "true" }, markers()), shown.map(row)),
+    ])]]);
+  if (map.returning) {
+    delete map.returning;
+    target = selected ? `ticket:${selected.id}` : "tickets:open";
+  }
+  if (!target && (!focus || root.contains(document.activeElement))) return;
+  const key = root.querySelector(`[data-focus="${CSS.escape(target || focus)}"]`) ?? root.querySelector(".fold-key");
+  key.focus({ preventScroll: true });
+  // Native focus scrolling cannot see the sticky band and reply dock. Include the details when they fit.
+  const top = sessionRoot().querySelector(".band").getBoundingClientRect().bottom;
+  const bottom = sessionRoot().querySelector(".dock").getBoundingClientRect().top;
+  const box = (key.closest("li") ?? key).getBoundingClientRect();
+  if (box.top < top) scrollSession(box.top - top);
+  else if (box.bottom > bottom) scrollSession(Math.min(box.top - top, box.bottom - bottom));
 }
 
 /** A ticket's mark, tone and spoken name, in the dashboard card's order; the name only where no word on the row says it. */
@@ -6593,7 +6696,6 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ["running", JSON.stringify([call, callText]), working && call && (() => runningField(call, callText, memo))],
     ["wait", JSON.stringify(session.wait), session.wait && (() => cardField("Now", waitFact(session.wait)))],
     ["now", now, now && (() => cardField("Now", now))],
-    ["run", JSON.stringify(card?.run), card?.run && (() => previewTickets(card.run))],
     ["tasks", JSON.stringify([progress, item, session.steps?.length]), progress && (() => cardField("Tasks", h("span", { class: "list-head" }, meter(progress.completed, progress.total), h("span", { class: "count" }, taskCount(progress, session))), item && h("span", {}, item)))],
     ["doing", doing, doing && (() => cardField("Doing", doing))],
     ["helper", JSON.stringify([helpers.slice(0, PREVIEW_HELPERS).map((child) => [child.name, childWords(child)]), moreHelpers]), helpers.length > 0 && (() => cardField(helpers.length > 1 ? "Subagents" : "Subagent",
@@ -6607,6 +6709,8 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const facts = (question ? [queuedPart] : session.status === "error" ? [] : copy ? [
     ["evidence", [artifact, proof?.token], artifact && (() => evidenceFact(session, proof))], goalFact, you, queuedPart,
   ] : [...(headline ? [goalFact] : []), ...work(), you, queuedPart]).filter(([, , build]) => build);
+
+  if (card?.run) facts.unshift(["run", true, () => h("section", { class: "preview-run", "aria-label": "Run" })]);
 
   // Folds: their keys on one line, what they hold under it. A fold and its key keep their nodes while their contents refresh.
   const folded = showMessage && (question || copy);
@@ -6670,6 +6774,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   if (part("quiet")) { const text = quietLine(session); if (part("quiet").textContent !== text) part("quiet").textContent = text; }
   if (part("facts")) {
     sync(part("facts"), facts);
+    if (card?.run) syncTickets(part("facts").hubParts.get("run").el, session, card.run);
     const list = part("facts").querySelector(".preview-queued");
     if (list) {
       sync(list, waitingLines);
@@ -6879,6 +6984,12 @@ function onRoute(seed) {
   // A receipt carried by act and advance belongs to the screen it landed on; leaving the list's pane lets go of its request.
   state.carried = from ? { from, to: "pane" } : undefined;
   state.paneHeld = undefined;
+  // Back from a runner restores even a passive preview. paneRequest still checks that the request is outstanding.
+  if (!childRoute() && state.runnerReturn) {
+    const { hash, held, map } = state.runnerReturn;
+    state.runnerReturn = undefined;
+    if (hash === location.hash) { state.paneHeld = held; map.returning = true; }
+  }
   // A new route leaves any sheet's entry behind it: close without stepping back.
   sheetPushed = false;
   if (settings.open) closeDialog();
