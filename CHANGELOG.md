@@ -71,6 +71,7 @@ Use this section while developing. Move entries into a versioned section before 
 - Archive ends the parent's failed and stopped subagents; running ones keep going. Dashboard processes remove orphan heartbeats, sockets, and interrupted writes older than a day.
 - Hub heartbeat, interaction-bridge, and MCP failures show a notice and never stop Pi. MCP servers start in the background.
 - The dashboard uses fewer resources while idle and opens sessions faster.
+- Delete and Archive finish faster for a session with many subagents: their tmux sessions end together instead of one by one.
 - Removed unused public exports `McpTool`, `PiToolDefinition`, `buildPiCommand`, `sessionDir`, `tmuxMissing`, and `mcpCatalogPath`; removed the unused singular worktree-removal wrapper. The SemVer decision for the narrowed package surface remains deferred to publishing.
 
 ### Fixed

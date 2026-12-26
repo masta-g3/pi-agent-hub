@@ -21,7 +21,7 @@ const row = (overrides: Partial<ManagedSession> = {}) =>
 async function isolated(fn: (env: { root: string; log: string; commands(): Promise<string> }) => Promise<void>): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-target-"));
   const log = join(root, "tmux.log");
-  const bin = await fakeBin(root, { tmux: loggingTmux(log, `[ "$1" = "has-session" ] && exit 0\n`) });
+  const bin = await fakeBin(root, { tmux: loggingTmux(log, LISTED) });
   const restore = overrideEnv({ PI_AGENT_HUB_DIR: join(root, "hub"), PATH: pathWith(bin) });
   try {
     await fn({ root, log, commands: () => readFile(log, "utf8").catch(() => "") });
@@ -30,6 +30,9 @@ async function isolated(fn: (env: { root: string; log: string; commands(): Promi
     await rm(root, { recursive: true, force: true });
   }
 }
+
+/** The stub server's sessions, as Hub's `list-sessions` format prints them. */
+const LISTED = `[ "$1" = "list-sessions" ] && printf '%s\\t\\t\\n' pi-agent-hub-source pi-agent-hub-child pi-agent-hub-longer\n`;
 
 const seed = (sessions: ManagedSession[]) => updateRegistry(() => ({ version: 1, sessions }));
 
@@ -146,7 +149,7 @@ test("a guarded delete removes no row or file when the row is replaced or starti
     await writeFile(heartbeatPath("source-session", env), "{}", "utf8");
     // The stub's kill takes a moment; another Hub starts a new conversation on the row meanwhile, after delete's first check.
     const marker = join(root, "killed");
-    await writeFile(join(root, "bin", "tmux"), `#!/bin/sh\necho "$@" >> ${JSON.stringify(join(root, "tmux.log"))}\nif [ "$1" = "kill-session" ]; then touch ${JSON.stringify(marker)}; sleep 0.3; fi\nexit 0\n`, "utf8");
+    await writeFile(join(root, "bin", "tmux"), `#!/bin/sh\necho "$@" >> ${JSON.stringify(join(root, "tmux.log"))}\nif [ "$1" = "kill-session" ]; then touch ${JSON.stringify(marker)}; sleep 0.3; fi\n${LISTED}exit 0\n`, "utf8");
     const watcher = (async () => {
       for (let poll = 0; poll < 400; poll += 1) {
         if (await readFile(marker).then(() => true, () => false)) {
@@ -160,6 +163,23 @@ test("a guarded delete removes no row or file when the row is replaced or starti
     await watcher;
     assert.deepEqual((await loadRegistry(registryPath(env))).sessions.map((item) => item.id), ["source-session", "child"], change);
     assert.equal(await readFile(heartbeatPath("source-session", env), "utf8"), "{}");
+  });
+});
+
+test("a guarded delete kills nothing when the row is replaced while it lists the tmux sessions", async () => {
+  await isolated(async ({ root, commands }) => {
+    await seed([row(), row({ id: "child", kind: "subagent", parentId: "source-session", tmuxSession: "pi-agent-hub-child" })]);
+    const listing = join(root, "listing");
+    const go = join(root, "go");
+    // The stub's list waits until another Hub has replaced the conversation.
+    await writeFile(join(root, "bin", "tmux"), `#!/bin/sh\necho "$@" >> ${JSON.stringify(join(root, "tmux.log"))}\nif [ "$1" = "list-sessions" ]; then touch ${JSON.stringify(listing)}; while [ ! -f ${JSON.stringify(go)} ]; do sleep 0.02; done; fi\n${LISTED}exit 0\n`, "utf8");
+    const deleting = assert.rejects(deleteManagedSession("source-session", { expected: { piSessionId: "pi-1" } }), /Session changed; reload the page/);
+    while (!await readFile(listing).then(() => true, () => false)) await new Promise((resolve) => setTimeout(resolve, 5));
+    await updateRegistry((current) => ({ ...current, sessions: current.sessions.map((item) => item.id === "source-session" ? { ...item, piSessionId: "pi-2" } : item) }));
+    await writeFile(go, "", "utf8");
+    await deleting;
+    assert.doesNotMatch(await commands(), /kill-session/);
+    assert.equal((await loadRegistry()).sessions.length, 2);
   });
 });
 

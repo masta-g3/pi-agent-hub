@@ -1,16 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import fsPromises, { access, mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { SessionsController } from "../src/app/controller.js";
 import { heartbeatPath, multiRepoWorkspacePath } from "../src/core/paths.js";
-import { loadRegistry, updateRegistry } from "../src/core/registry.js";
+import { loadRegistry, registryLockPath, updateRegistry } from "../src/core/registry.js";
 import { HEARTBEAT_STALE_MS } from "../src/core/status.js";
 import { sessionUndo, type RegistryChange, type UndoKind } from "../src/core/session-undo.js";
 import type { ManagedSession } from "../src/core/types.js";
 import type { TmuxPresence, TmuxPresenceResult } from "../src/core/tmux.js";
+import { runTmuxChain } from "./fixtures/tmux-chain.js";
 import { managedSession, withEnv } from "./helpers.js";
 
 function session(status: ManagedSession["status"], overrides: Partial<ManagedSession> = {}): ManagedSession {
@@ -1329,11 +1331,14 @@ function archiveTmux(live: Set<string>, onHas?: (name: string) => Promise<void>)
   };
   const kills: string[] = [];
   const exec = {
-    async exec(_command: string, args: string[]) {
-      const name = args[args.indexOf("-t") + 1]!.replace(/^=/, "");
-      if (args[0] === "kill-session") { kills.push(args[2]!); live.delete(name); }
+    exec: (_command: string, args: string[]) => runTmuxChain(args, (part) => {
+      const name = part[part.indexOf("-t") + 1]!.replace(/^=/, "");
+      if (part[0] === "kill-session") {
+        if (!live.delete(name)) throw new Error(`can't find session: ${name}`);
+        kills.push(part[2]!);
+      }
       return { stdout: "", stderr: "" };
-    },
+    }),
   };
   return { exec, kills, presence };
 }
@@ -1408,7 +1413,7 @@ test("Archive leaves a failed child that is working again, and a kill that fails
     const live = new Set(sessions.map((item) => item.tmuxSession));
     const tmux = archiveTmux(live);
     const exec = { async exec(command: string, args: string[]) {
-      if (args[0] === "kill-session" && args[2] === "=pi-agent-hub-stop") throw new Error("tmux kill-session failed: server busy");
+      if (args.includes("=pi-agent-hub-stop")) throw new Error("tmux kill-session failed: server busy");
       return tmux.exec.exec(command, args);
     } };
     const controller = new SessionsController({ version: 1, sessions }, async () => "present", undefined, exec);
@@ -1416,6 +1421,68 @@ test("Archive leaves a failed child that is working again, and a kill that fails
     assert.deepEqual(tmux.kills, []);
     assert.equal((await loadRegistry()).sessions.find((item) => item.id === "parent")!.bucket, "archived");
     assert.deepEqual(change!.before.map((item) => item.id), ["parent", "err", "stop", "run", "start"]);
+  });
+});
+
+test("Archive kills its failed subagents in one tmux process, under the registry lock that covers their recheck", async () => {
+  await withTempSessionsDir(async () => {
+    const [parent, ...rest] = archiveTree();
+    const sessions = [parent!, ...rest, ...Array.from({ length: 58 }, (_, index) => ({ ...rest[0]!, id: `err${index}`, tmuxSession: `pi-agent-hub-err${index}` }))];
+    await updateRegistry(() => ({ version: 1, sessions }));
+    const tmux = archiveTmux(new Set(sessions.map((item) => item.tmuxSession)));
+    const locked: boolean[] = [];
+    const exec = { exec(command: string, args: string[]) { locked.push(existsSync(registryLockPath())); return tmux.exec.exec(command, args); } };
+    const change = await new SessionsController({ version: 1, sessions }, tmux.presence, undefined, exec).moveSessionToBucket("parent", "archived", 100);
+    assert.deepEqual(locked, [true]);
+    assert.equal(tmux.kills.length, 60);
+    assert.deepEqual(change!.before.map((item) => item.id), ["parent", "run", "start"]);
+  });
+});
+
+test("when one kill fails, Archive rechecks each remaining child before killing it alone", async () => {
+  await withTempSessionsDir(async () => {
+    const base = archiveTree();
+    const more = ["again", "unreadable", "last"].map((id) => ({ ...base[1]!, id, title: id, tmuxSession: `pi-agent-hub-${id}` }));
+    const sessions = [...base, ...more];
+    await updateRegistry(() => ({ version: 1, sessions }));
+    // Reading a directory as a heartbeat fails: that child's state is unknown, so it stays and the others still close.
+    await mkdir(heartbeatPath("unreadable"), { recursive: true });
+    const tmux = archiveTmux(new Set(sessions.map((item) => item.tmuxSession)));
+    const exec = { async exec(command: string, args: string[]) {
+      if (args.includes("=pi-agent-hub-stop")) {
+        // `again` starts working after the batch's recheck and before its own retry.
+        await writeFile(heartbeatPath("again"), JSON.stringify({ managedSessionId: "again", cwd: "/tmp", state: "running", stateSince: Date.now(), updatedAt: Date.now() }), "utf8");
+        throw new Error("tmux kill-session failed: server busy");
+      }
+      return tmux.exec.exec(command, args);
+    } };
+    const change = await new SessionsController({ version: 1, sessions }, tmux.presence, undefined, exec).moveSessionToBucket("parent", "archived", 100);
+    assert.deepEqual(tmux.kills, ["=pi-agent-hub-err", "=pi-agent-hub-last"]);
+    assert.deepEqual(change!.before.map((item) => item.id), ["parent", "stop", "run", "start", "again", "unreadable"]);
+  });
+});
+
+test("Archive leaves a child whose row was replaced between its presence read and its kill", async () => {
+  for (const replaced of [{ tmuxSession: "pi-agent-hub-other" }, { parentId: "run" }]) await withTempSessionsDir(async () => {
+    const sessions = archiveTree();
+    await updateRegistry(() => ({ version: 1, sessions }));
+    const tmux = archiveTmux(new Set(sessions.map((item) => item.tmuxSession)), async (name) => {
+      if (name === "pi-agent-hub-err") await updateRegistry((latest) => ({ ...latest, sessions: latest.sessions.map((item) => item.id === "err" ? { ...item, ...replaced } : item) }));
+    });
+    await new SessionsController({ version: 1, sessions }, tmux.presence, undefined, tmux.exec).moveSessionToBucket("parent", "archived", 100);
+    assert.deepEqual(tmux.kills, ["=pi-agent-hub-stop"]);
+  });
+});
+
+test("Archive kills no subagent and keeps every row in its undo when tmux presence is unknown", async () => {
+  await withTempSessionsDir(async () => {
+    const sessions = archiveTree();
+    await updateRegistry(() => ({ version: 1, sessions }));
+    const tmux = archiveTmux(new Set(sessions.map((item) => item.tmuxSession)));
+    const unknown = async (names: readonly string[]) => new Map<string, TmuxPresenceResult>(names.map((name) => [name, { presence: "unknown", error: "tmux failed" }]));
+    const change = await new SessionsController({ version: 1, sessions }, undefined, unknown, tmux.exec).moveSessionToBucket("parent", "archived", 100);
+    assert.deepEqual(tmux.kills, []);
+    assert.equal(change!.before.length, sessions.length);
   });
 });
 
