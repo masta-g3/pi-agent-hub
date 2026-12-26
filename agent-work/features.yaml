@@ -3558,14 +3558,15 @@
   priority: 1
   created_at: '2026-12-26'
 - id: feedback-002
-  status: in_progress
+  status: done
   title: Suggested reply
   subtitle: Offer a reply in your voice
   description: User can start a reply from text the agent suggested in the user voice
     when it handed work back.
   priority: 2
   created_at: '2026-12-26'
-  plan_file: agent-work/plans/feedback-002.md
+  plan_file: agent-work/history/20261226_feedback-002_suggested_reply.md
+  completed_at: '2026-12-26'
 - id: feedback-003
   status: pending
   title: Reply history
