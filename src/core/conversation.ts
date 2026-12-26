@@ -135,6 +135,9 @@ export type ConversationRead = ConversationPage | ConversationUnchanged;
 /** The token a reader sends as `since` for the newest page it accepted. */
 export const conversationToken = (page: { branchId: string; revision: string }) => `${page.branchId}:${page.revision}`;
 
+/** A bridge's refusal of a page or call on a branch the session has left. */
+export const BRANCH_GONE = /^Conversation (?:branch changed|cursor is no longer on the current branch)$/u;
+
 export const ITEM_BYTES = 64 * 1024;
 const PAGE_BYTES = 240 * 1024;
 const SHORTENED = "\n\nContent shortened — Open in Pi";
