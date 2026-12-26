@@ -17,6 +17,7 @@ Use this section while developing. Move entries into a versioned section before 
 - Add selected-session task context and actions, live status evidence with `i`, and `pi-hub explain`.
 - Add read-only Conversation with completed messages, question/answer history, and a working indicator.
 - Open a turn's work as a timeline in the web app and in Conversation (`c`), and open any tool call to its command and output, diff, or arguments and result. Reload running sessions to use it.
+- Start from a reply the agent suggests: a hand-off can carry a `reply` in your words. The request shows it, **Use as reply** in the web app puts it in the reply box, and `p` on the dashboard starts with it. The recommendation is no longer pasted as your reply. Needs updated Rules and sessions started or reloaded with this version.
 - Add `:` search for actions, sessions, and filters, plus notifications for fresh explicit requests.
 - Add up to four live session pins with stable slots, `Alt+1`–`Alt+4` focus, and `x` to close the selected session's pin.
 - Add opt-in follow view with `o`: one pane beside the list that shows the selected session; `Enter` types into it. **Follow view by default** in `:` enables startup and reopening after archive, stop, or delete via `dashboard.followDefault`.
@@ -44,6 +45,7 @@ Use this section while developing. Move entries into a versioned section before 
 
 ### Changed
 
+- Web app: the model panel opens with its search ready over every model, and lists the current model first, then the ones you used most in the last 30 days.
 - Fold finished subagents under one line, such as `18 finished`, in the web list and the dashboard. Running, waiting and failed ones stay in view.
 - Redesign the web app on phone and desktop: one raised reading sheet for previews and conversations, a calmer Inbox, questions without boxes, and matching dialogs, Board and Usage. State colours keep the Pi theme's hue. After an answer you stay in a session you picked, while **Next request** still moves through the queue. Search finds your prompts in the open conversation, rotation keeps your place, **Actions** and **Subagents** are named, and the phone has a **Board** tab that asks for a wider screen. Previews show your last prompt and have the model picker.
 - Show an answered question as one block, with your choice and note, in the web app and the terminal's Conversation. The web chat shows the pictures you sent as thumbnails that open large, and opens a long last answer at its first line. Run `/reload` in existing idle Pi sessions to get the blocks and pictures.

@@ -138,6 +138,8 @@ export interface SessionAttention {
   /** The producer's one-line name for the request, for list rows; `text` stays the whole request. */
   title?: string;
   recommendation?: string;
+  /** A handoff's suggested answer in the user's own words; Reply can start with it. */
+  reply?: string;
   artifact?: string;
 }
 

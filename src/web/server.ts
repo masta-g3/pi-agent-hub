@@ -21,7 +21,7 @@ import type { SessionFavorite } from "../core/session-favorites.js";
 import { nextSkill, workflowSkillSteps } from "../core/skill-reply.js";
 import type { SessionSection } from "../core/session-bucket.js";
 import type { RuntimeSession, SessionBucket, SessionClosure } from "../core/types.js";
-import { accountStale, aggregateUsage, mergeUsageBuckets, USAGE_PERIODS, usagePace, windowExpired, type UsageData, type UsagePeriod } from "../core/usage.js";
+import { accountStale, aggregateUsage, mergeUsageBuckets, rankByUse, USAGE_PERIODS, usagePace, windowExpired, type UsageData, type UsagePeriod } from "../core/usage.js";
 import { coLocateCatchAll, displayOption, formatQuestionText } from "../core/question-text.js";
 import { handoffEvidence, type HandoffEvidence } from "../core/row-lead.js";
 import { helperTask } from "../core/prompt.js";
@@ -610,8 +610,10 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       if (action === "models" && deps.loadModels) {
         const session = findSession(sessionId!);
         const target = boundTarget(session, Object.fromEntries(url.searchParams));
-        try { return json(res, 200, await deps.loadModels(target)); }
+        let list: SessionModels;
+        try { list = await deps.loadModels(target); }
         catch (error) { throw new HttpError(503, error instanceof Error ? error.message : "Session interaction unavailable"); }
+        return json(res, 200, { ...list, models: rankByUse(list.models, deps.usage?.(), now()) });
       }
       if (action === "picture" && deps.loadPicture) {
         const target = boundTarget(findSession(sessionId!), Object.fromEntries(url.searchParams));

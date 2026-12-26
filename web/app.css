@@ -512,7 +512,7 @@ kbd {
 .block-head { font-weight: 600; color: var(--warning); }
 .block.fault .block-head { color: var(--error); }
 .block-head .glyph { display: inline-block; margin-right: var(--s1); text-align: left; }
-.block .rec .label { font-size: inherit; }
+.block :is(.rec, .suggested) .label { font-size: inherit; }
 .ev { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); min-width: 0; }
 .ev .label { font-size: var(--t-sm); }
 .ev-value { display: flex; align-items: center; gap: var(--s2); min-width: 0; max-width: 100%; }
@@ -1061,7 +1061,7 @@ dialog .card-sheet, .sheet.model-panel { min-height: 0; }
 .model-pop.model-panel { width: min(320px, calc(100vw - var(--s4) * 2)); padding: 0; gap: 0; }
 .sheet.model-panel { gap: 0; }
 dialog:has(> .model-panel) { max-height: 60dvh; }
-.model-panel .model-filter { margin: var(--s2) var(--s3) 0; width: calc(100% - var(--s3) * 2); }
+.model-panel .model-filter { margin: var(--s2) var(--s3) var(--s1); width: calc(100% - var(--s3) * 2); }
 .model-list { min-height: var(--tap); max-height: 40dvh; overflow-y: auto; padding-inline: var(--s2); }
 .model-option {
   display: flex; align-items: center; gap: var(--s2); width: 100%; min-height: var(--tap); padding: var(--s1) var(--s2);

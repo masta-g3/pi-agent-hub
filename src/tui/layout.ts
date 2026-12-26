@@ -1788,6 +1788,7 @@ function actionWorkspaceBlocks(workspace: RenderWorkspace, width: number, now: n
   const request = block("request", attention ? [
     ...prefixedWorkspaceText(attentionGlyph(attention.kind, styles), `${glyphs.quoteLeft}${stripAnsi(attention.text)}${glyphs.quoteRight}`, width),
     ...(attention.recommendation ? prefixedWorkspaceText(glyphs.right, stripAnsi(attention.recommendation), width).map((line) => styles.muted(line)) : []),
+    ...(attention.reply ? wrapWords(suggestedReply(attention.reply), width, width).map((line) => styles.muted(line)) : []),
     ...(attention.artifact ? [styles.muted(`${glyphs.artifact} ${truncateValue(attention.artifact, Math.max(1, width - 2), "start")}`)] : []),
   ] : []);
   const receipt = block("receipt", session.deliveryResult ? [receiptLine(session, width, styles)] : []);
@@ -1833,6 +1834,10 @@ function prefixedWorkspaceText(prefix: string, value: string, width: number): st
   const prefixWidth = displayWidth(prefix) + 1;
   return wrapWords(value, Math.max(4, width - prefixWidth), Math.max(4, width - prefixWidth))
     .map((line, index) => `${index ? " ".repeat(prefixWidth) : `${prefix} `}${line}`);
+}
+
+function suggestedReply(reply: string): string {
+  return `Reply: ${glyphs.quoteLeft}${plainAttentionText(reply)}${glyphs.quoteRight}`;
 }
 
 function workspaceTaskText(workspace: RenderWorkspace): string {
@@ -2882,9 +2887,10 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   if (request) {
     const words = wrapWords(plainAttentionText(request.text), proseWidth, proseWidth);
     const recommendations = attention?.recommendation ? wrapWords(`${glyphs.right} ${plainAttentionText(attention.recommendation)}`, proseWidth, proseWidth).map(styles.muted) : [];
+    const reply = attention?.reply && !question ? wrapWords(suggestedReply(attention.reply), proseWidth, proseWidth).map(styles.muted) : [];
     // One line that keeps the file name: a long path loses its start, not its end.
     const artifact = attention?.artifact ? [styles.muted(`${glyphs.artifact} ${truncateValue(attention.artifact, Math.max(1, valueWidth - 2), "start")}`)] : [];
-    lines.push(...fieldLines(requestLabel(request.kind), styles.warning, [...words.map(styles.strong), ...recommendations, ...artifact], [0]));
+    lines.push(...fieldLines(requestLabel(request.kind), styles.warning, [...words.map(styles.strong), ...recommendations, ...reply, ...artifact], [0]));
   }
   const previous = session.context?.attention;
   const previousReady = !request && !options.replying && session.kind !== "subagent" && (session.cockpitTier === "quiet" || session.section === "archived")

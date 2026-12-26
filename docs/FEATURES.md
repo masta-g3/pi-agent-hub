@@ -182,7 +182,7 @@ Answers require [rpiv 2.15.0+](CONFIG.md#inline-questions) official events. `Tab
 
 ## Reply
 
-Press `p` to edit a reply on the selected live parent's card. `Enter` sends; `Esc` leaves focus and keeps the draft in dashboard memory. `Ctrl+U` clears it. Reopening restores the draft for the exact Pi conversation and bridge instance; restart or replacement drops it. A new draft for a ready handoff starts with `Go ahead: <recommendation>` when one exists. Nothing sends until you press `Enter`.
+Press `p` to edit a reply on the selected live parent's card. `Enter` sends; `Esc` leaves focus and keeps the draft in dashboard memory. `Ctrl+U` clears it. Reopening restores the draft for the exact Pi conversation and bridge instance; restart or replacement drops it. A new draft for a ready or blocked handoff starts with the reply the agent suggested, if it gave one, and is empty otherwise. Until you edit it, that text follows the request: a new request replaces or removes it, and if one arrives just as you press `Enter`, nothing is sent and Reply asks you to check the text. Nothing sends until you press `Enter`.
 
 Idle Pi offers **Send**. Busy Pi starts with **Steer now**, which delivers before its next model call after current tool calls finish. Press `Tab` to focus delivery and `←` / `→` to choose **Queue for later**, which delivers after the run. Press `Tab` back to the text and `Enter` to submit. If idle Pi becomes busy before submission, Hub rejects the send without losing text and exposes the busy choices.
 
@@ -197,7 +197,7 @@ plan-md execute review [reflect] commit
  Enter Send /reflect   ←/→ Step   Esc Keep draft
 ```
 
-When the session reports workflow steps that are all loaded skills, an empty Reply shows them as chips. The next step is picked: the one after a completed step, or the current step. `←` / `→` move the pick, and `Enter` sends it. Typing hides the chips. With chips, a ready handoff's draft starts empty; its recommendation stays above the editor. While **Delivery** has focus, `←` / `→` still choose Steer or Queue.
+When the session reports workflow steps that are all loaded skills, an empty Reply shows them as chips. The next step is picked: the one after a completed step, or the current step. `←` / `→` move the pick, and `Enter` sends it. Typing hides the chips. With chips, a handoff's draft starts empty; its recommendation and suggested reply stay above the editor. While **Delivery** has focus, `←` / `→` still choose Steer or Queue.
 
 `>` sends the next step's skill without opening Reply. It works only when the current step is complete, the next step is a loaded skill, and Pi is idle. Otherwise the card says why. The card shows it as `> Next: /reflect`.
 
@@ -316,7 +316,7 @@ The selected agent's card sits beside the list at 100+ columns and in a fixed st
 
 | Field | Meaning |
 |---|---|
-| `ASK` / `RDY` / `BLK` | The request in full, with its `→` recommendation and `▤` evidence path |
+| `ASK` / `RDY` / `BLK` | The request in full, with its `→` recommendation, suggested `Reply:` and `▤` evidence path |
 | `ERR` | The runtime error, or why the last turn failed |
 | `GOAL` | The intended outcome when there is no ticket subtitle or description. Hidden while answering or replying |
 | `YOU` | Your latest prompt, two lines at most, when the card has rows to spare |

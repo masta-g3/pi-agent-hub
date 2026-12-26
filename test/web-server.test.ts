@@ -695,6 +695,27 @@ test("the model list loads on demand for the displayed target, bounded, and neve
   });
 });
 
+test("the model list ranks each provider's model by its messages in the last 30 days, and only what was used", async () => {
+  const now = Date.UTC(2026, 11, 26, 3);
+  const row = (day: string, provider: string, model: string, messages: number) => ({ day, provider, model, messages, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, estimatedCost: 0 });
+  const history = (source: string, daily: ReturnType<typeof row>[]) => ({ generatedAt: 1, source, timeZone: "America/New_York", providers: [], hourly: [], projects: [], daily });
+  await withServer(async (h) => {
+    const ranks = async () => ((await (await fetch(`${h.base}/api/sessions/ask/models?piSessionId=pi-1&instanceId=inst-1`)).json()) as { models: { id: string; rank?: number }[] }).models
+      .filter((model) => model.rank !== undefined).map((model) => [model.id, model.rank]);
+    assert.deepEqual(await ranks(), [], "no usage data");
+    // It is still December 25 in the producer's time zone, so its 30 days start on November 26.
+    h.usage = { accounts: [], producers: ["p"], hiddenTimeZones: 0, histories: [
+      history("one", [row("2026-12-25", "anthropic", "m3", 4), row("2026-11-26", "anthropic", "m5", 9), row("2026-11-25", "anthropic", "m1", 99),
+        row("2026-12-25", "other", "m2", 50), row("2026-12-20", "anthropic", "opus", 6), row("2026-12-20", "anthropic", "m7", 0)]),
+      history("two", [row("2026-12-01", "anthropic", "m3", 2), row("2026-12-24", "anthropic", "m9", 7)]),
+    ] };
+    // m3 and opus tie at 6 and keep the order Pi lists them in.
+    assert.deepEqual(await ranks(), [["opus", 2], ["m3", 3], ["m5", 0], ["m9", 1]]);
+    h.usage = { accounts: [], producers: ["p"], hiddenTimeZones: 0, histories: [history("one", [row("2026-12-25", "other", "m2", 50)])] };
+    assert.deepEqual(await ranks(), [], "only another provider's model was used");
+  }, [asking()], () => now);
+});
+
 test("a model change needs the bound target and reports accepted, rejected or unknown", async () => {
   await withServer(async (h) => {
     const choice = { provider: "anthropic", model: "m2", thinking: "high" };
