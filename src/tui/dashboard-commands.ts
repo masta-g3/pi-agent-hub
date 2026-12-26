@@ -309,6 +309,7 @@ export function dashboardHelpSections(shortcuts: readonly DashboardShortcut[] = 
     { label: "Session actions", commands: [
       { label: "Answer pending question", hint: "answer on the selected card; Esc leaves without declining", displayKey: "Tab" },
       { label: "Question note / Context / Original", hint: "inside answer focus; text editors keep literal input", displayKey: "n / C / O" },
+      { label: "Earlier messages in Reply", hint: "Up at the start of the reply; Down goes back to your draft", displayKey: `${glyphs.up} / ${glyphs.down}` },
       ...actionSpecs.filter(spec => !isPin(spec) && !isFollowFocus(spec)).map(reference),
       ...shortcuts.map(shortcut => ({ label: shortcut.label ?? shortcut.send, hint: `send ${shortcut.send}`, displayKey: formatKey(shortcut.key) })),
     ] },

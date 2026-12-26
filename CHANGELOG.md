@@ -18,6 +18,7 @@ Use this section while developing. Move entries into a versioned section before 
 - Add read-only Conversation with completed messages, question/answer history, and a working indicator.
 - Open a turn's work as a timeline in the web app and in Conversation (`c`), and open any tool call to its command and output, diff, or arguments and result. Reload running sessions to use it.
 - Start from a reply the agent suggests: a hand-off can carry a `reply` in your words. The request shows it, **Use as reply** in the web app puts it in the reply box, and `p` on the dashboard starts with it. The recommendation is no longer pasted as your reply. Needs updated Rules and sessions started or reloaded with this version.
+- Bring back a message you sent earlier: `↑` at the start of the reply box goes back through this session's messages, `↓` forward and then to your unsent draft, in the web app with a mouse and keyboard and in the dashboard's Reply. A skill returns as its command, and nothing is sent until you send it.
 - Add `:` search for actions, sessions, and filters, plus notifications for fresh explicit requests.
 - Add up to four live session pins with stable slots, `Alt+1`–`Alt+4` focus, and `x` to close the selected session's pin.
 - Add opt-in follow view with `o`: one pane beside the list that shows the selected session; `Enter` types into it. **Follow view by default** in `:` enables startup and reopening after archive, stop, or delete via `dashboard.followDefault`.

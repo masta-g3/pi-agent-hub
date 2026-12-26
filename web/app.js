@@ -1,7 +1,7 @@
 // Web app for pi-agent-hub. Producer text only ever reaches the page through text nodes.
 import { acceptPage, callParts, callResult, clearTranscript, newTranscript, runSummary, shownItems, sizeLabel, toolCount, hunkLabel, otherChanges, groupSummary, partsSummary, runParts } from "/transcript.js";
 import { editRefusal, settleSent, settleWaiting, storedEdit, waitingTurns } from "/chat.js";
-import { editablePrompt, promptLabel, QUEUED_SENT, queuedLabel, queuedLines, queuedRest, repeatsText, splitPrompt } from "/prompt.js";
+import { editablePrompt, promptHistory, promptLabel, readBack, QUEUED_SENT, queuedLabel, queuedLines, queuedRest, repeatsText, splitPrompt } from "/prompt.js";
 import { closeOpenMarks, diffNodes, renderMarkdown } from "/markdown.js";
 import { skillMatches, toSkillCommand } from "/skill-reply.js";
 // The dashboard's glyph tables: the page always draws the Nerd Font set, from its bundled font.
@@ -2597,20 +2597,91 @@ function composer(session, interaction, blocked, keys) {
     const focused = document.activeElement === box || stepSlot.contains(document.activeElement);
     return steps && focused && !box.value ? { ids: steps.ids, pick: Math.min(stepPick ?? steps.pick, steps.ids.length - 1) } : undefined;
   };
-  /** Replace the text, as typing would. */
-  const setText = (text) => {
-    box.value = text;
-    setDraft(key, text);
+  // An earlier message shown in the box, `at` steps back in `history`. The draft stays the reader's own until they edit it.
+  let recall;
+  /** The read an Up waits for; any other key, or a change of text or caret, lets go of it. */
+  let reading;
+  /** What follows every change of the box's text. */
+  const textChanged = () => {
     match = 0;
-    dismissed = false;
     fitComposer(box);
     suggest();
     offer();
-    clear.hidden = !text;
+    clear.hidden = !box.value;
+  };
+  /** The box's text is the draft now, typed or set. */
+  const takeText = () => {
+    recall = reading = undefined;
+    setDraft(key, box.value);
+    dismissed = false;
+    textChanged();
+  };
+  /** Replace the text, as typing would. */
+  const setText = (text) => { box.value = text; takeText(); };
+  const caretAt = () => box.selectionStart === box.selectionEnd ? box.selectionStart : undefined;
+  const showRecall = (history, at, edge) => {
+    // The skill list stays closed over a recalled `/command`, so the arrows go on through the messages.
+    recall = { history, at, dismissed: recall ? recall.dismissed : dismissed };
+    dismissed = true;
+    box.value = history.texts[at];
+    textChanged();
+    const caret = edge === "start" ? 0 : box.value.length;
+    box.setSelectionRange(caret, caret);
+    box.scrollTop = caret ? box.scrollHeight : 0;
+  };
+  /** Back to the draft, with the caret where the first Up left it. */
+  const endRecall = () => {
+    ({ dismissed } = recall);
+    recall = undefined;
+    box.value = draftOf(key) ?? "";
+    textChanged();
+    box.setSelectionRange(0, 0);
+  };
+  const shownChat = () => state.chat?.id === session.id && state.chat.piSessionId === session.piSessionId ? state.chat : undefined;
+  /** The newest messages of the live branch; a transcript on screen gives those it holds once the bridge confirms it. */
+  const newestHistory = async () => {
+    const chat = shownChat();
+    const seen = chat?.branchId;
+    const held = chat?.revision === undefined ? undefined : { ...chat, following: true };
+    const { session: row, conversation } = await getJson(`/api/sessions/${session.id}?expectedPi=${encodeURIComponent(session.piSessionId)}${held ? `&since=${encodeURIComponent(`${held.branchId}:${held.revision}`)}` : ""}`);
+    if (!conversation || row.instanceId !== session.instanceId) return undefined;
+    if (held && !conversation.unchanged) acceptPage(held, conversation);
+    return { ...promptHistory(held ?? conversation), seen };
+  };
+  /** The transcript has moved to another branch since this history was read; one that still lags behind it has not. */
+  const leftBranch = ({ branchId, seen }) => { const now = shownChat()?.branchId; return now !== undefined && now !== branchId && now !== seen; };
+  const recallOlder = async () => {
+    if (reading) { reading.steps += 1; return; }
+    const want = reading = { steps: 1, text: box.value, caret: caretAt() };
+    const from = recall?.at ?? -1;
+    const wanted = () => reading === want && document.activeElement === box && box.value === want.text && caretAt() === want.caret;
+    try {
+      const history = recall?.history ?? await newestHistory();
+      if (!history) return;
+      await readBack(history, () => wanted() ? from + want.steps + 1 : 0, ({ before, branchId }) =>
+        getJson(`/api/sessions/${session.id}/conversation?before=${encodeURIComponent(before)}&branch=${encodeURIComponent(branchId)}&expectedPi=${encodeURIComponent(session.piSessionId)}`));
+      const at = Math.min(from + want.steps, history.texts.length - 1);
+      if (wanted() && at > from && !leftBranch(history)) showRecall(history, at, "start");
+    } catch (error) {
+      // The session moved to another branch or conversation. Any other failed read leaves the box as it is.
+      if (error.status === 409 && recall && wanted()) endRecall();
+    } finally { if (reading === want) reading = undefined; }
+  };
+  /** Up at the start of the box goes back through this session's messages, Down forward and then to the draft. */
+  const recallKey = ({ key: name, repeat }) => {
+    const caret = caretAt();
+    const up = name === "ArrowUp";
+    if (recall ? caret !== 0 && caret !== box.value.length : !up || caret !== 0) return false;
+    // A held key does not pile up steps behind a slow read.
+    if (up) { if (!reading || !repeat) void recallOlder(); }
+    else if (recall.at) showRecall(recall.history, recall.at - 1, "end");
+    else endRecall();
+    return true;
   };
   const box = h("textarea", { class: "field grow", rows: 1, autocomplete: "off", "data-draft": key, "aria-label": "Reply", value: draftOf(key) ?? "",
-    oninput: (event) => { setDraft(key, event.target.value); match = 0; dismissed = false; fitComposer(event.target); suggest(); offer(); clear.hidden = !event.target.value; },
+    oninput: takeText,
     onkeydown: (event) => {
+      if (event.key !== "ArrowUp") reading = undefined;
       // 229: Safari reports the Enter that confirms an input method's text after composition has ended.
       if (event.isComposing || event.keyCode === 229 || event.altKey) return;
       // The dashboard's clear key.
@@ -2646,6 +2717,7 @@ function composer(session, interaction, blocked, keys) {
         suggest();
         return;
       }
+      if (plain && desk.matches && (event.key === "ArrowUp" || event.key === "ArrowDown") && recallKey(event)) { event.preventDefault(); return; }
       // Command+Enter is the page's (`commandEnter()`): it works from outside the box too.
       if (event.key !== "Enter" || !plain || !desk.matches) return;
       event.preventDefault();
@@ -2695,6 +2767,8 @@ function composer(session, interaction, blocked, keys) {
   }
   const send = (delivery, typed) => async () => {
     const text = (typed ?? box.value).trim();
+    const recalled = recall;
+    reading = undefined;
     const shots = shotsOf(key);
     // Images and a caption go together or not at all: nothing here sends the caption alone while images wait.
     const refuse = shots?.items.length && (shotsBlocked(shots, canImage()) ?? (!text ? "Add a caption to send images"
@@ -2702,7 +2776,7 @@ function composer(session, interaction, blocked, keys) {
     if (refuse) { noteShots(key, refuse); drawShots(); box.focus(); return; }
     if (!text) { box.focus(); return; }
     if (blocked || state.pending.has(session.id) || state.stale) return;
-    if (shots?.items.length) { await sendShots(delivery, text, shots.items.slice(), revisionOf(key)); return; }
+    if (shots?.items.length) { await sendShots(delivery, text, shots.items.slice(), revisionOf(key), recalled); return; }
     // `/review rest` runs as Pi's `/skill:review rest`; the draft keeps what was typed.
     const wire = toSkillCommand(text, skills());
     // Pi runs a slash command, and records a skill expanded, not as typed, so only the receipt reports those.
@@ -2724,21 +2798,25 @@ function composer(session, interaction, blocked, keys) {
     stepPick = undefined;
     suggest();
     // Keep anything typed while the reply was in flight.
-    clearSent(() => (draftOf(key) ?? "").trim() === text);
+    clearSent(() => (draftOf(key) ?? "").trim() === text, recalled);
   };
-  /** After an accepted send: the draft clears only while `unchanged()` says it still holds what was sent. */
-  const clearSent = (unchanged) => {
+  /**
+   * After an accepted send: the draft clears only while `unchanged()` says it still holds what was sent. A `recalled`
+   * message was never the draft, so the box goes back to that.
+   */
+  const clearSent = (unchanged, recalled) => {
+    if (recalled) { if (recall === recalled) endRecall(); return; }
     if (!unchanged()) return;
     dropDraft(key);
-    const shown = document.querySelector(`.dock textarea[data-draft="${CSS.escape(key)}"]`);
-    if (shown) { shown.value = ""; fitComposer(shown); shown.dispatchEvent(new Event("input")); }
+    // The box on screen can be a later composer than this one.
+    document.querySelector(`.dock .compose[data-draft="${CSS.escape(key)}"]`)?.hubSpent?.();
   };
   /**
    * A caption and these images as one image reply, under 003's own content type, so a server from before images refuses
    * it whole. Accepted means Hub handed every block to Pi. Only the images sent leave the draft; a rejected or unknown
    * send keeps them, and nothing is sent again by itself.
    */
-  const sendShots = async (delivery, text, items, revision) => {
+  const sendShots = async (delivery, text, items, revision, recalled) => {
     const images = items.map((item) => ({ mimeType: item.mimeType, data: base64(item.bytes) }));
     const count = items.length;
     noteShots(key);
@@ -2758,7 +2836,7 @@ function composer(session, interaction, blocked, keys) {
     dropShots(key, items.map((item) => item.id));
     redrawShots(key);
     // Any edit after Send, even one back to the same text, is newer and stays.
-    clearSent(() => revisionOf(key) === revision);
+    clearSent(() => revisionOf(key) === revision, recalled);
   };
   // The box grows upward; under it one quiet row: the keys, then the send buttons at the right.
   const tools = h("div", { class: "compose-tools" }, keys);
@@ -2839,9 +2917,12 @@ function composer(session, interaction, blocked, keys) {
   suggestions, shotStrip, h("span", { class: "reply-field" }, box, clear), row, keyLine, picker);
   drawShots();
   compose.hubShots = drawShots;
-  compose.hubSuggest = suggest;
+  // Every read of the session comes here: a message of a branch it left gives way to the draft.
+  compose.hubSuggest = () => { if (recall && leftBranch(recall.history)) endRecall(); suggest(); };
   compose.hubBlock = block;
   compose.hubDeliver = deliver;
+  // The draft was sent: a message recalled meanwhile stays in the box.
+  compose.hubSpent = () => { if (!recall) setText(""); };
   compose.hubReady = () => Boolean(box.value.trim() || shotsOf(key)?.items.length);
   compose.hubSend = () => send(busy ? "steer" : "send")();
   return compose;
@@ -7067,6 +7148,7 @@ function helpSheet() {
       [["/"], "Choose a skill"],
       [["Tab"], "Complete the skill"],
       [["←", "→"], "Choose a workflow step"],
+      [["↑", "↓"], "Bring back an earlier message"],
       [["Ctrl+U"], "Clear the reply"],
     ]],
     ["Model", [

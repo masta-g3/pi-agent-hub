@@ -104,6 +104,62 @@ export function promptHeadline(text: string): string | undefined {
   return chars.length > PROMPT_LABEL_CHARS ? `${chars.slice(0, PROMPT_LABEL_CHARS).join("")}…` : label;
 }
 
+/** A note Pi adds after the words of a message with pictures: it converted, resized or left out one of them. */
+const IMAGE_NOTE = String.raw`\[Image(?:: original \d+x\d+, displayed at [^\]\n]*| converted from [^\]\n]*| omitted: [^\]\n]*)\]`;
+const IMAGE_NOTES_END = new RegExp(`(?:^|\\n\\n)${IMAGE_NOTE}(?:\\n${IMAGE_NOTE})*$`, "u");
+const IMAGE_NOTE_LINE = new RegExp(`^${IMAGE_NOTE}$`, "mu");
+
+/** What the readers below need of a `ConversationItem`. */
+interface PromptItem { role: string; text: string; truncated?: boolean; pictures?: readonly unknown[]; morePictures?: number }
+
+/**
+ * A recorded message as you typed it, for the reply box: a skill as its command (`/review focus on tests`), a message
+ * with files or pictures as its words. Nothing for one that is shortened, has no words, or where what Pi added cannot
+ * be told from them.
+ */
+export function recallText(item: PromptItem): string | undefined {
+  if (item.role !== "user" || item.truncated) return undefined;
+  const { attachments, text } = splitPrompt(item.text);
+  // A body that itself holds a closing tag could end its block early and show here.
+  if (EXPANSION_HEAD.test(text) || (attachments.length && /<\/(?:skill|file)>/u.test(text))) return undefined;
+  const typed = item.pictures?.length || item.morePictures ? text.replace(IMAGE_NOTES_END, "") : text;
+  if (IMAGE_NOTE_LINE.test(typed)) return undefined;
+  const skill = attachments.find((part) => part.kind === "skill");
+  return (skill ? `/${skill.name} ${typed}`.trim() : typed.trim() && typed) || undefined;
+}
+
+/** Pi's own editor keeps as many. */
+export const RECALL_MAX = 100;
+/** The messages Up can bring back, newest first, as far as they are read; `before` and `branchId` name the next older page. */
+export interface PromptHistory { branchId: string; before?: string; texts: string[] }
+type HistoryPage = { branchId: string; before?: string; items: readonly PromptItem[] };
+
+function addPrompts(texts: string[], items: readonly PromptItem[]): void {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const text = recallText(items[index]!);
+    // The same message sent several times in a row counts once.
+    if (text !== undefined && text !== texts.at(-1) && texts.length < RECALL_MAX) texts.push(text);
+  }
+}
+
+export function promptHistory({ branchId, before, items }: HistoryPage): PromptHistory {
+  const texts: string[] = [];
+  addPrompts(texts, items);
+  return { branchId, ...(before === undefined ? {} : { before }), texts };
+}
+
+/** Read older pages with `older` until `history` has as many messages as `wanted()` asks for, or there are no more. */
+export async function readBack(history: PromptHistory, wanted: () => number, older: (cursor: { before: string; branchId: string }) => Promise<HistoryPage>): Promise<void> {
+  while (history.before !== undefined && history.texts.length < Math.min(wanted(), RECALL_MAX)) {
+    const { before } = history;
+    const page = await older({ before, branchId: history.branchId });
+    // Another read of this history, one the reader let go of, already added this page.
+    if (history.before !== before) continue;
+    history.before = page.before;
+    addPrompts(history.texts, page.items);
+  }
+}
+
 /** `id`: Hub still holds it, so it can be changed; without one Pi has it, or it was typed there. */
 export interface QueuedMessage { text: string; delivery: "steer" | "followUp"; images?: number; id?: string }
 /** Messages waiting for the agent, in the order Pi takes them, as the bridge sends them: one line each, and how many more. */
