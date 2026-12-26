@@ -1205,6 +1205,7 @@ export function orchestratorRun(session: RuntimeSession, tree: SessionTreeIndex<
     const previous = runners.get(ticketId);
     if (previous?.since !== undefined && (child.workflow?.updatedAt ?? 0) < previous.since) continue;
     runners.set(ticketId, {
+      sessionId: child.id,
       ...(step ? { step } : {}),
       ...(child.workflow?.updatedAt !== undefined ? { since: child.workflow.updatedAt } : {}),
       status: displayStatusFor(child.status),

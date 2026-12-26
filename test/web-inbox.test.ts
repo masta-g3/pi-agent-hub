@@ -413,6 +413,12 @@ test("a preview run keeps the dashboard's time in step, stall limits and quiet r
   const runner = (ticketId: string, status: RuntimeSession["status"]) => session(`run-${ticketId}`, { kind: "subagent", parentId: "s", status,
     workflow: { steps: [{ id: "commit", short: "CM", label: "Commit" }], activeIndex: 0, updatedAt: minutes(60), ticketId } });
   const sessions = [parent, runner("w-009", "running"), runner("w-010", "waiting")];
+  const run = inboxDetail(sessions, "s", NOW)!.card.run!;
+  assert.deepEqual(run.stepOrder, ["CM"]);
+  assert.deepEqual(run.summary.slowIds, ["w-009"]);
+  assert.deepEqual(run.tickets.map(ticket => ticket.id), tickets.map(ticket => ticket.id));
+  assert.equal(run.tickets[1]!.runnerId, "run-w-009");
+  assert.equal(run.tickets[1]!.code, "CM");
   const rows = (limits?: Record<string, number>) => inboxDetail(sessions, "s", NOW, limits)!.card.run!.tickets.map(({ short, step, time, stalled, runner }) => [short, step, time, stalled, runner]);
   assert.deepEqual(rows(), [["008", undefined, undefined, false, undefined], ["009", "Commit", "47m", true, undefined],
     ["010", "Commit", "5m", false, "waiting"], ["002", undefined, undefined, false, undefined]]);
