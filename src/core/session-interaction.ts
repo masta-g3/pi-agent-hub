@@ -101,7 +101,9 @@ export interface SessionInteractionState { answerChannel?: "rpiv-events"; questi
   /** Skills loaded in this Pi session that `/skill:<name>` runs; reply completion and workflow chips use them. */
   skills?: SessionSkill[] }
 /** Models the session can switch to; the list `models` returns, read when the page opens its panel. */
-export const MODEL_LIST_MAX = 60;
+export const MODEL_LIST_MAX = 500;
+/** Room the reply keeps beside its models, for the envelope and the current model. */
+const MODEL_REPLY_ROOM = 4096;
 /** Provider and model ids are sent whole; a longer one is left out of the list rather than cut. */
 export const MODEL_ID_CHARS = 128;
 const MODEL_NAME_CHARS = 80;
@@ -111,7 +113,9 @@ export type ThinkingLevelName = (typeof THINKING_LEVELS)[number];
 /** The fields of Pi's `Model` that decide what it offers. */
 export interface PiModelInfo { provider: string; id: string; name?: string; reasoning?: boolean; thinkingLevelMap?: Partial<Record<string, string | null>>; input?: readonly string[] }
 export interface SessionModelEntry { provider: string; id: string; name?: string; levels: ThinkingLevelName[] }
-export interface SessionModels { current?: { provider: string; id: string }; thinking?: string; models: SessionModelEntry[] }
+export interface SessionModels { current?: { provider: string; id: string }; thinking?: string; models: SessionModelEntry[];
+  /** How many models the bounds left out; absent when the list is whole. */
+  more?: number }
 /**
  * The levels a model supports, used both to show and to validate a choice. Mirrors Pi's `getSupportedThinkingLevels`:
  * a model without reasoning has only `off`, a `null` mapping removes a level, and `xhigh` and `max` need a mapping.
@@ -125,20 +129,37 @@ export function thinkingLevels(model: PiModelInfo): ThinkingLevelName[] {
   });
 }
 const modelId = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= MODEL_ID_CHARS;
-/** The bounded `models` reply: at most `MODEL_LIST_MAX` entries, the current model always among them. */
+/** The bounded `models` reply: at most `MODEL_LIST_MAX` entries that fit one frame, the current model always among them, and how many were left out. */
 export function sessionModels(current: PiModelInfo | undefined, thinking: string | undefined, available: readonly PiModelInfo[]): SessionModels {
   const fits = (model: PiModelInfo) => modelId(model.provider) && modelId(model.id);
   const same = (a: PiModelInfo, b: PiModelInfo) => a.provider === b.provider && a.id === b.id;
   const listed = available.filter(fits).filter((model, index, all) => all.findIndex((other) => same(other, model)) === index);
-  let models = listed.slice(0, MODEL_LIST_MAX);
-  if (current && fits(current) && !models.some((model) => same(model, current))) models = [...models.slice(0, MODEL_LIST_MAX - 1), listed.find((model) => same(model, current)) ?? current];
+  const entry = (model: PiModelInfo): SessionModelEntry => {
+    const name = model.name?.replace(/\s+/g, " ").trim();
+    return { provider: model.provider, id: model.id, ...(name && name !== model.id ? { name: [...name].slice(0, MODEL_NAME_CHARS).join("") } : {}), levels: thinkingLevels(model) };
+  };
+  const size = (model: SessionModelEntry) => Buffer.byteLength(JSON.stringify(model)) + 1;
+  if (current && fits(current) && !listed.some((model) => same(model, current))) listed.push(current);
+  // The current model's place is kept first, so the bounds never drop it.
+  const own = listed.find((model) => current && same(model, current));
+  let slots = MODEL_LIST_MAX - (own ? 1 : 0);
+  let budget = INTERACTION_BYTE_CAP - MODEL_REPLY_ROOM - (own ? size(entry(own)) : 0);
+  const models: SessionModelEntry[] = [];
+  for (const model of listed) {
+    const next = entry(model);
+    if (model !== own) {
+      // Once one is left out, so are all after it: the list is a prefix of Pi's order.
+      if (slots <= 0 || size(next) > budget) { slots = 0; continue; }
+      slots -= 1;
+      budget -= size(next);
+    }
+    models.push(next);
+  }
   return {
     ...(current && fits(current) ? { current: { provider: current.provider, id: current.id } } : {}),
     ...(thinking && (THINKING_LEVELS as readonly string[]).includes(thinking) ? { thinking } : {}),
-    models: models.map((model) => {
-      const name = model.name?.replace(/\s+/g, " ").trim();
-      return { provider: model.provider, id: model.id, ...(name && name !== model.id ? { name: [...name].slice(0, MODEL_NAME_CHARS).join("") } : {}), levels: thinkingLevels(model) };
-    }),
+    models,
+    ...(models.length < listed.length ? { more: listed.length - models.length } : {}),
   };
 }
 export function answerUnavailableReason(state?: SessionInteractionState): string | undefined {
@@ -421,6 +442,7 @@ function validResult(request: InteractionRequest, value: unknown): value is Inte
   if (kind === "tool") return isToolDetail(value);
   if (kind === "models") return (value.current === undefined || isObject(value.current) && modelId(value.current.provider) && modelId(value.current.id))
     && (value.thinking === undefined || typeof value.thinking === "string") && Array.isArray(value.models) && value.models.length <= MODEL_LIST_MAX
+    && (value.more === undefined || Number.isInteger(value.more) && Number(value.more) > 0)
     && value.models.every((entry) => isObject(entry) && modelId(entry.provider) && modelId(entry.id) && (entry.name === undefined || typeof entry.name === "string" && [...entry.name].length <= MODEL_NAME_CHARS)
       && Array.isArray(entry.levels) && entry.levels.every((level) => (THINKING_LEVELS as readonly unknown[]).includes(level)));
   if (kind === "deliver-fork") return value.delivery === "accepted" || value.delivery === "unconfirmed" || value.delivery === "saved-not-sent" || value.delivery === "unsupported";

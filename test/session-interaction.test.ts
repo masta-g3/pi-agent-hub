@@ -724,18 +724,35 @@ test("a model's thinking levels mirror Pi's: off only without reasoning, null re
 });
 
 test("models lists a bounded set with each model's levels, always with the current one, and drops overlong ids", async () => {
-  const many = Array.from({ length: 80 }, (_, index) => model("prov", `m${index}`, { name: `Model ${index}` }));
-  const current = many[70]!;
+  const many = Array.from({ length: MODEL_LIST_MAX + 20 }, (_, index) => model("prov", `m${index}`, { name: `Model ${index}` }));
+  const current = many[MODEL_LIST_MAX + 10]!;
   const long = model("prov", "x".repeat(200));
   const f = await fixture({ listModels: () => ({ current, thinking: "high", models: [long, ...many] }) });
   try {
     const result = await f.request({ kind: "models" }) as SessionModels;
     assert.equal(result.models.length, MODEL_LIST_MAX);
-    assert.deepEqual(result.current, { provider: "prov", id: "m70" });
+    assert.deepEqual(result.current, { provider: "prov", id: current.id });
+    assert.equal(result.more, 20, "it says how many it left out");
     assert.equal(result.thinking, "high");
-    assert.ok(result.models.some((entry) => entry.id === "m70"), "the current model is listed");
+    assert.ok(result.models.some((entry) => entry.id === current.id), "the current model is listed");
     assert.ok(!result.models.some((entry) => entry.id.startsWith("xxx")), "an overlong id is left out, never cut");
     assert.deepEqual(result.models[0], { provider: "prov", id: "m0", name: "Model 0", levels: ["off", "minimal", "low", "medium", "high"] });
+  } finally { await f.close(); }
+});
+
+test("models lists every model of a large catalog, and stays inside one frame when names are long", async () => {
+  const catalog = Array.from({ length: 108 }, (_, index) => model(index < 97 ? "openai" : "openai-codex", `gpt-${index}`));
+  let models = catalog;
+  const f = await fixture({ listModels: () => ({ current: models.at(-1), models }) });
+  try {
+    const whole = await f.request({ kind: "models" }) as SessionModels;
+    assert.deepEqual(whole.models.map((entry) => entry.id), catalog.map((entry) => entry.id));
+    assert.equal(whole.more, undefined);
+    models = Array.from({ length: MODEL_LIST_MAX }, (_, index) => model("界".repeat(MODEL_ID_CHARS), `${index}`.padEnd(MODEL_ID_CHARS, "界"), { name: "界".repeat(80) }));
+    const cut = await f.request({ kind: "models" }) as SessionModels;
+    assert.ok(cut.models.length > 1 && cut.models.length < MODEL_LIST_MAX);
+    assert.equal(cut.more, MODEL_LIST_MAX - cut.models.length);
+    assert.equal(cut.models.at(-1)!.id, models.at(-1)!.id, "the current model is kept");
   } finally { await f.close(); }
 });
 

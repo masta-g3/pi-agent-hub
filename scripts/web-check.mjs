@@ -242,7 +242,7 @@ web = createWebServer({
     world.calls.push(`models:${target.managedId}`);
     // As Pi does: the model and level the session's own heartbeat reports, else the harness default.
     const model = world.sessions.find((row) => row.id === target.managedId)?.model;
-    return { current: { provider: model?.provider ?? "anthropic", id: model?.id ?? "claude-opus-4-5" }, thinking: model?.thinking ?? "high", models: world.models };
+    return { current: { provider: model?.provider ?? "anthropic", id: model?.id ?? "claude-opus-4-5" }, thinking: model?.thinking ?? "high", models: world.models, ...(world.moreModels ? { more: world.moreModels } : {}) };
   },
   async identify(managedId) {
     world.calls.push(`identify:${managedId}`);
@@ -6914,9 +6914,21 @@ check("All models… shows the filter and the full list, with provider headings 
   await panel(page).getByLabel("Filter models").waitFor();
   assert.equal((await modelRows(page)).length, 14);
   assert.deepEqual(await panel(page).locator(".model-prov").allTextContents(), ["anthropic", "openai", "openrouter"]);
+  assert.equal(await panel(page).locator(".model-more").count(), 0, "a whole list says nothing");
   await panel(page).getByLabel("Filter models").fill("model-1");
   assert.deepEqual(await modelRows(page), ["vendor/model-1"]);
   assert.equal(await panel(page).locator(".model-prov").count(), 0, "one provider: no heading");
+  // Escape in a filled search field clears it first.
+  await panel(page).getByLabel("Filter models").fill("");
+  await page.keyboard.press("Escape");
+  await panel(page).waitFor({ state: "hidden" });
+  // A list the bridge had to cut says so, also while the filter finds nothing.
+  world.moreModels = 7;
+  await page.locator(".ro-model").click();
+  await panel(page).getByRole("button", { name: "All models…" }).click();
+  await panel(page).getByLabel("Filter models").fill("absent");
+  await panel(page).getByText("7 more not listed. Use /model in Pi to reach them.").waitFor();
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/models-more.png` });
   await page.keyboard.press("Escape");
   assert.deepEqual(models(), []);
 });

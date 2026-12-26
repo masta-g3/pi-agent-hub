@@ -1072,6 +1072,7 @@ dialog:has(> .model-panel) { max-height: 60dvh; }
 .model-id { flex: 1; min-width: 0; }
 .model-now { flex: none; color: var(--muted); font: var(--t-xs)/1 var(--mono); }
 .model-all { color: var(--accent); padding-inline: var(--s4); }
+.model-more { padding: var(--s2) var(--s4); }
 .model-prov { padding: var(--s2) var(--s2) var(--s1); font-size: var(--t-sm); }
 .levels { display: flex; flex-wrap: wrap; padding: var(--s1) var(--s2); border-block: var(--hairline) solid var(--rule); }
 .level { flex: 1 0 auto; padding: 0 var(--s1); font-size: var(--t-xs); }

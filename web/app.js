@@ -4667,6 +4667,7 @@ function renderModels() {
       ])))],
     ["all", String(Boolean(data && !entry.all && data.models.length > MODEL_SHORT)), data && !entry.all && data.models.length > MODEL_SHORT && (() => h("button", { class: "model-option model-all", type: "button",
       onclick: () => { entry.all = true; renderModels(); root.querySelector(".model-filter")?.focus(); } }, h("span", { class: "model-dot", "aria-hidden": "true" }), "All models…"))],
+    ["more", String(entry.all && data?.more), entry.all && data?.more && (() => h("p", { class: "notice model-more" }, `${data.more} more not listed. Use /model in Pi to reach them.`))],
     ["effort", JSON.stringify(chosen?.levels ?? null), chosen && (() => h("div", { class: "levels", role: "group", "aria-label": "Thinking" }, chosen.levels.map((name) =>
       h("button", { class: "level", type: "button", "data-level": name, "aria-label": name, title: name, onclick: () => { entry.thinking = name; renderModels(); } }, LEVEL_FACES[name] ?? name))))],
     ["receipt", JSON.stringify(entry.sent ? state.receipts.get(entry.id) ?? null : null), entry.sent && state.receipts.has(entry.id) && (() => receiptLine(entry.id))],
