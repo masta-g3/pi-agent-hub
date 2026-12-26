@@ -1,3 +1,4 @@
+import type { ConversationNotice } from "../core/turn.js";
 import type { StallMinutes } from "../core/run-view.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -14,13 +15,13 @@ import { interactionTarget } from "../app/session-interaction.js";
 import { SESSION_CHANGED, type HistoricalForkInput, type HistoricalForkResult, type SessionInput } from "../app/session-lifecycle.js";
 import { isObject } from "../core/atomic-json.js";
 import { FolderError, type FolderListing } from "../core/folders.js";
-import { validForkText, validToolCall, type ConversationRead, type Exchange, type Picture, type ToolDetail } from "../core/conversation.js";
+import { BRANCH_GONE, validForkText, validToolCall, type ConversationRead, type Exchange, type Picture, type ToolDetail } from "../core/conversation.js";
 import { claimRefused, heldRefused, DELIVERY_UNCONFIRMED, FORK_VERSION_ERROR, forkPromptChanged, INTERACTION_BYTE_CAP, isForkUuid, validForkSelection, type ForkSelection, IMAGE_FRAME_CAP, IMAGE_REPLY_TYPE, IMAGES_UNAVAILABLE, imageDimensions, imageReplyError, validPictureRef, parseInteractionRequest, returnedText, sameInteractionTarget, type AnswerInput, type InteractionIdentity, type InteractionTarget, type MessageDelivery, type MessageSent, type QueuedChange, type QueuedChanged, type ReplyImage, type SessionInteractionState, type SessionModels, type StopResult, type TakenBack, type ThinkingLevelName } from "../core/session-interaction.js";
 import type { SessionFavorite } from "../core/session-favorites.js";
 import { nextSkill, workflowSkillSteps } from "../core/skill-reply.js";
 import type { SessionSection } from "../core/session-bucket.js";
 import type { RuntimeSession, SessionBucket, SessionClosure } from "../core/types.js";
-import { accountStale, aggregateUsage, mergeUsageBuckets, USAGE_PERIODS, usagePace, windowExpired, type UsageData, type UsagePeriod } from "../core/usage.js";
+import { accountStale, aggregateUsage, mergeUsageBuckets, rankByUse, USAGE_PERIODS, usagePace, windowExpired, type UsageData, type UsagePeriod } from "../core/usage.js";
 import { coLocateCatchAll, displayOption, formatQuestionText } from "../core/question-text.js";
 import { handoffEvidence, type HandoffEvidence } from "../core/row-lead.js";
 import { helperTask } from "../core/prompt.js";
@@ -55,8 +56,6 @@ export const UNDO_TTL_MS = 10 * 60_000;
 const CLOSURE_WORDS: Record<SessionClosure, string> = { done: "Done", abandoned: "Abandoned" };
 const SKILL_NAME_CHARS = 64;
 const SKILL_DESCRIPTION_CHARS = 160;
-/** The extension's two errors for a `read` whose branch or cursor is no longer current. */
-const CURSOR_GONE = /^Conversation (?:branch changed|cursor is no longer on the current branch)$/u;
 
 export interface PushSubscriptionInput { endpoint: string; p256dh: string; auth: string }
 export interface WebShortcut { key: string; send: string; label?: string }
@@ -199,6 +198,7 @@ function conversationPage(page: ConversationRead, own = false) {
     revision: page.revision,
     ...live,
     ...(page.before === undefined ? {} : { before: page.before }),
+    ...(page.notice ? { notice: noticeFields(page.notice) } : {}),
     items: page.items.map(({ id, role, text, truncated, toolCallId, at, interim, tools, moreTools, forkToken, exchange, pictures, morePictures = 0, started, until }) => ({
       id, role, text, ...(truncated ? { truncated } : {}), ...(interim ? { interim } : {}), ...(toolCallId === undefined ? {} : { toolCallId }), ...(at === undefined ? {} : { at }), ...(started === undefined ? {} : { started }), ...(until === undefined ? {} : { until }), ...(own && forkToken ? { forkToken } : {}),
       ...(exchange ? { exchange: exchangeFields(exchange) } : {}),
@@ -210,6 +210,8 @@ function conversationPage(page: ConversationRead, own = false) {
     })),
   };
 }
+
+const noticeFields = ({ kind, title, text, toolCallId }: ConversationNotice): ConversationNotice => ({ kind, title, ...(text ? { text } : {}), ...(toolCallId ? { toolCallId } : {}) });
 
 function exchangeFields({ questions, note, cancelled }: Exchange): Exchange {
   return {
@@ -606,8 +608,10 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       if (action === "models" && deps.loadModels) {
         const session = findSession(sessionId!);
         const target = boundTarget(session, Object.fromEntries(url.searchParams));
-        try { return json(res, 200, await deps.loadModels(target)); }
+        let list: SessionModels;
+        try { list = await deps.loadModels(target); }
         catch (error) { throw new HttpError(503, error instanceof Error ? error.message : "Session interaction unavailable"); }
+        return json(res, 200, { ...list, models: rankByUse(list.models, deps.usage?.(), now()) });
       }
       if (action === "picture" && deps.loadPicture) {
         const target = boundTarget(findSession(sessionId!), Object.fromEntries(url.searchParams));
@@ -994,7 +998,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     try { return await deps.loadTool(target, branchId, call); }
     catch (error) {
       const message = error instanceof Error ? error.message : "Session interaction unavailable";
-      throw new HttpError(CURSOR_GONE.test(message) ? 409 : 503, message);
+      throw new HttpError(BRANCH_GONE.test(message) ? 409 : 503, message);
     }
   };
 
@@ -1006,7 +1010,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       const message = error instanceof Error ? error.message : "Session interaction unavailable";
       // 409 only when the cursor left the session's branch: the page then drops its history and reloads.
       // A read that merely failed must leave the history the reader loaded.
-      throw new HttpError(CURSOR_GONE.test(message) ? 409 : 503, message);
+      throw new HttpError(BRANCH_GONE.test(message) ? 409 : 503, message);
     }
     return conversationPage(page, forks);
   };

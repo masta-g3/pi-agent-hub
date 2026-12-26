@@ -57,6 +57,7 @@ const { FolderError } = await import(pathToFileURL(join(repo, "dist/src/core/fol
 const { createWebServer } = await import(pathToFileURL(join(repo, "dist/src/web/server.js")).href);
 const { buildInboxSnapshot } = await import(pathToFileURL(join(repo, "dist/src/web/inbox.js")).href);
 const { conversationPicture, liveText, readConversation, toolDetail } = await import(pathToFileURL(join(repo, "dist/src/core/conversation.js")).href);
+const { conversationNotice } = await import(pathToFileURL(join(repo, "dist/src/core/turn.js")).href);
 const { DELIVERY_UNCONFIRMED } = await import(pathToFileURL(join(repo, "dist/src/core/session-interaction.js")).href);
 const { ORCHESTRATION_RUN_ENTRY } = await import(pathToFileURL(join(repo, "dist/test/fixtures/orchestration.js")).href);
 const { applySessionUndo } = await import(pathToFileURL(join(repo, "dist/src/core/session-undo.js")).href);
@@ -170,7 +171,7 @@ web = createWebServer({
       if (world.readDelayMs) await new Promise((resolve) => setTimeout(resolve, world.readDelayMs));
       if (options.before && world.failEarlier) throw world.failEarlier;
       if (options.branchId !== undefined && options.branchId !== (world.branchId ?? "branch")) throw new Error("Conversation branch changed");
-      const read = readConversation(world.branches.get(target.managedId) ?? [], { branchId: world.branchId ?? "branch", before: options.before, limit: 20, forks: Boolean(world.forks), live: true, ...(world.oldBridge ? {} : { tools: true, cwd: "/repo" }) });
+      const read = readConversation(world.branches.get(target.managedId) ?? [], { branchId: world.branchId ?? "branch", before: options.before, limit: 20, forks: Boolean(world.forks), live: true, notice: conversationNotice(world.sessions.find((row) => row.id === target.managedId)?.turnEnd), ...(world.oldBridge ? {} : { tools: true, cwd: "/repo" }) });
       if (world.oldTools) for (const item of read.items) if (item.tools) item.tools = item.tools.map(({ tool, detail }) => ({ tool, detail }));
       const page = options.before ? read : { ...read, items: [...read.items, ...world.extraItems] };
       // As the bridge does: the newest page the reader already holds comes back without items.
@@ -668,7 +669,7 @@ check("Mark read sends the request shown after it changed", async (page) => {
 
 check("the request card is the turn's footer: head, Recommends, Evidence and its keys, without repeating the reply", async (page) => {
   const ready = (text) => session("a", { status: "waiting", context: { version: 1, updatedAt: 10, attention: { requestId: "r1", kind: "ready", text,
-    recommendation: "Press q in the dashboard, run pi-hub, then /reload.", artifact: "/Users/me/.local/share/agent-worktrees/x/hub/agent-work/workflow-display-install.md" } } });
+    recommendation: "Press q in the dashboard, run pi-hub, then /reload.", reply: "Yes, install it and reload.", artifact: "/Users/me/.local/share/agent-worktrees/x/hub/agent-work/workflow-display-install.md" } } });
   reset([ready("Hub and Rules are installed from the branch.")]);
   say("a", "user", "install it so I can test");
   say("a", "assistant", "**Hub and Rules** are installed from the branch.\n\nTo test, press q.");
@@ -691,8 +692,16 @@ check("the request card is the turn's footer: head, Recommends, Evidence and its
   assert.deepEqual(acts, ["Use as reply", "Mark read", "Later…"]);
   const tops = await block.locator(".block-acts button").evaluateAll((all) => all.map((el) => Math.round(el.getBoundingClientRect().top)));
   assert.equal(new Set(tops).size, 1, "one row");
+  assert.equal(await block.locator(".suggested").textContent(), "Reply: “Yes, install it and reload.”");
   await block.getByRole("button", { name: "Use as reply" }).click();
-  assert.equal(await reply(page).inputValue(), "Press q in the dashboard, run pi-hub, then /reload.");
+  assert.equal(await reply(page).inputValue(), "Yes, install it and reload.");
+  assert.deepEqual(sends(), [], "nothing is sent");
+  // The same request with other words: the card and its key follow.
+  change(() => { const row = ready("Hub and Rules are installed from the branch."); row.context.attention.reply = "Not yet."; world.sessions = [row]; });
+  await block.getByText("Reply: “Not yet.”").waitFor();
+  await blurReply(page);
+  await block.getByRole("button", { name: "Use as reply" }).click();
+  assert.equal(await reply(page).inputValue(), "Not yet.");
   // Different words: the card shows them, also when the reply holds them only inside a longer sentence.
   change(() => { world.sessions = [ready("Something the reply never said.")]; });
   await block.getByText("Something the reply never said.").waitFor();
@@ -702,6 +711,9 @@ check("the request card is the turn's footer: head, Recommends, Evidence and its
   change(() => { world.sessions = [{ ...ready("x"), context: { version: 1, updatedAt: 11, attention: { requestId: "r2", kind: "ready", text: "x", artifact: "https://example.com/runs/42/report" } } }]; });
   await block.locator(".ev .path", { hasText: "https://example.com/runs/42/report" }).waitFor();
   assert.equal(await block.locator(".ev a").count(), 0);
+  // No suggested reply, no key.
+  assert.equal(await block.locator(".suggested").count(), 0);
+  assert.deepEqual(await block.locator(".block-acts button").allTextContents(), ["Mark read", "Later…"]);
 });
 
 check("Mark read on the card sends the same write as before and shows Undo; an unread session without a request gets a Mark read footer", async (page) => {
@@ -992,7 +1004,7 @@ check("workspace preview shows last resting outcome and recorded closure without
 
 const handoffSession = (artifact, overrides) => session("a", { status: "waiting", title: "Price Engine Workflow", group: "records",
   context: { version: 1, updatedAt: 10, attention: { requestId: "ra", kind: "ready", title: "Owned chart now matches wanted chart",
-    text: "Owned charts show current asks.", recommendation: "Open Tainy – Data and try show all pressings.", artifact } }, ...overrides });
+    text: "Owned charts show current asks.", recommendation: "Open Tainy – Data and try show all pressings.", reply: "Show me all pressings.", artifact } }, ...overrides });
 
 check("handoff evidence: real separate tab from passive split, phone and chat; stale and unsafe destinations", async (page) => {
   const site = `http://127.0.0.1:${serverPort}/records?chart=owned`;
@@ -1149,7 +1161,7 @@ check("desktop handoff keeps its actions with the request, folds a finished list
     items: ["Keep ticket names", "Preserve progress", "Show the latest reply", "Check the result"].map((text) => ({ state: "done", text })) };
   reset([session("a", { status: "waiting", title: "Rules Hub Review", group: "hub",
     context: { version: 1, updatedAt: 1, attention: { requestId: "ready-a", kind: "ready", title: "Review complete: all four findings fixed",
-      text: "The final review found no remaining issues.", recommendation: "Run /reflect to update the docs.", artifact: "https://example.org/review" } },
+      text: "The final review found no remaining issues.", recommendation: "Run /reflect to update the docs.", reply: "Yes, update the docs.", artifact: "https://example.org/review" } },
     workflow: { steps: [{ id: "review", short: "RV" }, { id: "reflect", short: "RF" }], activeIndex: 0, currentStepComplete: true, updatedAt: 1, lens: { list } } })]);
   world.skills = [{ name: "reflect", description: "" }];
   await page.setViewportSize(WIDE_1200);
@@ -6932,7 +6944,7 @@ check("the model panel shows the current model and four more, one effort strip, 
     assert.deepEqual(await panel(page).locator(".model-prov").allTextContents(), ["anthropic", "openai"]);
     assert.equal(await panel(page).getByRole("radio", { name: /claude-opus-4-5/u }).getAttribute("aria-checked"), "true", "the current one is marked");
     await panel(page).getByRole("button", { name: "All models…" }).waitFor();
-    assert.equal(await panel(page).getByLabel("Filter models").count(), 0, "no filter at rest");
+    assert.equal(await panel(page).getByLabel("Filter models").count(), 1, "the search is ready at rest");
     // One effort strip with the chosen model's levels; only Apply takes the accent fill.
     assert.deepEqual(await panel(page).locator(".level").evaluateAll((keys) => keys.map((key) => key.getAttribute("aria-label"))), ["off", "minimal", "low", "medium", "high", "xhigh"]);
     assert.equal(await panel(page).locator('.level[aria-pressed="true"]').getAttribute("aria-label"), "high");
@@ -6961,7 +6973,7 @@ check("the model panel shows the current model and four more, one effort strip, 
   assert.deepEqual(models(), [], "nothing sent without Apply");
 });
 
-check("All models… shows the filter and the full list, with provider headings when providers mix", async (page) => {
+check("All models… shows the full list, with provider headings when providers mix", async (page) => {
   reset([MODEL()]);
   world.models = [...SIX_MODELS(), ...Array.from({ length: 8 }, (_, index) => ({ provider: "openrouter", id: `vendor/model-${index}`, levels: ["off"] }))];
   await page.setViewportSize({ width: TABLET, height: 1000 });
@@ -6971,6 +6983,7 @@ check("All models… shows the filter and the full list, with provider headings 
   await panel(page).getByLabel("Filter models").waitFor();
   assert.equal((await modelRows(page)).length, 14);
   assert.deepEqual(await panel(page).locator(".model-prov").allTextContents(), ["anthropic", "openai", "openrouter"]);
+  assert.equal(await focusedIn(page), "claude-opus-4-5", "on touch All models… opens no keyboard");
   assert.equal(await panel(page).locator(".model-more").count(), 0, "a whole list says nothing");
   await panel(page).getByLabel("Filter models").fill("model-1");
   assert.deepEqual(await modelRows(page), ["vendor/model-1"]);
@@ -6982,12 +6995,95 @@ check("All models… shows the filter and the full list, with provider headings 
   // A list the bridge had to cut says so, also while the filter finds nothing.
   world.moreModels = 7;
   await page.locator(".ro-model").click();
-  await panel(page).getByRole("button", { name: "All models…" }).click();
   await panel(page).getByLabel("Filter models").fill("absent");
   await panel(page).getByText("7 more not listed. Use /model in Pi to reach them.").waitFor();
   if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/models-more.png` });
   await page.keyboard.press("Escape");
   assert.deepEqual(models(), []);
+});
+
+/** Messages per provider and model today, as a usage producer publishes them. */
+const usedModels = (rows) => ({ accounts: [], producers: ["p"], hiddenTimeZones: 0, histories: [{ generatedAt: Date.now(), source: "s", timeZone: "UTC", providers: [], hourly: [], projects: [],
+  daily: rows.map(([provider, model, messages]) => ({ day: new Date().toISOString().slice(0, 10), provider, model, messages, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, estimatedCost: 0 })) }] });
+/** What has the focus in the panel: "search", or a row's model. */
+const focusedIn = (page) => page.evaluate(() => document.activeElement.matches(".model-filter") ? "search" : document.activeElement.querySelector(".model-id")?.textContent);
+
+check("the model panel opens on the current model and the most used, and its search reaches every model at once", async (page) => desktop(page, async (page) => {
+  reset([MODEL()]);
+  world.models = [...SIX_MODELS(), { provider: "openrouter", id: "claude-sonnet-5", levels: ["off"] }];
+  world.usage = usedModels([["openai", "gpt-sixth", 40], ["openrouter", "claude-sonnet-5", 30], ["anthropic", "claude-sonnet-5", 5], ["anthropic", "claude-opus-4-5", 1]]);
+  world.moreModels = 7;
+  await open(page, "/#/s/a");
+  await page.locator(".ro-model").click();
+  const search = panel(page).getByLabel("Filter models");
+  await search.waitFor();
+  const row = () => panel(page).locator(".model-option[data-model]").evaluateAll((rows) => rows.map((el) => el.dataset.model));
+  const RANKED = ["anthropic/claude-opus-4-5", "openai/gpt-sixth", "openrouter/claude-sonnet-5", "anthropic/claude-sonnet-5", "openai/gpt-plain"];
+  assert.deepEqual(await row(), RANKED, "current, then by use for each provider, then Pi's order");
+  assert.deepEqual(await panel(page).locator(".model-by").allTextContents(), ["anthropic", "openai", "openrouter", "anthropic", "openai"]);
+  assert.equal(await panel(page).locator(".model-prov").count(), 0, "no headings through an order of use");
+  assert.equal(await panel(page).locator(".model-more").count(), 0);
+  if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, "models-1440.png") });
+  // The search has the focus, and its empty field leaves the arrows to the panel.
+  assert.equal(await focusedIn(page), "search");
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await panel(page).locator('.level[aria-pressed="true"]').getAttribute("aria-label"), "xhigh");
+  await search.evaluate((el) => { el.hubMark = true; });
+  await page.keyboard.type("fble");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.type("a");
+  assert.equal(await search.inputValue(), "fable", "the caret stays where it was put");
+  assert.equal(await search.evaluate((el) => el.hubMark), true, "one field throughout");
+  assert.deepEqual(await row(), ["anthropic/claude-fable-5"], "a model the short list leaves out");
+  assert.equal(await panel(page).getByRole("button", { name: "All models…" }).count(), 0);
+  await panel(page).getByText("7 more not listed. Use /model in Pi to reach them.").waitFor();
+  const apply = panel(page).getByRole("button", { name: "Apply" });
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await focusedIn(page), "claude-fable-5");
+  assert.equal(await apply.isDisabled(), false);
+  // A letter on a row goes on with the search; clearing it returns the short list, where the choice is out of sight.
+  await page.keyboard.type("x");
+  assert.equal(await focusedIn(page), "search");
+  assert.equal(await search.inputValue(), "faxble", "at the caret it had");
+  assert.deepEqual(await row(), []);
+  await search.fill("");
+  assert.deepEqual(await row(), RANKED);
+  assert.equal(await apply.isDisabled(), true, "the choice is not shown");
+  await page.keyboard.press("Enter");
+  // After All models… too, a cleared filter is the short list.
+  await panel(page).getByRole("button", { name: "All models…" }).click();
+  assert.equal((await row()).length, 7);
+  assert.equal(await focusedIn(page), "search");
+  await page.keyboard.type("g");
+  await page.keyboard.press("Backspace");
+  assert.deepEqual(await row(), RANKED);
+  assert.deepEqual(models(), []);
+  await page.keyboard.type("sixth");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await assertSoon(() => assert.deepEqual(models(), ["model:a:openai/gpt-sixth:off"]));
+}));
+
+check("on a phone the model panel opens without the keyboard, and a hardware keyboard's arrows, Enter and letters work", async (page) => {
+  reset([MODEL()]);
+  world.models = SIX_MODELS();
+  world.usage = usedModels([["anthropic", "claude-haiku-5", 3], ["anthropic", "claude-fable-5", 2], ["anthropic", "claude-sonnet-5", 1]]);
+  await open(page, "/#/s/a");
+  await page.locator(".ro-model").click();
+  await panel(page).getByLabel("Filter models").waitFor();
+  assert.equal(await focusedIn(page), "claude-opus-4-5");
+  assert.deepEqual(await modelRows(page), ["claude-opus-4-5", "claude-haiku-5", "claude-fable-5", "claude-sonnet-5", "gpt-plain"]);
+  if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, "models-390.png") });
+  await panel(page).getByRole("button", { name: "All models…" }).click();
+  assert.equal(await focusedIn(page), "claude-opus-4-5");
+  await page.keyboard.type("haiku");
+  assert.equal(await panel(page).getByLabel("Filter models").inputValue(), "haiku");
+  assert.deepEqual(await modelRows(page), ["claude-haiku-5"]);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await assertSoon(() => assert.deepEqual(models(), ["model:a:anthropic/claude-haiku-5:low"]));
 });
 
 check("the model panel never applies a model the filter hides, holds page keys while open, follows the key on resize and returns focus", async (page) => {
@@ -10433,8 +10529,8 @@ check("phone dock: a multi-question form docks only its controls, hides the comp
   await reply(page).waitFor();
 });
 
-check("phone dock: Use as reply, the palette's Reply and p reveal the hidden composer, and Answer instead returns to the same page", async (page) => {
-  reset([session("ask", { status: "waiting", context: { version: 1, updatedAt: 10, attention: { requestId: "r1", kind: "question", text: "Three questions", recommendation: "Pick bubbles." } } })]);
+check("phone dock: a question has no Use as reply; the palette's Reply and p reveal the hidden composer, and Answer instead returns to the same page", async (page) => {
+  reset([session("ask", { status: "waiting", context: { version: 1, updatedAt: 10, attention: { requestId: "r1", kind: "question", text: "Three questions", recommendation: "Pick bubbles.", reply: "Bubbles, please." } } })]);
   world.pending.set("ask", [{ toolCallId: "call-3", params: { questions: THREE } }]);
   await open(page, "/#/s/ask");
   const dock = page.locator(".dock");
@@ -10443,11 +10539,10 @@ check("phone dock: Use as reply, the palette's Reply and p reveal the hidden com
   await dock.getByRole("button", { name: "Next question" }).click();
   await page.locator(".qform").getByText("Question 2 of 3").waitFor();
   assert.equal(await reply(page).isVisible(), false, "the composer hides while the form is docked");
-  // Use as reply: the composer shows with the recommendation, focused.
-  await page.locator(".block").getByRole("button", { name: "Use as reply" }).click();
-  await reply(page).waitFor();
-  assert.equal(await reply(page).inputValue(), "Pick bubbles.");
-  assert.equal(await reply(page).evaluate((box) => box === document.activeElement), true, "the reply box has focus");
+  // The form answers it: no suggested reply and no key for one.
+  assert.equal(await page.getByRole("button", { name: "Use as reply" }).count() + await page.locator(".suggested").count(), 0);
+  await sessionBar(page).getByRole("button", { name: "Reply instead" }).click();
+  await reply(page).fill("Pick bubbles.");
   await blurReply(page);
   // Answer instead: the same page, the choice kept, and the draft kept.
   await sessionBar(page).getByRole("button", { name: "Answer instead" }).click();
@@ -14349,7 +14444,7 @@ check("split preview: a deferred held handoff keeps only displayed copy and a co
     }
     assert.equal(await pane.getByText("+displayed line").count(), late ? 0 : 1);
     assert.equal(await pane.getByText("Reading changes…").count(), 0);
-    assert.equal(await pane.getByRole("button", { name: /Review diff|Use as reply|Later…/u }).count(), 0);
+    assert.equal(await pane.getByRole("button", { name: /Review diff|Use as reply|Later…/u }).count() + await pane.locator(".suggested").count(), 0);
     await pane.getByRole("button", { name: "Mark read" }).waitFor();
     if (late) {
       change(() => { world.sessions = [session("a", { status: "waiting", ...attention("ready", "rb", "Replacement") })]; });
@@ -16025,7 +16120,7 @@ const PREVIEW_STATES = () => {
     session("idle", { context: { version: 1, updatedAt: 1, progress: { goal: "Restyle the page", updatedAt: 1 } } }),
     session("busy", { status: "running", activity: { current: { tool: "bash", detail: "npm test", at: 1 } } }),
     session("ask", { status: "waiting", ...attention("question", "r-ask", "Three questions") }),
-    session("ready", { status: "waiting", context: { version: 1, updatedAt: 10, attention: { requestId: "r-ready", kind: "ready", title: "Review complete: all four findings are fixed", text: long, recommendation: "Run /commit to finish.", artifact: "https://example.org/review" } } }),
+    session("ready", { status: "waiting", context: { version: 1, updatedAt: 10, attention: { requestId: "r-ready", kind: "ready", title: "Review complete: all four findings are fixed", text: long, recommendation: "Run /commit to finish.", reply: "Yes, commit it, then open the pull request and tell me when every check has passed on both devices, and wait for my review before you merge it.", artifact: "https://example.org/review" } } }),
     session("plain", { status: "waiting", ...attention("ready", "r-plain", "Done") }),
     session("block", { status: "waiting", ...attention("blocked", "r-block", long) }),
     session("fault", { status: "error", error: "Pi exited with code 1" }),
@@ -16090,6 +16185,14 @@ check("clear actions: secondary actions have one outline in previews, conversati
         assert.deepEqual(await shapeless(view, keys), [], `${path} ${id} at ${width}`);
         assert.ok(await view.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${path} ${id} scrolls sideways at ${width}, ${size}%`);
         if (id === "ready") for (const name of ["Use as reply", "Mark read", "Later…"]) assert.ok((await view.locator("#app").getByRole("button", { name }).boundingBox()).height >= 44, name);
+        if (id === "ready" && path === "preview" && width === 360) {
+          const words = PREVIEW_STATES().find((row) => row.id === "ready").context.attention.reply;
+          assert.equal(await view.locator("#app .suggested").textContent(), `Reply: “${words}”`);
+          await view.locator("#app").getByRole("button", { name: "Use as reply" }).click();
+          assert.equal(await reply(view).inputValue(), words);
+          assert.deepEqual(sends(), []);
+          await reply(view).fill("");
+        }
       }
       await open(view, "/#/s/idle");
       await view.evaluate((percent) => { document.documentElement.style.fontSize = `${percent}%`; }, size);
@@ -17464,7 +17567,7 @@ check("preview: each state has its own order and words at 390, 820 and 1440", as
       ...[1, 2, 3].map((n) => session(`kid${n}`, { kind: "subagent", parentId: "work", status: "running", agentName: `critic-${n}`, taskPreview: `Check part ${n}`, createdAt: n, piSessionId: undefined, interaction: undefined })),
       session("silent", { title: "Game feel", group: "moonland", cwd: "/src/moonland", status: "running", model, context: PREVIEW_GOAL("Audit the game"), activity: { eventAt: ago(3 * 3600) } }),
       session("ask", { title: "Docs refresh", group: "data", cwd: "/src/data", status: "waiting", ...attention("question", "r-ask", "Which layout?") }),
-      session("ready", { title: "Security", group: "homepage", cwd: "/src/homepage", status: "waiting", context: { ...PREVIEW_GOAL("Audit the site"), attention: { requestId: "r-ready", kind: "ready", title: "PRs merged", text: "Both are live.", recommendation: "Sign in once.", artifact: "https://github.com/a/b/pull/42" } } }),
+      session("ready", { title: "Security", group: "homepage", cwd: "/src/homepage", status: "waiting", context: { ...PREVIEW_GOAL("Audit the site"), attention: { requestId: "r-ready", kind: "ready", title: "PRs merged", text: "Both are live.", recommendation: "Sign in once.", reply: "I signed in, go on.", artifact: "https://github.com/a/b/pull/42" } } }),
       session("fault", { title: "Test hunt", group: "core", cwd: "/src/core", status: "error", error: "provider returned 529", lastActivityAt: ago(240), context: PREVIEW_GOAL("Find the flaky test") }),
       session("done", { title: "Loom", group: "sentiment", cwd: "/src/sentiment", dismissedRequestId: "old", context: { ...PREVIEW_GOAL("Weave the timeline"), attention: { requestId: "old", kind: "ready", text: "The loom works" } }, activity: { recent: [{ tool: "read", detail: "a.ts", at: ago(40) }] } }),
     ]);
@@ -17709,6 +17812,348 @@ check("list: grouped by repository a project that repeats the heading is left ou
   assert.deepEqual([await page.locator(".chat-band .band-project").textContent(), await page.locator(".chat-band .band-name").textContent()], ["Map", "Tiles"]);
   const weights = await page.locator(".chat-band .band-id").evaluate((el) => [".band-project", ".band-name"].map((name) => getComputedStyle(el.querySelector(name)).fontWeight));
   assert.deepEqual(weights, ["700", "400"]);
+});
+
+// ---- turns that did not finish ----
+
+const CUT_QUESTION = { kind: "interrupted", what: "question", toolCallId: "q1" };
+const TURN_END_STEPS = [{ id: "plan", short: "PL", label: "Plan" }, { id: "execute", short: "EX", label: "Execute" }];
+const turnEndFleet = () => {
+  const flow = { steps: TURN_END_STEPS, activeIndex: 1, updatedAt: 1 };
+  reset([
+    session("ask", { title: "Asks", group: "app", status: "waiting", ...attention("question", "r-ask", "Which layout?") }),
+    session("fail", { title: "Checkout", group: "myapp", lastActivityAt: Date.now() - 120_000, workflow: flow, turnEnd: { kind: "failed", reason: "Credit balance too low" } }),
+    session("both", { title: "Older request", group: "myapp", turnEnd: { kind: "failed", reason: "Overloaded" }, ...attention("ready", "r-old", "The plan is ready") }),
+    session("cut", { title: "Queued Messages", group: "hub", lastActivityAt: Date.now() - 60_000, turnEnd: CUT_QUESTION }),
+    session("half", { title: "Half done", group: "hub", workflow: flow, turnEnd: { kind: "interrupted", what: "turn" } }),
+  ]);
+  say("fail", "user", "Go on");
+  say("cut", "user", "Start");
+  work("cut", "", [["ask_user_question", { questions: [{ question: "Plan or build?", header: "Scope", options: [{ label: "Plan only", description: "Write the plan" }, { label: "Build", description: "Do it all" }] }] }]]);
+  world.branches.get("cut").at(-1).message.content[0].id = "q1";
+  say("half", "user", "Go");
+  work("half", "Reading the code", [["bash", { command: "npm test" }, null]]);
+};
+const endLine = (page) => page.locator(".transcript .turn-notice");
+
+check("a failed turn is a fault in the list, board and preview with its reason, before an older request; a cut-off one keeps its tier", async (page) => {
+  turnEndFleet();
+  await open(page);
+  const tier = (name) => page.locator(".row", { hasText: name }).evaluate((row) => { for (let el = row; el; el = el.previousElementSibling ?? el.parentElement) { const head = el.querySelector?.(".tier-head, h2"); if (head && !el.contains(row)) return head.textContent; if (el.matches?.(".tier-head, h2")) return el.textContent; } });
+  for (const [name, reason] of [["Checkout", "Credit balance too low"], ["Older request", "Overloaded"]]) {
+    const row = rowOf(page, name);
+    assert.deepEqual(await row.locator(".status-line .state-word, .status-line .line-text").allTextContents(), ["Turn failed", reason]);
+    assert.equal(await row.locator(".state-word").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--error"));
+    assert.match(await tier(name) ?? "", /Health/iu);
+  }
+  await page.getByRole("button", { name: /^Resting/u }).click();
+  for (const [name, text] of [["Queued Messages", "question not answered"], ["Half done", "turn did not finish"]]) {
+    const row = rowOf(page, name);
+    assert.deepEqual(await row.locator(".status-line .state-word, .status-line .line-text").allTextContents(), ["Interrupted", text]);
+    assert.equal(await row.locator(".state-word").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--muted"));
+  }
+  await open(page, "/#/preview/fail");
+  await page.locator(".preview-fault").waitFor();
+  assert.equal(await page.locator(".preview-fault").textContent(), "Credit balance too low");
+  assert.match(await page.locator(".preview-readout").textContent(), /^Turn failed/u);
+  assert.equal(await page.locator(".resume-key").count(), 0, "Pi still runs: there is nothing to resume");
+  assert.equal(await reply(page).isVisible(), true);
+  await open(page, "/#/preview/cut");
+  await page.locator(".ro-cut").waitFor();
+  assert.match(await page.locator(".preview-readout").textContent(), /^\S?\s*Interrupted · question not answered/u);
+  assert.equal(await page.locator(".preview-body .qform, .card-quiet").count(), 0);
+  await open(page, "/#/board");
+  const card = page.locator(".lane .row-main", { hasText: "Checkout" }).first();
+  await card.waitFor();
+  assert.match(await card.textContent(), /^Turn failed Credit balance too low/u);
+  assert.match(await page.locator(".lane .row-main", { hasText: "Half done" }).first().textContent(), /Interrupted · turn did not finish/u);
+});
+
+check("a conversation ends with why its turn did not finish; it appears and clears in the open view, and a reply is sent", async (page) => {
+  turnEndFleet();
+  // The older request's suggested reply is offered, never filled in.
+  world.sessions.find((row) => row.id === "both").context.attention.reply = "Ship it.";
+  say("both", "user", "Plan it");
+  await openChat(page, "both");
+  await endLine(page).waitFor();
+  assert.equal(await reply(page).inputValue(), "");
+  await openChat(page, "cut");
+  await page.locator(".transcript .cut-off").waitFor();
+  assert.equal(await endLine(page).textContent(), "Not answered. The session restarted. Reply to continue.");
+  assert.equal(await page.locator(".turn.is-question.cut-off").count(), 1);
+  assert.equal(await page.locator(".turn.is-question .turn-role").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--muted"));
+  assert.equal(await page.locator(".qform").count(), 0);
+  await reply(page).fill("Plan only");
+  await page.locator(".dock").getByRole("button", { name: "Send", exact: true }).click();
+  await assertSoon(() => assert.ok(world.calls.includes("send:cut:send:Plan only")));
+  // The next turn starts: the row works before the read that no longer has the line.
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "cut" ? { ...row, status: "running", turnEnd: undefined } : row); });
+  await endLine(page).waitFor({ state: "detached" });
+  // It fails in the view that is open.
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "cut" ? { ...row, status: "waiting", turnEnd: { kind: "failed", reason: "tool_use ids were found without tool_result blocks" } } : row); });
+  await endLine(page).waitFor();
+  assert.deepEqual(await endLine(page).locator("p").allTextContents(), [`${nerd.error} Turn failed`, "tool_use ids were found without tool_result blocks"]);
+  assert.equal(await page.locator(".cut-off").count(), 0);
+  assert.ok(await fromEnd(page) <= 2, "the view follows to the line");
+  assert.equal(await reply(page).isEnabled(), true);
+  change(() => { world.sessions = world.sessions.map(({ turnEnd: _, ...row }) => row); });
+  await endLine(page).waitFor({ state: "detached" });
+  if (process.env.SHOTS) for (const [size, viewport] of [["390", VIEWPORT], ["1440", { width: 1440, height: 900 }]]) {
+    turnEndFleet();
+    const unfold = async (shot) => { const key = shot.getByRole("button", { name: /^Resting/u }); if (await key.isVisible()) await key.click(); };
+    for (const [name, path] of [["list", "/"], ["failed", "/#/s/fail"], ["cut", "/#/s/cut"], ["half", "/#/s/half"], ["preview-failed", "/#/preview/fail"], ["preview-both", "/#/preview/both"], ["preview-cut", "/#/preview/cut"], ["board", "/#/board/fail"]])
+      await shoot(page, { viewport }, path, unfold, `turn-${name}-${size}.png`, 700);
+  }
+});
+
+// ---- Up and Down in the reply box: earlier messages ----
+
+const replyState = (page) => reply(page).evaluate((box) => [box.value, box.selectionStart, box.selectionEnd]);
+/** Press `key`, then wait for the box to hold `text` with its caret at the start or end. */
+async function recalls(page, key, text, edge = "start") {
+  await page.keyboard.press(key);
+  const caret = edge === "start" ? 0 : text.length;
+  await assertSoon(async () => assert.deepEqual(await replyState(page), [text, caret, caret]));
+}
+/** Focus the reply box with this draft and the caret at its start. */
+async function startDraft(page, text = "") {
+  await reply(page).fill(text);
+  await reply(page).evaluate((box) => box.setSelectionRange(0, 0));
+}
+
+for (const [name, path, size] of [["conversation", "/#/s/a", WIDE], ["overview", "/#/preview/a", { width: 1440, height: 900 }]]) check(`reply history in the ${name}: Up goes back over pages, Down forward and to the exact draft`, async (page) => {
+  await withPage(page, { viewport: size }, async (wide) => {
+    reset([session("a")]);
+    say("a", "user", "The very first");
+    for (let index = 0; index < 45; index += 1) say("a", "assistant", `Note ${index}`);
+    say("a", "user", "Fix the login test");
+    say("a", "assistant", "Done.");
+    say("a", "user", "Run the full\nsuite");
+    say("a", "user", "Run the full\nsuite");
+    await open(wide, path);
+    await startDraft(wide, "half a thought ");
+    const read = world.reads.length;
+    await recalls(wide, "ArrowUp", "Run the full\nsuite");
+    assert.equal(world.reads.slice(read).filter(({ options }) => options.before).length, 0, "no older page before it is needed");
+    await recalls(wide, "ArrowUp", "Fix the login test");
+    await recalls(wide, "ArrowUp", "The very first");
+    await recalls(wide, "ArrowUp", "The very first");
+    await recalls(wide, "ArrowDown", "Fix the login test", "end");
+    await recalls(wide, "ArrowUp", "The very first");
+    // The stored draft is still the reader's own.
+    await wide.waitForTimeout(500);
+    assert.equal(await wide.evaluate(() => sessionStorage.getItem("hub.draft:a:pi-a")), "half a thought ");
+    assert.equal((await wide.evaluate(() => JSON.stringify({ ...sessionStorage, ...localStorage }))).includes("very first"), false, "nothing recalled is stored");
+    await recalls(wide, "ArrowDown", "Fix the login test", "end");
+    await recalls(wide, "ArrowDown", "Run the full\nsuite", "end");
+    await wide.keyboard.press("ArrowDown");
+    await assertSoon(async () => assert.deepEqual(await replyState(wide), ["half a thought ", 0, 0]));
+    assert.deepEqual(world.calls, [], "nothing is sent");
+    // An edit makes it the draft, and Down no longer leaves it.
+    await recalls(wide, "ArrowUp", "Run the full\nsuite");
+    await wide.keyboard.type("Now: ");
+    await wide.keyboard.press("ArrowDown");
+    assert.equal((await replyState(wide))[0], "Now: Run the full\nsuite");
+    await assertSoon(async () => assert.equal(await wide.evaluate(() => sessionStorage.getItem("hub.draft:a:pi-a")), "Now: Run the full\nsuite"));
+  });
+});
+
+check("reply history: the arrows still move the caret in several lines, and the skill list and step chips keep their keys", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a", { workflow: { steps: [{ id: "plan", short: "PL" }, { id: "review", short: "RV" }], activeIndex: 0, updatedAt: 1 } })]);
+    world.skills = [{ name: "plan" }, { name: "review" }, { name: "reflect" }];
+    say("a", "user", "Earlier");
+    say("a", "user", '<skill name="review" location="/s/SKILL.md">\nSECRET\n</skill>\n\nthe card');
+    say("a", "user", '<skill name="review" location="/s/SKILL.md">\nSECRET\n</skill>');
+    await open(wide, "/#/s/a");
+    await reply(wide).fill("one\ntwo");
+    await reply(wide).evaluate((box) => box.setSelectionRange(5, 5));
+    await wide.keyboard.press("ArrowUp");
+    assert.deepEqual(await replyState(wide), ["one\ntwo", 1, 1]);
+    await wide.keyboard.press("ArrowDown");
+    assert.deepEqual(await replyState(wide), ["one\ntwo", 5, 5]);
+    // The list takes the arrows while it shows.
+    await reply(wide).fill("/re");
+    await wide.keyboard.press("ArrowDown");
+    await wide.locator(".skill[aria-selected=true]", { hasText: "/reflect" }).waitFor();
+    assert.equal((await replyState(wide))[0], "/re");
+    // An empty box: left and right choose a step, up recalls. A recalled command opens no list over the arrows.
+    await startDraft(wide);
+    await wide.locator(".steps-row .chip.primary", { hasText: "/plan" }).waitFor();
+    await wide.keyboard.press("ArrowRight");
+    await wide.locator(".steps-row .chip.primary", { hasText: "/review" }).waitFor();
+    await recalls(wide, "ArrowUp", "/review");
+    assert.equal(await wide.locator(".skill").count(), 0);
+    await recalls(wide, "ArrowUp", "/review the card");
+    await recalls(wide, "ArrowUp", "Earlier");
+    await recalls(wide, "ArrowDown", "/review the card", "end");
+    await recalls(wide, "ArrowDown", "/review", "end");
+    await wide.keyboard.press("Enter");
+    await assertSoon(() => assert.deepEqual(sends(), ["send:a:send:/skill:review"]));
+  });
+});
+
+check("reply history: sending a recalled message keeps the unsent draft; a refused one stays in the box", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a")]);
+    say("a", "user", "Run it again");
+    await open(wide, "/#/s/a");
+    await startDraft(wide, "half a thought");
+    await recalls(wide, "ArrowUp", "Run it again");
+    world.fail = new Error("Not now");
+    await wide.keyboard.press("Enter");
+    await wide.getByText(/^Rejected/u).waitFor();
+    assert.equal((await replyState(wide))[0], "Run it again");
+    world.fail = undefined;
+    await wide.keyboard.press("Enter");
+    await assertSoon(async () => assert.equal((await replyState(wide))[0], "half a thought"));
+    assert.deepEqual(sends(), ["send:a:send:Run it again", "send:a:send:Run it again"]);
+  });
+});
+
+check("reply history: a late or failed read changes nothing; another session or branch never shows these messages", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a"), session("b")]);
+    say("a", "user", "From a");
+    say("b", "user", "From b");
+    await open(wide, "/#/s/a");
+    await startDraft(wide);
+    // Typed while the read is out: the text stays.
+    world.readDelayMs = 400;
+    await wide.keyboard.press("ArrowUp");
+    await wide.keyboard.type("typed");
+    await wide.waitForTimeout(900);
+    assert.equal((await replyState(wide))[0], "typed");
+    // Two presses behind one slow read are two steps.
+    world.readDelayMs = 0;
+    say("a", "user", "Newer from a");
+    await wide.getByText("Newer from a").first().waitFor();
+    await startDraft(wide);
+    world.readDelayMs = 400;
+    await wide.keyboard.press("ArrowUp");
+    await recalls(wide, "ArrowUp", "From a");
+    // The branch moves on: its messages are gone, and the draft is back.
+    world.readDelayMs = 0;
+    world.branchId = "other";
+    world.branches.set("a", []);
+    say("a", "user", "On the new branch");
+    await wide.getByText("On the new branch").first().waitFor();
+    await assertSoon(async () => assert.equal((await replyState(wide))[0], ""));
+    await recalls(wide, "ArrowUp", "On the new branch");
+    await wide.keyboard.press("ArrowDown");
+    // Read before the transcript shows a new branch, a message of that branch stays when it does.
+    world.branchId = "third";
+    world.branches.set("a", []);
+    say("a", "user", "On the third branch");
+    await recalls(wide, "ArrowUp", "On the third branch");
+    await wide.waitForTimeout(2_000);
+    assert.equal((await replyState(wide))[0], "On the third branch");
+    await wide.keyboard.press("ArrowDown");
+    await wide.evaluate(() => { location.hash = "#/s/b"; });
+    await wide.getByText("From b").first().waitFor();
+    assert.equal((await replyState(wide))[0], "");
+    await startDraft(wide);
+    await recalls(wide, "ArrowUp", "From b");
+    await recalls(wide, "ArrowUp", "From b");
+    // A bridge that fails says nothing over the reply.
+    await wide.keyboard.press("ArrowDown");
+    await startDraft(wide, "mine");
+    world.stateError = "bridge is silent";
+    await wide.keyboard.press("ArrowUp");
+    await wide.waitForTimeout(300);
+    assert.equal((await replyState(wide))[0], "mine");
+  });
+});
+
+check("reply history: an answer from the branch the session left, late behind the new branch, shows nothing", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a")]);
+    say("a", "user", "On the old branch");
+    await open(wide, "/#/s/a");
+    await startDraft(wide, "mine");
+    // The Up's own answer is read now and delivered only after a poll has shown the new branch.
+    let release;
+    let taken = false;
+    const gate = new Promise((resolve) => { release = resolve; });
+    let caught;
+    const old = new Promise((resolve) => { caught = resolve; });
+    await wide.route(/\/api\/sessions\/a\?expectedPi=/u, async (route) => {
+      if (taken) return route.continue();
+      taken = true;
+      const response = await route.fetch();
+      caught();
+      await gate;
+      await route.fulfill({ response });
+    });
+    await wide.keyboard.press("ArrowUp");
+    await old;
+    world.branchId = "other";
+    world.branches.set("a", []);
+    say("a", "user", "On the new branch");
+    await wide.getByText("On the new branch").first().waitFor();
+    release();
+    await wide.waitForTimeout(500);
+    assert.equal((await replyState(wide))[0], "mine");
+    await recalls(wide, "ArrowUp", "On the new branch");
+  });
+});
+
+check("reply history: images stay with the reply while a message is recalled and go with what is sent", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a")]);
+    world.imageInput = true;
+    say("a", "user", "Describe this");
+    await open(wide, "/#/s/a");
+    await startDraft(wide, "half a thought");
+    await pickImages(wide, [await synthImage(wide)]);
+    await wide.locator(".shot.ready").waitFor();
+    await startDraft(wide, "half a thought");
+    await recalls(wide, "ArrowUp", "Describe this");
+    assert.equal(await wide.locator(".shot.ready").count(), 1);
+    await wide.keyboard.press("ArrowDown");
+    await assertSoon(async () => assert.equal((await replyState(wide))[0], "half a thought"));
+    assert.equal(await wide.locator(".shot.ready").count(), 1);
+    await recalls(wide, "ArrowUp", "Describe this");
+    await wide.keyboard.press("Enter");
+    await assertSoon(async () => assert.equal((await replyState(wide))[0], "half a thought"));
+    assert.deepEqual(sends(), ["send:a:send:Describe this:1 images"]);
+    assert.equal(await wide.locator(".shot").count(), 0);
+  });
+});
+
+check("reply history: a sent draft never comes back, also when its box was left on a recalled message", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a"), session("b")]);
+    say("a", "user", "Earlier");
+    say("b", "user", "From b");
+    await open(wide, "/#/s/a");
+    await reply(wide).fill("my draft");
+    world.hold = null;
+    await wide.keyboard.press("Enter");
+    await assertSoon(() => assert.deepEqual(sends(), ["send:a:send:my draft"]));
+    await reply(wide).evaluate((box) => box.setSelectionRange(0, 0));
+    await recalls(wide, "ArrowUp", "Earlier");
+    await wide.evaluate(() => { location.hash = "#/s/b"; });
+    await wide.getByText("From b").first().waitFor();
+    assert.equal((await replyState(wide))[0], "");
+    await wide.evaluate(() => { location.hash = "#/s/a"; });
+    await wide.getByText("Earlier").first().waitFor();
+    world.hold();
+    await assertSoon(async () => assert.equal((await replyState(wide))[0], ""));
+    assert.equal(await wide.evaluate(() => sessionStorage.getItem("hub.draft:a:pi-a")), null);
+  });
+});
+
+check("reply history: without a mouse and keyboard Up changes nothing", async (page) => {
+  await withPage(page, { viewport: VIEWPORT, hasTouch: true, isMobile: true }, async (phone) => {
+    reset([session("a")]);
+    say("a", "user", "Earlier");
+    await open(phone, "/#/s/a");
+    await startDraft(phone, "mine");
+    await phone.keyboard.press("ArrowUp");
+    await phone.waitForTimeout(300);
+    assert.equal((await replyState(phone))[0], "mine");
+  });
 });
 
 // ---- run ----

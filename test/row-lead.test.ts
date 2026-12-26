@@ -31,6 +31,7 @@ test("handoff evidence binds the exact request and rejects ineligible artifacts"
   assert.notEqual(handoffEvidence({ ...base, cwd: "/repo/other" })?.token, token);
   assert.notEqual(handoffEvidence(session({ requestId: "r1", kind: "ready", text: "Changed again", recommendation: "Review it", artifact: "config/models.py" }))?.token, token);
   assert.notEqual(handoffEvidence(session({ requestId: "r1", kind: "ready", text: "Changed", recommendation: "Review it", artifact: "src/models.py" }))?.token, token);
+  assert.notEqual(handoffEvidence(session({ requestId: "r1", kind: "ready", text: "Changed", recommendation: "Review it", reply: "Yes", artifact: "config/models.py" }))?.token, token);
   assert.equal(handoffEvidence(session({ kind: "ready", text: "No id", artifact: "config/models.py" })), undefined);
   assert.equal(handoffEvidence(session({ requestId: "r1", kind: "question", text: "Look?", artifact: "config/models.py" })), undefined);
   for (const artifact of ["https://user:pass@example.com/x", "https:example.org", "http:///invalid", "https://site/a b", "https://@example.org", "//example.org/path", "https://host/\u202epath"]) {

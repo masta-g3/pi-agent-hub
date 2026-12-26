@@ -4,6 +4,7 @@ import { plainTerminalText } from "./terminal-text.js";
 import { ACTION_DETAIL_MAX, ACTION_TOOL_MAX } from "./tool-action.js";
 import { heartbeatPath, helperCompactionPath } from "./paths.js";
 import { parseSessionContext } from "./session-context.js";
+import { parseTurn } from "./turn.js";
 import type {
   ActiveThemeSnapshot,
   ActiveThemeToken,
@@ -42,7 +43,7 @@ export async function readHeartbeat(sessionId: string, env: NodeJS.ProcessEnv = 
  * What this Hub's extension reports, as a number: raise it when a session must reload Pi to show something new. A
  * heartbeat without it, or with a lower one, comes from an older extension.
  */
-export const EXTENSION_PROTOCOL = 2;
+export const EXTENSION_PROTOCOL = 3;
 
 /** A helper's compaction is one this fresh: its extension writes the file again on every tick while it runs. */
 const HELPER_COMPACTION_FRESH_MS = 60_000;
@@ -82,6 +83,7 @@ export function parseHeartbeat(value: unknown, expectedSessionId: string): Heart
   const model = parseHeartbeatModel(value.model);
   const contextUsage = parseContextUsage(value.contextUsage);
   const spend = parseSpend(value.lifetimeUsage) ?? parseSpend(value.usage);
+  const turn = value.kind === "subagent" ? undefined : parseTurn(value.turn);
   const orchestration = isObject(value.orchestration) ? orchestrationOf(value.orchestration.ticketIds, value.orchestration.goal) : undefined;
   return {
     managedSessionId,
@@ -95,6 +97,9 @@ export function parseHeartbeat(value: unknown, expectedSessionId: string): Heart
     ...optionalStringField("message", value.message),
     updatedAt: value.updatedAt,
     ...(operation ? { operation } : {}),
+    ...(turn ? { turn } : {}),
+    ...(value.kind === "subagent" ? {} : optionalStringField("cutOffRequest", value.cutOffRequest)),
+    ...(nonnegativeFinite(value.piStartedAt) ? { piStartedAt: value.piStartedAt } : {}),
     ...(Number.isInteger(value.extension) && (value.extension as number) > 0 ? { extension: value.extension as number } : {}),
     ...(value.kind === "main" || value.kind === "subagent" ? { kind: value.kind } : {}),
     ...optionalStringField("parentId", value.parentId),

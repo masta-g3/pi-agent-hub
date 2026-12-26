@@ -8,6 +8,7 @@ Use this section while developing. Move entries into a versioned section before 
 
 ### Added
 
+- Keep every session when an agent runs a tmux cleanup that would close the live server: Hub blocks the command and tells the agent to name its own test socket. Run `/reload` in open sessions to turn it on there.
 - Mark orchestrators: a session running a Rules orchestration shows `⊛` after its title on fleet rows, its card and board rows, and each ticket runner it launched shows `⊛` with its ticket id.
 - Reply with skills: `/` in Reply completes the agent's loaded skills and sends Pi's `/skill:<name>`, including Steer and Queue while busy. Workflow steps appear as chips with the next step picked, and `>` sends the next step's skill from the card.
 - Add optional header quota bars and `u` Usage with Cost, Tokens, and Limits, provider charts, model/provider/project breakdowns, and pace markers. Producers publish a versioned JSON snapshot; Hub reads no conversations, credentials, or quota endpoints for usage analytics. API-equivalent cost estimates are labeled separately from recorded cost.
@@ -16,6 +17,8 @@ Use this section while developing. Move entries into a versioned section before 
 - Add selected-session task context and actions, live status evidence with `i`, and `pi-hub explain`.
 - Add read-only Conversation with completed messages, question/answer history, and a working indicator.
 - Open a turn's work as a timeline in the web app and in Conversation (`c`), and open any tool call to its command and output, diff, or arguments and result. Reload running sessions to use it.
+- Start from a reply the agent suggests: a hand-off can carry a `reply` in your words. The request shows it, **Use as reply** in the web app puts it in the reply box, and `p` on the dashboard starts with it. The recommendation is no longer pasted as your reply. Needs updated Rules and sessions started or reloaded with this version.
+- Bring back a message you sent earlier: `↑` at the start of the reply box goes back through this session's messages, `↓` forward and then to your unsent draft, in the web app with a mouse and keyboard and in the dashboard's Reply. A skill returns as its command, and nothing is sent until you send it.
 - Add `:` search for actions, sessions, and filters, plus notifications for fresh explicit requests.
 - Add up to four live session pins with stable slots, `Alt+1`–`Alt+4` focus, and `x` to close the selected session's pin.
 - Add opt-in follow view with `o`: one pane beside the list that shows the selected session; `Enter` types into it. **Follow view by default** in `:` enables startup and reopening after archive, stop, or delete via `dashboard.followDefault`.
@@ -43,6 +46,7 @@ Use this section while developing. Move entries into a versioned section before 
 
 ### Changed
 
+- Web app: the model panel opens with its search ready over every model, and lists the current model first, then the ones you used most in the last 30 days.
 - Fold finished subagents under one line, such as `18 finished`, in the web list and the dashboard. Running, waiting and failed ones stay in view.
 - Redesign the web app on phone and desktop: one raised reading sheet for previews and conversations, a calmer Inbox, questions without boxes, and matching dialogs, Board and Usage. State colours keep the Pi theme's hue. After an answer you stay in a session you picked, while **Next request** still moves through the queue. Search finds your prompts in the open conversation, rotation keeps your place, **Actions** and **Subagents** are named, and the phone has a **Board** tab that asks for a wider screen. Previews show your last prompt and have the model picker.
 - Show an answered question as one block, with your choice and note, in the web app and the terminal's Conversation. The web chat shows the pictures you sent as thumbnails that open large, and opens a long last answer at its first line. Run `/reload` in existing idle Pi sessions to get the blocks and pictures.
@@ -90,6 +94,8 @@ Use this section while developing. Move entries into a versioned section before 
 
 ### Fixed
 
+- Say when a main agent's turn did not finish, on the dashboard and the web. One that died on a provider, credit or token error moves to HEALTH as `Turn failed` with the reason. One cut off by a crash or restart reads `Interrupted · question not answered` or `Interrupted · turn did not finish`. The conversation ends with the same news, and a reply continues. A session stays running while Pi retries. Reload running sessions to use it.
+- Answer and reply from Hub again after restarting a session that had a question open. The new Pi gave up because the old one still held the connection for a few seconds; it now takes over once the old one is gone.
 - Web app: the model panel lists every model Pi offers. It stopped at 60 without saying so, which hid newer OpenAI models and the whole `openai-codex` provider. Restart `pi-hub web` and reload running sessions to use it.
 - Refuse a branch shorthand such as `@{-1}` for a new worktree: a failed start could delete the branch it stands for.
 - Web app: keep live text in place while the agent works, never redraw an answered question as unanswered, keep notes typed during a send, and keep a second open question visible after you answer the first.
