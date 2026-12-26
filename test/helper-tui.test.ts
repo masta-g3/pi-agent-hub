@@ -95,6 +95,18 @@ test("c reads an ended subagent's saved answer, and Enter opens it", async () =>
   view.disposeInteraction();
 });
 
+test("an answer a subagent saves again replaces the one on screen", async () => {
+  let answer: HelperResult = { text: "First answer", at: NOW - 480_000 };
+  const { view, screen, later } = viewOver([parent, ended], { helper: { identify: async () => { throw new Error("gone"); }, answer: async () => answer, keepTask() {} } });
+  view.handleInput("c"); await tick(); await tick();
+  assert.match(screen(), /First answer/);
+  answer = { text: "Second answer", at: NOW - 60_000 };
+  await later();
+  assert.match(screen(), /Second answer/);
+  assert.doesNotMatch(screen(), /First answer/);
+  view.disposeInteraction();
+});
+
 test("c reads a live subagent's conversation through its own bridge, which no write can use", async () => {
   const tasks: string[] = [];
   const reads: string[] = [];
