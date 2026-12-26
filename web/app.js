@@ -1291,9 +1291,9 @@ const worktreeGlyph = (kind) => h("span", { class: `wt-mark${kind === "check" ? 
  * `hidden` counts child requests the reader cannot see: a request on a shown micro row is not counted again.
  */
 function rowFacts(session, withStep = true, hidden = session.hiddenChildRequests, compact = false) {
-  // A stepper line names the step, so the title does not repeat it; a mode it does not name stays, as on the dashboard.
+  // A stepper line names the step, so the title does not repeat it, and an orchestrator's line stands for its own; a mode it does not name stays, as on the dashboard.
   const closure = withStep && session.closure && CLOSURE_LABELS[session.closure];
-  const step = withStep && !closure && (compact || !(session.stepper || session.line?.kind === "waiting") || session.mode) && stepWord(session);
+  const step = withStep && !closure && (compact || !(session.stepper || session.orchestrator) || session.mode) && stepWord(session);
   // The state word says what the row is about; the dot says only that the agent works, or that a turn waits unread. A
   // request is always unread, and its word already says so. A board card's glyph says it instead.
   const dot = !withStep ? undefined : isLive(session) ? ["live", session.wait?.word ?? "Working"] : session.unread && !session.attention ? ["unread", "Unread"] : undefined;
@@ -1371,15 +1371,19 @@ const searchFolds = new Map();
 const rowTasks = (session, unit) => session.progress && !isFault(session) && h("span", { class: "row-tasks", role: "img", "aria-label": `${session.progress.completed} of ${session.progress.total} ${unit ?? "done"}` },
   meter(session.progress.completed, session.progress.total), h("span", { class: "count", "aria-hidden": "true" }, countParts(session.progress, unit)));
 
-/** What a working or resting row says after its name: a state worded alone, a wait, or the lead's word and its value. */
-function leadValue(line, name) {
-  const named = name && h("span", { class: "step-name inline" }, name);
+/**
+ * What a working or resting row says after its name: a state worded alone, a wait, which needs no name, or the lead's
+ * word and its value. An orchestrator's `count` ends it and is never cut.
+ */
+function leadValue(line, name, count) {
+  const counted = count && h("span", { class: "row-count" }, `· ${count}`);
+  const named = name && line?.kind !== "waiting" && h("span", { class: "step-name inline" }, name);
   // Thinking is a state of its own, worded alone, as the chat's activity line says it.
-  if (!line) return h("span", { class: `row-value ${name ? "text step-line" : "thinking"}` }, named, h("span", { class: "one-line" }, "Thinking"));
+  if (!line) return h("span", { class: `row-value ${name ? "text step-line" : "thinking"}` }, named, h("span", { class: "one-line" }, "Thinking"), counted);
   const [word, tone] = LINE_WORDS[line.kind];
   // The value reads as text after its word; a tool call stays muted in the code face.
   return h("span", { class: `row-value${line.kind === "now" || line.kind === "last" ? " tool" : " text"}${line.kind === "waiting" || name ? " step-line" : ""}` }, named,
-    h("span", { class: "one-line" }, lineWord(name && line.kind === "waiting" ? "Waiting for" : word, tone), line.kind === "failed" || line.kind === "interrupted" ? " · " : " ", h("span", { class: "line-text" }, line.text)));
+    h("span", { class: "one-line" }, !(name && line.kind === "doing") && [lineWord(word, tone), line.kind === "failed" || line.kind === "interrupted" ? " · " : " "], h("span", { class: "line-text" }, line.text)), counted);
 }
 
 /**
@@ -1387,19 +1391,19 @@ function leadValue(line, name) {
  * fits. A request leads the row itself (`rowParts()`).
  */
 function statusRow(session, childrenShown = false) {
-  const progress = rowTasks(session, session.progress && taskUnit(session.progress, session));
-  // A declared run reads ORCH in every state, as on the dashboard, also while its agent plans.
+  // An orchestrator's line says its count in words.
+  const progress = !session.runCount && rowTasks(session, session.progress && taskUnit(session.progress, session));
+  // A declared run reads ORCH unless it waits, as on the dashboard, also while its agent plans.
   const orchestrates = session.orchestrator ? "ORCH" : undefined;
   // The step's nodes take the whole line and carry their own counts.
   if (session.stepper) return h("div", { class: "status-line" },
-    h("span", { class: "row-value text step-line" }, h("span", { class: "step-name inline" }, orchestrates ?? session.stepper.label), stepperNodes(session.stepper, "compact")));
+    h("span", { class: "row-value text step-line" }, h("span", { class: "step-name inline" }, session.stepper.label), stepperNodes(session.stepper, "compact")));
   const line = childrenShown && session.line?.kind === "sub" ? undefined : session.line;
   // A working agent with nothing else to say is thinking, as the chat's activity line says.
   const thinking = !line && Boolean(session.work);
   if (!line && !thinking && !progress) return undefined;
-  // A wait takes the place of the step's nodes, never of its name.
-  const name = line?.tone === "fault" ? undefined : orchestrates ?? (line?.kind === "waiting" ? session.step ?? session.stepShort : undefined);
-  return h("div", { class: "status-line" }, line || thinking ? leadValue(line, name) : h("span", { class: "row-value" }), progress);
+  const name = line?.tone === "fault" ? undefined : orchestrates;
+  return h("div", { class: "status-line" }, line || thinking ? leadValue(line, name, session.runCount) : h("span", { class: "row-value" }), progress);
 }
 
 /** What a request or fault leads its board card with, as an Inbox request row does. */

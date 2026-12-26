@@ -3644,7 +3644,7 @@
   depends_on:
   - feedback-001
 - id: feedback-010
-  status: pending
+  status: in_progress
   title: Sidebar wording
   subtitle: Say waiting the same way everywhere
   description: User reads one wording for sessions waiting on subagents and sees the

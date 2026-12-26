@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { callWords } from "./tool-action.js";
-import type { RuntimeSession, SessionAction, SessionActivity, SessionAttention, TurnEnd } from "./types.js";
+import type { RuntimeSession, SessionAction, SessionActivity, SessionAttention, TurnEnd, WorkflowLens, WorkflowRuntimeSnapshot } from "./types.js";
 import { turnEndOf } from "./turn.js";
 import { visibleAttention } from "./unread.js";
 
@@ -119,7 +119,35 @@ function helperDoing(child: RuntimeSession): string | undefined {
 export const waitedFor = ({ helpers }: HelperWait): string => helpers.length === 1 ? helpers[0]!.name : `${helpers.length} subagents`;
 /** The state as a word, where a surface else says Working, Waiting or Idle. */
 export const waitingWord = ({ helpers }: HelperWait): string => `Waiting for ${helpers.length === 1 ? "subagent" : "subagents"}`;
-/** A declared orchestration's run. Its ticket line names its runners, so a wait for them never replaces it. */
+/** What a list row or board card says after `Waiting`: `for 3 subagents`, or the one by name and what it does. */
+export const waitWords = (wait: HelperWait): { whom: string; doing?: string } => {
+  const doing = wait.helpers.length === 1 ? wait.helpers[0]!.doing : undefined;
+  return { whom: `for ${waitedFor(wait)}`, ...(doing ? { doing } : {}) };
+};
+/** Running direct and nested subagents apart, such as `2 direct, 1 nested running`; only when both exist. */
+export function helperSplit(id: string, descendants: readonly Pick<RuntimeSession, "kind" | "parentId" | "status">[]): string | undefined {
+  const running = descendants.filter((child) => child.kind === "subagent" && (child.status === "running" || child.status === "starting"));
+  const direct = running.filter((child) => child.parentId === id).length;
+  return direct && direct < running.length ? `${direct} direct, ${running.length - direct} nested running` : undefined;
+}
+/** A session that declared a ticket run. */
+export const orchestrates = (session: Pick<RuntimeSession, "orchestration">): boolean => Boolean(session.orchestration?.ticketIds.length);
+/** The lens DOING for a list row. An orchestrator inside its own plan step only plans, whatever that step's lens says (Rules before December 2026). */
+export function rowDoing(session: { workflow?: WorkflowRuntimeSnapshot; lens?: WorkflowLens }, orchestrator: boolean): string | undefined {
+  const { workflow } = session;
+  if (orchestrator && workflow && !workflow.currentStepComplete && workflow.steps[workflow.activeIndex]?.id === "plan-md") return "Planning";
+  return (workflow?.lens ?? session.lens)?.doing;
+}
+/** An orchestrator's committed tickets, such as `2 of 7 done`; one ticket, or a run the producer does not send, has no count. */
+export function runCount(session: RuntimeSession): string | undefined {
+  const run = orchestrates(session) ? (session.workflow?.lens ?? session.lens)?.run : undefined;
+  if (!run) return undefined;
+  const done = run.tickets?.length ? run.tickets.map((ticket) => ticket.state === "committed") : run.nodes.filter((node) => !node.gate).map((node) => node.state === "done");
+  return done.length > 1 ? `${done.filter(Boolean).length} of ${done.length} done` : undefined;
+}
+/** Whether the run's count follows this lead: a request, a fault, silence, a cut-off turn and a compaction stand alone. */
+export const leadTakesCount = (lead: RowLead | undefined): boolean => !lead || !["request", "error", "turn-end", "stale", "compacting"].includes(lead.kind);
+/** A declared orchestration's run without a workflow position, as the card, the board recap and the ticket table read it. */
 export const declaredRun = (session: RuntimeSession) => !session.workflow && session.orchestration?.ticketIds.length ? session.lens?.run : undefined;
 
 /** The facts a list row may lead with, as each front end reads them from its own session shape. */
@@ -136,11 +164,11 @@ export interface RowLeadFacts {
   live: boolean;
   /** `activity.compaction` running takes the line of a live row: no tool runs meanwhile. */
   activity?: SessionActivity;
-  /** The helpers it waits for (`waitingForHelpers()`), except for a declared run, whose line names them. */
+  /** The helpers it waits for (`waitingForHelpers()`); a wait outranks the step's name and a declared run. */
   waiting?: HelperWait;
-  /** The row can draw a stepper: the nodes of the session's current workflow step. */
+  /** The row can draw a stepper: the nodes of the session's current workflow step. An orchestrator's list row never does. */
   stepper?: boolean;
-  /** The producer lens's DOING. */
+  /** The producer lens's DOING; a list row takes `rowDoing()`. */
   doing?: string;
   /** The first running subagent, when the row should name it. */
   child?: { agentName: string; taskPreview?: string };
