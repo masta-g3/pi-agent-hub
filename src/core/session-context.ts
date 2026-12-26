@@ -9,6 +9,7 @@ const ATTENTION_MAX = 150;
 const ATTENTION_TITLE_MAX = 80;
 const ATTENTION_REQUEST_ID_MAX = 64;
 const RECOMMENDATION_MAX = 150;
+const REPLY_MAX = 150;
 const ARTIFACT_MAX = 1024;
 const GOAL_MAX = 80;
 const WORKTREE_ID_MAX = 128;
@@ -93,6 +94,8 @@ function parseAttention(value: unknown): SessionAttention | undefined {
   // Optional handoff details are isolated so a malformed one cannot hide the request.
   const title = boundedText(value.title, ATTENTION_TITLE_MAX);
   const recommendation = boundedText(value.recommendation, RECOMMENDATION_MAX);
+  // A question is answered by its options.
+  const reply = value.kind === "question" ? undefined : boundedText(value.reply, REPLY_MAX);
   const artifact = artifactText(value.artifact);
   return {
     ...(requestId ? { requestId } : {}),
@@ -100,6 +103,7 @@ function parseAttention(value: unknown): SessionAttention | undefined {
     text,
     ...(title ? { title } : {}),
     ...(recommendation ? { recommendation } : {}),
+    ...(reply ? { reply } : {}),
     ...(artifact ? { artifact } : {}),
   };
 }

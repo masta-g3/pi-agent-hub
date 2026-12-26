@@ -142,6 +142,9 @@ interface ReplyDraft {
   /** Highlighted `/` completion row and workflow chip; view state only. */
   match: number;
   pick?: number;
+  /** The request the draft last saw; until the user edits it, a new one replaces or removes the text it started with. */
+  request?: string;
+  edited?: boolean;
 }
 
 export class SessionsView implements Component {
@@ -637,8 +640,10 @@ export class SessionsView implements Component {
     this.normalizeListSelection();
     const snapshot = this.controller.snapshot();
     this.reconcileCardPanel();
-    this.updateReplyPanel();
     const selected = this.controller.selected();
+    // Here and not on a key, so Enter sends the text that was on screen.
+    if (this.replyEditor && selected) this.followRequest(this.replyEditor, selected);
+    this.updateReplyPanel();
     const now = this.actions.now?.() ?? Date.now();
     const sidePaneState = this.pinState();
     const filter = (this.dialog?.kind === "prompt" ? (promptFilterValue(this.dialog) ?? snapshot.filter) : snapshot.filter)?.trim() || undefined;
@@ -2009,16 +2014,13 @@ export class SessionsView implements Component {
     }
     let draft = this.replyDrafts.get(selected.id);
     if (!draft) {
-      const attention = visibleAttention(selected);
-      // With workflow chips the next step is the reply; the recommendation stays visible above the editor.
-      const chips = workflowSkillSteps(selected.workflow, this.interaction.state.skills ?? []);
-      draft = { target, input: createTextInput(!chips && attention?.kind === "ready" && attention.recommendation ? `Go ahead: ${stripAnsi(attention.recommendation)}` : ""),
-        delivery: this.interaction.state.messageDelivery === "busy" ? "steer" : "send", deliveryFocus: false, match: 0 };
+      draft = { target, input: createTextInput(), delivery: this.interaction.state.messageDelivery === "busy" ? "steer" : "send", deliveryFocus: false, match: 0 };
       this.replyDrafts.set(selected.id, draft);
     } else {
       draft.delivery = this.interaction.state.messageDelivery === "idle" ? "send" : draft.delivery === "send" ? "steer" : draft.delivery;
       draft.deliveryFocus = false;
     }
+    this.followRequest(draft, selected);
     this.closeConversation();
     this.message = undefined;
     this.clearFlash();
@@ -2027,12 +2029,31 @@ export class SessionsView implements Component {
     this.updateReplyPanel();
   }
 
+  /** Starts an untouched draft with the shown request's suggested reply; text the user typed or edited stays. Says whether a suggestion came, went or now answers another request. */
+  private followRequest(draft: ReplyDraft, session: RuntimeSession): boolean {
+    // Without the live state the workflow chips are unknown, and nothing can be sent.
+    if (draft.submitting || !this.interaction.state) return false;
+    const attention = visibleAttention(session);
+    // With workflow chips the next step is the reply; the suggested one stays visible above the editor.
+    const chips = Boolean(workflowSkillSteps(session.workflow, this.replySkills(draft)));
+    const request = JSON.stringify([attention?.requestId, attention?.text, attention?.reply]);
+    // Steps that load later clear an untouched suggestion; steps that go never bring one back.
+    if (draft.request === request && !(chips && !draft.edited && draft.input.value)) return false;
+    draft.request = request;
+    if (draft.edited && draft.input.value) return false;
+    const before = draft.input.value;
+    draft.input = createTextInput(chips ? "" : stripAnsi(attention?.reply ?? ""));
+    draft.edited = false;
+    return Boolean(before || draft.input.value);
+  }
+
   private putInReply(target: InteractionTarget, text: string): string | undefined {
     if (!sameInteractionTarget(target, this.interaction.target) || this.controller.selected()?.id !== target.managedId || !this.interaction.state?.messageDelivery) return "Reply is not available now; your text stays here";
-    const kept = this.replyDrafts.get(target.managedId)?.input.value.trim();
     this.startReply();
     if (!this.replyEditor) return "Reply is not available now; your text stays here";
+    const kept = this.replyEditor.edited ? this.replyEditor.input.value.trim() : undefined;
     this.replyEditor.input = createTextInput([text.replace(/\s+/gu, " ").trim(), kept].filter(Boolean).join(" "));
+    this.replyEditor.edited = true;
     this.updateReplyPanel();
     return undefined;
   }
@@ -2102,11 +2123,12 @@ export class SessionsView implements Component {
       draft.match = (Math.min(draft.match, matches.length - 1) + (matchesKey(data, Key.up) ? matches.length - 1 : 1)) % matches.length;
     } else if (matches.length && (matchesKey(data, Key.tab) || isEnterKey(data))) {
       draft.input = createTextInput(`/${matches[Math.min(draft.match, matches.length - 1)]!.name} `);
+      draft.edited = true;
       draft.match = 0;
     } else if (chips && (matchesKey(data, Key.left) || matchesKey(data, Key.right))) {
       draft.pick = Math.max(0, Math.min(chips.ids.length - 1, chips.pick + (matchesKey(data, Key.left) ? -1 : 1)));
     } else if (chips && isEnterKey(data)) { this.submitReply(draft, `/${chips.ids[chips.pick]}`); return; }
-    else if (matchesKey(data, Key.ctrl("u"))) draft.input = createTextInput();
+    else if (matchesKey(data, Key.ctrl("u"))) { draft.input = createTextInput(); draft.edited = true; }
     else if (isEnterKey(data)) { this.submitReply(draft); return; }
     else if (draft.delivery !== "send" && matchesKey(data, Key.tab)) draft.deliveryFocus = !draft.deliveryFocus;
     else if (draft.deliveryFocus) {
@@ -2114,7 +2136,7 @@ export class SessionsView implements Component {
     } else {
       const before = draft.input.value;
       draft.input = editTextInput(data, draft.input) ?? draft.input;
-      if (draft.input.value !== before) draft.match = 0;
+      if (draft.input.value !== before) { draft.match = 0; draft.edited = true; }
     }
     this.message = undefined;
     this.updateReplyPanel();
@@ -2145,6 +2167,12 @@ export class SessionsView implements Component {
   }
 
   private submitReply(draft: ReplyDraft, typed = draft.input.value): void {
+    const session = this.controller.selected();
+    if (session?.id === draft.target.managedId && this.followRequest(draft, session)) {
+      this.message = "Request changed; check your reply";
+      this.updateReplyPanel();
+      return;
+    }
     if (!typed.trim()) { this.message = "message is required"; return; }
     const text = toSkillCommand(typed, this.replySkills(draft));
     const command = this.dashboardCommands().find(command => command.id === `action:${draft.target.managedId}:send`);
@@ -2153,10 +2181,13 @@ export class SessionsView implements Component {
     draft.submitting = true;
     void this.writeInteraction(draft.target, label, () => {
       if (!command?.enabled) throw new Error(command?.disabledReason ?? "reply target is no longer available");
+      // Sending it makes it the user's: a refused reply stays.
+      draft.edited = true;
       if (busyRace) throw new Error("Pi started working; choose Steer now or Queue for later");
       return this.actions.sendMessage!(draft.target, text, draft.delivery);
     }, piCommand(text)).then(() => {
       draft.input = createTextInput();
+      draft.edited = false;
       draft.pick = undefined;
       draft.delivery = "send";
       draft.deliveryFocus = false;

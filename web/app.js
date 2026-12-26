@@ -2488,7 +2488,7 @@ function evidenceFact(session, proof) {
 
 /**
  * The turn's footer: the request (head, its text unless the reply above already says it, Recommends, Evidence), the
- * answer form for a question, a fault, and then `Use as reply` and `Mark read` in one row. An unread session with
+ * answer form for a question, a fault, the suggested reply, and then `Use as reply` and `Mark read` in one row. An unread session with
  * nothing else gets a footer with only Mark read. `reply` is the final message shown directly above.
  */
 function requestBlock(session, interaction, card, { reply, canRead, blocked, preview = false } = {}) {
@@ -2529,7 +2529,10 @@ function requestBlock(session, interaction, card, { reply, canRead, blocked, pre
   } else if (!spentRequest(session) && !interaction?.settling && (pending.length || (preview && attention?.kind === "question" && interaction))) {
     parts.push(["unavailable", interaction.answerUnavailable, () => h("p", { class: "notice" }, `${interaction.answerUnavailable ?? "Direct answering unavailable"}. Open this session in Pi to answer.`)]);
   }
-  const reuse = attention?.recommendation && session.canInteract ? attention.recommendation : undefined;
+  // A question has its own answer form.
+  const suggested = asking ? undefined : attention?.reply;
+  if (suggested) parts.push(["reply", suggested, () => h("p", { class: "pre suggested" }, h("span", { class: "label" }, "Reply"), `: “${suggested}”`)]);
+  const reuse = session.canInteract ? suggested : undefined;
   // Mark read binds the conversation and request it shows, so a new request rebuilds the row.
   const readKey = canRead ? `${session.piSessionId}:${shownRequestId(session) ?? ""}` : "";
   // Later… while the request is due, Wake while it is deferred: quiet keys beside Mark read, bound to what is shown.

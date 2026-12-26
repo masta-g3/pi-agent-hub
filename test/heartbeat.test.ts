@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parseSessionContext } from "../src/core/session-context.js";
 import { compactionText, contextPercent, parseContextUsage, parseEntryOrchestration, parseHeartbeat, parseHeartbeatModel, parseSessionActivity, parseWorkflowEntry, parseWorkflowSnapshot, readHeartbeat } from "../src/core/heartbeat.js";
 import { heartbeatPath } from "../src/core/paths.js";
 import { applyComputedStatus } from "../src/core/status.js";
@@ -130,6 +131,12 @@ test("workflow adapters preserve their distinct position contracts", () => {
   assert.equal(parseWorkflowSnapshot({ steps, activeStep: "execute", updatedAt: 1_000 }), undefined);
   assert.equal(parseWorkflowEntry({ steps, activeStep: "execute", activeIndex: 1, updatedAt: 1_000 }), undefined);
   assert.equal(parseWorkflowSnapshot({ steps, activeIndex: 1, activeStep: "execute", updatedAt: 1_000 }), undefined);
+});
+
+test("a handoff's suggested reply survives the entry and heartbeat round trip", () => {
+  const attention = { requestId: "r1", kind: "ready", text: "Review it", recommendation: "Approve the commit", reply: "Yes, commit it." };
+  const context = parseSessionContext({ version: 1, updatedAt: 1_000, attention });
+  assert.deepEqual(parseHeartbeat(JSON.parse(JSON.stringify({ ...core, context })), "api")?.context?.attention, attention);
 });
 
 test("heartbeat intake isolates malformed optional metadata", () => {

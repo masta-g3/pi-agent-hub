@@ -512,7 +512,7 @@ kbd {
 .block-head { font-weight: 600; color: var(--warning); }
 .block.fault .block-head { color: var(--error); }
 .block-head .glyph { display: inline-block; margin-right: var(--s1); text-align: left; }
-.block .rec .label { font-size: inherit; }
+.block :is(.rec, .suggested) .label { font-size: inherit; }
 .ev { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); min-width: 0; }
 .ev .label { font-size: var(--t-sm); }
 .ev-value { display: flex; align-items: center; gap: var(--s2); min-width: 0; max-width: 100%; }

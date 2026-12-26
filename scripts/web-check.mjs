@@ -668,7 +668,7 @@ check("Mark read sends the request shown after it changed", async (page) => {
 
 check("the request card is the turn's footer: head, Recommends, Evidence and its keys, without repeating the reply", async (page) => {
   const ready = (text) => session("a", { status: "waiting", context: { version: 1, updatedAt: 10, attention: { requestId: "r1", kind: "ready", text,
-    recommendation: "Press q in the dashboard, run pi-hub, then /reload.", artifact: "/Users/me/.local/share/agent-worktrees/x/hub/agent-work/workflow-display-install.md" } } });
+    recommendation: "Press q in the dashboard, run pi-hub, then /reload.", reply: "Yes, install it and reload.", artifact: "/Users/me/.local/share/agent-worktrees/x/hub/agent-work/workflow-display-install.md" } } });
   reset([ready("Hub and Rules are installed from the branch.")]);
   say("a", "user", "install it so I can test");
   say("a", "assistant", "**Hub and Rules** are installed from the branch.\n\nTo test, press q.");
@@ -691,8 +691,16 @@ check("the request card is the turn's footer: head, Recommends, Evidence and its
   assert.deepEqual(acts, ["Use as reply", "Mark read", "Later…"]);
   const tops = await block.locator(".block-acts button").evaluateAll((all) => all.map((el) => Math.round(el.getBoundingClientRect().top)));
   assert.equal(new Set(tops).size, 1, "one row");
+  assert.equal(await block.locator(".suggested").textContent(), "Reply: “Yes, install it and reload.”");
   await block.getByRole("button", { name: "Use as reply" }).click();
-  assert.equal(await reply(page).inputValue(), "Press q in the dashboard, run pi-hub, then /reload.");
+  assert.equal(await reply(page).inputValue(), "Yes, install it and reload.");
+  assert.deepEqual(sends(), [], "nothing is sent");
+  // The same request with other words: the card and its key follow.
+  change(() => { const row = ready("Hub and Rules are installed from the branch."); row.context.attention.reply = "Not yet."; world.sessions = [row]; });
+  await block.getByText("Reply: “Not yet.”").waitFor();
+  await blurReply(page);
+  await block.getByRole("button", { name: "Use as reply" }).click();
+  assert.equal(await reply(page).inputValue(), "Not yet.");
   // Different words: the card shows them, also when the reply holds them only inside a longer sentence.
   change(() => { world.sessions = [ready("Something the reply never said.")]; });
   await block.getByText("Something the reply never said.").waitFor();
@@ -702,6 +710,9 @@ check("the request card is the turn's footer: head, Recommends, Evidence and its
   change(() => { world.sessions = [{ ...ready("x"), context: { version: 1, updatedAt: 11, attention: { requestId: "r2", kind: "ready", text: "x", artifact: "https://example.com/runs/42/report" } } }]; });
   await block.locator(".ev .path", { hasText: "https://example.com/runs/42/report" }).waitFor();
   assert.equal(await block.locator(".ev a").count(), 0);
+  // No suggested reply, no key.
+  assert.equal(await block.locator(".suggested").count(), 0);
+  assert.deepEqual(await block.locator(".block-acts button").allTextContents(), ["Mark read", "Later…"]);
 });
 
 check("Mark read on the card sends the same write as before and shows Undo; an unread session without a request gets a Mark read footer", async (page) => {
@@ -992,7 +1003,7 @@ check("workspace preview shows last resting outcome and recorded closure without
 
 const handoffSession = (artifact, overrides) => session("a", { status: "waiting", title: "Price Engine Workflow", group: "records",
   context: { version: 1, updatedAt: 10, attention: { requestId: "ra", kind: "ready", title: "Owned chart now matches wanted chart",
-    text: "Owned charts show current asks.", recommendation: "Open Tainy – Data and try show all pressings.", artifact } }, ...overrides });
+    text: "Owned charts show current asks.", recommendation: "Open Tainy – Data and try show all pressings.", reply: "Show me all pressings.", artifact } }, ...overrides });
 
 check("handoff evidence: real separate tab from passive split, phone and chat; stale and unsafe destinations", async (page) => {
   const site = `http://127.0.0.1:${serverPort}/records?chart=owned`;
@@ -1149,7 +1160,7 @@ check("desktop handoff keeps its actions with the request, folds a finished list
     items: ["Keep ticket names", "Preserve progress", "Show the latest reply", "Check the result"].map((text) => ({ state: "done", text })) };
   reset([session("a", { status: "waiting", title: "Rules Hub Review", group: "hub",
     context: { version: 1, updatedAt: 1, attention: { requestId: "ready-a", kind: "ready", title: "Review complete: all four findings fixed",
-      text: "The final review found no remaining issues.", recommendation: "Run /reflect to update the docs.", artifact: "https://example.org/review" } },
+      text: "The final review found no remaining issues.", recommendation: "Run /reflect to update the docs.", reply: "Yes, update the docs.", artifact: "https://example.org/review" } },
     workflow: { steps: [{ id: "review", short: "RV" }, { id: "reflect", short: "RF" }], activeIndex: 0, currentStepComplete: true, updatedAt: 1, lens: { list } } })]);
   world.skills = [{ name: "reflect", description: "" }];
   await page.setViewportSize(WIDE_1200);
@@ -10517,8 +10528,8 @@ check("phone dock: a multi-question form docks only its controls, hides the comp
   await reply(page).waitFor();
 });
 
-check("phone dock: Use as reply, the palette's Reply and p reveal the hidden composer, and Answer instead returns to the same page", async (page) => {
-  reset([session("ask", { status: "waiting", context: { version: 1, updatedAt: 10, attention: { requestId: "r1", kind: "question", text: "Three questions", recommendation: "Pick bubbles." } } })]);
+check("phone dock: a question has no Use as reply; the palette's Reply and p reveal the hidden composer, and Answer instead returns to the same page", async (page) => {
+  reset([session("ask", { status: "waiting", context: { version: 1, updatedAt: 10, attention: { requestId: "r1", kind: "question", text: "Three questions", recommendation: "Pick bubbles.", reply: "Bubbles, please." } } })]);
   world.pending.set("ask", [{ toolCallId: "call-3", params: { questions: THREE } }]);
   await open(page, "/#/s/ask");
   const dock = page.locator(".dock");
@@ -10527,11 +10538,10 @@ check("phone dock: Use as reply, the palette's Reply and p reveal the hidden com
   await dock.getByRole("button", { name: "Next question" }).click();
   await page.locator(".qform").getByText("Question 2 of 3").waitFor();
   assert.equal(await reply(page).isVisible(), false, "the composer hides while the form is docked");
-  // Use as reply: the composer shows with the recommendation, focused.
-  await page.locator(".block").getByRole("button", { name: "Use as reply" }).click();
-  await reply(page).waitFor();
-  assert.equal(await reply(page).inputValue(), "Pick bubbles.");
-  assert.equal(await reply(page).evaluate((box) => box === document.activeElement), true, "the reply box has focus");
+  // The form answers it: no suggested reply and no key for one.
+  assert.equal(await page.getByRole("button", { name: "Use as reply" }).count() + await page.locator(".suggested").count(), 0);
+  await sessionBar(page).getByRole("button", { name: "Reply instead" }).click();
+  await reply(page).fill("Pick bubbles.");
   await blurReply(page);
   // Answer instead: the same page, the choice kept, and the draft kept.
   await sessionBar(page).getByRole("button", { name: "Answer instead" }).click();
@@ -14433,7 +14443,7 @@ check("split preview: a deferred held handoff keeps only displayed copy and a co
     }
     assert.equal(await pane.getByText("+displayed line").count(), late ? 0 : 1);
     assert.equal(await pane.getByText("Reading changes…").count(), 0);
-    assert.equal(await pane.getByRole("button", { name: /Review diff|Use as reply|Later…/u }).count(), 0);
+    assert.equal(await pane.getByRole("button", { name: /Review diff|Use as reply|Later…/u }).count() + await pane.locator(".suggested").count(), 0);
     await pane.getByRole("button", { name: "Mark read" }).waitFor();
     if (late) {
       change(() => { world.sessions = [session("a", { status: "waiting", ...attention("ready", "rb", "Replacement") })]; });
@@ -16109,7 +16119,7 @@ const PREVIEW_STATES = () => {
     session("idle", { context: { version: 1, updatedAt: 1, progress: { goal: "Restyle the page", updatedAt: 1 } } }),
     session("busy", { status: "running", activity: { current: { tool: "bash", detail: "npm test", at: 1 } } }),
     session("ask", { status: "waiting", ...attention("question", "r-ask", "Three questions") }),
-    session("ready", { status: "waiting", context: { version: 1, updatedAt: 10, attention: { requestId: "r-ready", kind: "ready", title: "Review complete: all four findings are fixed", text: long, recommendation: "Run /commit to finish.", artifact: "https://example.org/review" } } }),
+    session("ready", { status: "waiting", context: { version: 1, updatedAt: 10, attention: { requestId: "r-ready", kind: "ready", title: "Review complete: all four findings are fixed", text: long, recommendation: "Run /commit to finish.", reply: "Yes, commit it, then open the pull request and tell me when every check has passed on both devices, and wait for my review before you merge it.", artifact: "https://example.org/review" } } }),
     session("plain", { status: "waiting", ...attention("ready", "r-plain", "Done") }),
     session("block", { status: "waiting", ...attention("blocked", "r-block", long) }),
     session("fault", { status: "error", error: "Pi exited with code 1" }),
@@ -16174,6 +16184,14 @@ check("clear actions: secondary actions have one outline in previews, conversati
         assert.deepEqual(await shapeless(view, keys), [], `${path} ${id} at ${width}`);
         assert.ok(await view.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${path} ${id} scrolls sideways at ${width}, ${size}%`);
         if (id === "ready") for (const name of ["Use as reply", "Mark read", "Later…"]) assert.ok((await view.locator("#app").getByRole("button", { name }).boundingBox()).height >= 44, name);
+        if (id === "ready" && path === "preview" && width === 360) {
+          const words = PREVIEW_STATES().find((row) => row.id === "ready").context.attention.reply;
+          assert.equal(await view.locator("#app .suggested").textContent(), `Reply: “${words}”`);
+          await view.locator("#app").getByRole("button", { name: "Use as reply" }).click();
+          assert.equal(await reply(view).inputValue(), words);
+          assert.deepEqual(sends(), []);
+          await reply(view).fill("");
+        }
       }
       await open(view, "/#/s/idle");
       await view.evaluate((percent) => { document.documentElement.style.fontSize = `${percent}%`; }, size);
@@ -17548,7 +17566,7 @@ check("preview: each state has its own order and words at 390, 820 and 1440", as
       ...[1, 2, 3].map((n) => session(`kid${n}`, { kind: "subagent", parentId: "work", status: "running", agentName: `critic-${n}`, taskPreview: `Check part ${n}`, createdAt: n, piSessionId: undefined, interaction: undefined })),
       session("silent", { title: "Game feel", group: "moonland", cwd: "/src/moonland", status: "running", model, context: PREVIEW_GOAL("Audit the game"), activity: { eventAt: ago(3 * 3600) } }),
       session("ask", { title: "Docs refresh", group: "data", cwd: "/src/data", status: "waiting", ...attention("question", "r-ask", "Which layout?") }),
-      session("ready", { title: "Security", group: "homepage", cwd: "/src/homepage", status: "waiting", context: { ...PREVIEW_GOAL("Audit the site"), attention: { requestId: "r-ready", kind: "ready", title: "PRs merged", text: "Both are live.", recommendation: "Sign in once.", artifact: "https://github.com/a/b/pull/42" } } }),
+      session("ready", { title: "Security", group: "homepage", cwd: "/src/homepage", status: "waiting", context: { ...PREVIEW_GOAL("Audit the site"), attention: { requestId: "r-ready", kind: "ready", title: "PRs merged", text: "Both are live.", recommendation: "Sign in once.", reply: "I signed in, go on.", artifact: "https://github.com/a/b/pull/42" } } }),
       session("fault", { title: "Test hunt", group: "core", cwd: "/src/core", status: "error", error: "provider returned 529", lastActivityAt: ago(240), context: PREVIEW_GOAL("Find the flaky test") }),
       session("done", { title: "Loom", group: "sentiment", cwd: "/src/sentiment", dismissedRequestId: "old", context: { ...PREVIEW_GOAL("Weave the timeline"), attention: { requestId: "old", kind: "ready", text: "The loom works" } }, activity: { recent: [{ tool: "read", detail: "a.ts", at: ago(40) }] } }),
     ]);
