@@ -572,6 +572,18 @@ test("a parent row carries its first eight direct children, running first, with 
   assert.equal(buildInboxSnapshot([session("solo")], NOW).tiers[0]!.sessions[0]!.children, undefined);
 });
 
+test("ended children that did not fail follow the others and are counted by the line they fold under", () => {
+  const end = (id: string, how: "finished" | "failed" | "stopped") => session(id, { kind: "subagent", parentId: "p", status: "stopped", agentName: id, ended: { how, at: NOW - 1_000 } });
+  const row = (kids: RuntimeSession[]) => buildInboxSnapshot([session("p", { status: "running" }), ...kids], NOW).tiers.flatMap((tier) => tier.sessions)[0]!;
+  const many = row([...Array.from({ length: 12 }, (_, index) => end(`done${index}`, "finished")), end("broken", "failed"), session("run", { kind: "subagent", parentId: "p", status: "running" })]);
+  assert.deepEqual(many.children!.slice(0, 2).map((child) => child.id), ["run", "broken"]);
+  assert.equal(many.children!.length, 10, "two in view and the first eight that fold");
+  assert.deepEqual(many.endedFold, { text: "12 finished", count: 12 });
+  assert.equal(many.moreChildren, undefined);
+  assert.deepEqual(row([end("a", "finished"), end("b", "stopped")]).endedFold, { text: "2 ended", count: 2 });
+  assert.equal(row([end("broken", "failed")]).endedFold, undefined);
+});
+
 test("an archived parent lists no children", () => {
   const snapshot = buildInboxSnapshot([
     session("a", { bucket: "archived", bucketChangedAt: NOW }),

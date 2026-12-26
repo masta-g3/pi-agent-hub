@@ -40,6 +40,8 @@ export type SessionListTarget =
   | { kind: "session"; id: string }
   | { kind: "session-continuation"; id: string }
   | { kind: "archive-disclosure" }
+  /** The line for a parent's ended subagents; `id` is the parent. */
+  | { kind: "ended-fold"; id: string }
   | { kind: "release-cue" }
   | { kind: "repo-header"; repoKey: string }
   | { kind: "section-header"; section: "health" | "active" | "quiet" | "archived" };
@@ -921,6 +923,14 @@ function lastChild(session: RenderSession, siblings: RenderSession[]): boolean {
   return session.kind === "subagent" && !siblings.slice(siblings.indexOf(session) + 1).some((candidate) => candidate.kind === "subagent" && candidate.parentId === session.parentId);
 }
 
+/** The line under a tree's last row that stands for its ended subagents. */
+function endedFoldLine(session: RenderSession, siblings: RenderSession[], width: number, styles: LayoutStyles): { id: string; line: string } | undefined {
+  const owner = siblings.find((candidate) => candidate.id === session.cockpitOwnerId);
+  if (!owner?.endedFold || siblings.slice(siblings.indexOf(session) + 1).some((candidate) => candidate.cockpitOwnerId === owner.id)) return undefined;
+  const { text, open } = owner.endedFold;
+  return { id: owner.id, line: truncate(`${width < BOARD_WIDE_CARD ? " " : "  "}${styles.accent(open ? glyphs.expanded : glyphs.collapsed)} ${styles.muted(text)}`, width) };
+}
+
 interface SessionLineMeta {
   ownerId?: string;
   sectionOwnerIds?: string[];
@@ -1055,6 +1065,11 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
       for (let index = rowStart; index < rows.length; index++) rows[index]!.line = `${stripe}${sliceByColumn(rows[index]!.line, 1, width)}`;
     }
     if (session.selected) selectedEndIndex = rows.length - 1;
+    const fold = endedFoldLine(session, siblings, width, rowStyles);
+    if (fold) {
+      pushLine(fold.line, { kind: "ended-fold", id: fold.id }, session).priority = 3;
+      detailCount += 1;
+    }
   };
   const releaseCue = model.guidance.releaseCue;
   let releaseCueRendered = false;
@@ -1442,7 +1457,7 @@ function laneSignals(section: RenderSection, room: number, styles: LayoutStyles)
 }
 
 /** A session's rows on the board, painted for their width; the rows of the selected owner's tree are plated. */
-interface BoardBlock { session: RenderSession; lines: string[] }
+interface BoardBlock { session: RenderSession; lines: string[]; /** The parent whose ended subagents the last line stands for. */ foldId?: string }
 /** What a lane scrolls by: a card or subagent row, two cards side by side with their trees, or the empty-lane note. */
 interface BoardUnit { lane: number; cells: { width: number; blocks: BoardBlock[] }[]; rows: number; note?: string }
 
@@ -1453,7 +1468,8 @@ function boardBlock(session: RenderSession, siblings: RenderSession[], width: nu
     ? [renderSessionRow(session, width, inner, { repoMode: false, terminalWidth: width, childLast: lastChild(session, siblings) })]
     : draw(inner);
   const stripe = session.selected ? cardStripe(selectionTone(session, inner)) : "";
-  return { session, lines: lines.map((line) => {
+  const fold = endedFoldLine(session, siblings, width, inner);
+  return { session, ...(fold ? { foldId: fold.id } : {}), lines: [...lines, ...(fold ? [fold.line] : [])].map((line) => {
     const padded = pad(line, width);
     const striped = stripe ? `${stripe}${sliceByColumn(padded, 1, width - 1)}` : padded;
     return plated ? styles.selected(striped) : striped;
@@ -1463,8 +1479,8 @@ function boardBlock(session: RenderSession, siblings: RenderSession[], width: nu
 /** Rows drawn from blocks side by side, `BOARD_GAP` apart, each row knowing which card is where. */
 function unitRows(unit: BoardUnit, width: number): DrawnList["rows"] {
   if (unit.note !== undefined) return [{ line: pad(unit.note, width) }];
-  const columns = unit.cells.map((cell) => cell.blocks.flatMap(({ session, lines }) => lines.map((line, index) => ({
-    line, target: { kind: index ? "session-continuation" as const : "session" as const, id: session.id },
+  const columns = unit.cells.map((cell) => cell.blocks.flatMap(({ session, lines, foldId }) => lines.map((line, index) => ({
+    line, target: foldId !== undefined && index === lines.length - 1 ? { kind: "ended-fold" as const, id: foldId } : { kind: index ? "session-continuation" as const : "session" as const, id: session.id },
   }))));
   return Array.from({ length: unit.rows }, (_, row) => {
     let x = 0;
