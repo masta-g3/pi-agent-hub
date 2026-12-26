@@ -109,6 +109,18 @@ test("an untouched suggested reply follows its request, open or closed; edited t
   assert.equal(sent[0]?.message, "Yes to that.");
 });
 
+test("a reply after a failed turn starts empty: the older request's suggestion answers something else", async () => {
+  const { view, controller, sent } = await setup({ ready: true });
+  view.handleInput("p"); assert.match(text(view), /them\.█/);
+  const row = controller.snapshot().sessions[0]! as RuntimeSession;
+  row.turnEnd = { kind: "failed", reason: "Overloaded" };
+  view.handleInput("\r"); await tick();
+  assert.equal(sent.length, 0);
+  assert.doesNotMatch(text(view), /them\.█/);
+  type(view, "try again"); view.handleInput("\r"); await tick();
+  assert.equal(sent[0]?.message, "try again");
+});
+
 const suggest = (controller: SessionsController, requestId: string, reply: string) => {
   controller.snapshot().sessions[0]!.context = { version: 1, updatedAt: 2, attention: { kind: "ready", text: `Request ${requestId}`, requestId, reply } };
 };

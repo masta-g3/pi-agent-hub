@@ -1,8 +1,7 @@
 import { sessionClosure } from "./session-bucket.js";
-import { requestCutOff } from "./turn.js";
 import type { ManagedSession, RuntimeSession, SessionAttention, SessionSnooze } from "./types.js";
 
-type AttentionFields = Pick<RuntimeSession, "status" | "context" | "acknowledgedAt" | "dismissedRequestId" | "turnEnd">;
+type AttentionFields = Pick<RuntimeSession, "status" | "context" | "acknowledgedAt" | "dismissedRequestId">;
 
 /**
  * The request a waiting or idle row still has outstanding. A request with an ID is hidden only by a read of that exact
@@ -12,7 +11,6 @@ type AttentionFields = Pick<RuntimeSession, "status" | "context" | "acknowledged
 export function outstandingAttention(session: AttentionFields): SessionAttention | undefined {
   if (session.status !== "waiting" && session.status !== "idle") return undefined;
   const attention = session.context?.attention;
-  if (requestCutOff(session, attention?.requestId)) return undefined;
   if (attention?.requestId) return session.dismissedRequestId === attention.requestId ? undefined : attention;
   if (session.acknowledgedAt !== undefined && session.context !== undefined
     && session.acknowledgedAt >= session.context.updatedAt) return undefined;

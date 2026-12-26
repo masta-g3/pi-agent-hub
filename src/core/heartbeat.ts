@@ -98,6 +98,8 @@ export function parseHeartbeat(value: unknown, expectedSessionId: string): Heart
     updatedAt: value.updatedAt,
     ...(operation ? { operation } : {}),
     ...(turn ? { turn } : {}),
+    ...(value.kind === "subagent" ? {} : optionalStringField("cutOffRequest", value.cutOffRequest)),
+    ...(nonnegativeFinite(value.piStartedAt) ? { piStartedAt: value.piStartedAt } : {}),
     ...(Number.isInteger(value.extension) && (value.extension as number) > 0 ? { extension: value.extension as number } : {}),
     ...(value.kind === "main" || value.kind === "subagent" ? { kind: value.kind } : {}),
     ...optionalStringField("parentId", value.parentId),

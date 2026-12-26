@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import piAgentHubExtension from "../src/extension/index.js";
@@ -14,6 +14,9 @@ import { overrideEnv } from "./helpers.js";
 
 const EXTENSION_KEY = Symbol.for("pi-agent-hub.extension.loaded");
 const CREDIT = '400 {"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low"},"request_id":"req_1"}';
+
+/** Without the entry it names, which only a restart reads. */
+const plain = (turn: Heartbeat["turn"]) => { const { entryId: _, ...rest } = { entryId: undefined, ...turn }; return rest; };
 
 type Handler = (event: unknown, ctx: unknown) => Promise<void> | void;
 
@@ -76,7 +79,7 @@ test("a final provider error is the turn's end, with its reason, and the session
   await pi.send("agent_settled");
   const beat = await pi.beat();
   assert.equal(beat.state, "waiting");
-  assert.deepEqual(beat.turn, { kind: "failed", reason: "Your credit balance is too low" });
+  assert.deepEqual(plain(beat.turn), { kind: "failed", reason: "Your credit balance is too low" });
   await pi.run();
   assert.deepEqual((await pi.beat()).turn, { kind: "open" }, "the next turn clears it");
   await pi.turn("stop");
@@ -146,7 +149,7 @@ test("a turn the user stopped is not a failure, in the turn, in a retry's wait o
   await pi.turn("error", CREDIT);
   await pi.send("agent_end");
   await pi.send("agent_settled", { aborted: false });
-  assert.deepEqual((await pi.beat()).turn, { kind: "failed", reason: "Your credit balance is too low" }, "Pi says it was not");
+  assert.deepEqual(plain((await pi.beat()).turn), { kind: "failed", reason: "Your credit balance is too low" }, "Pi says it was not");
 }));
 
 test("exhausted retries and a recovery that fails or has nothing to compact are failures", () => withPi(async (pi) => {
@@ -156,7 +159,7 @@ test("exhausted retries and a recovery that fails or has nothing to compact are 
   await pi.send("agent_start");
   await pi.turn("error", "529 still overloaded");
   await pi.settle();
-  assert.deepEqual((await pi.beat()).turn, { kind: "failed", reason: "529 still overloaded" });
+  assert.deepEqual(plain((await pi.beat()).turn), { kind: "failed", reason: "529 still overloaded" });
 
   await pi.run();
   pi.omit(await pi.turn("error", "prompt is too long"), 9_000);
@@ -164,12 +167,12 @@ test("exhausted retries and a recovery that fails or has nothing to compact are 
   await pi.send("session_before_compact", { reason: "overflow", willRetry: true });
   await pi.send("session_compact_failed", { reason: "overflow", aborted: false, errorMessage: "no summary" });
   await pi.send("agent_settled");
-  assert.deepEqual((await pi.beat()).turn, { kind: "failed", reason: "prompt is too long" });
+  assert.deepEqual(plain((await pi.beat()).turn), { kind: "failed", reason: "prompt is too long" });
 
   await pi.run();
   pi.omit(await pi.turn("error", "prompt is too long"), 0);
   await pi.settle();
-  assert.deepEqual((await pi.beat()).turn, { kind: "failed", reason: "prompt is too long" }, "nothing to compact");
+  assert.deepEqual(plain((await pi.beat()).turn), { kind: "failed", reason: "prompt is too long" }, "nothing to compact");
 }));
 
 /** Ends one Pi as `end` does and starts the next on the same conversation; returns its heartbeat. */
@@ -190,7 +193,8 @@ const REQUEST = { type: "custom", customType: "pi-agent-hub-context", data: { ve
 test("an open question and a running turn read as interrupted after a kill and after an orderly end", async () => {
   for (const keep of [true, false]) {
     const question = await restarted(async (pi) => { await pi.run(); pi.branch.push(REQUEST); await pi.ask("q1"); }, { keep });
-    assert.deepEqual(question.beat.turn, { kind: "interrupted", what: "question", toolCallId: "q1", requestId: "r1" }, `question, killed: ${keep}`);
+    assert.deepEqual(question.beat.turn, { kind: "interrupted", what: "question", toolCallId: "q1" }, `question, killed: ${keep}`);
+    assert.equal(question.beat.context?.attention, undefined, "nothing can answer it any more");
     assert.equal(question.beat.state, "waiting");
     const running = await restarted(async (pi) => { await pi.run(); pi.say({ role: "assistant", content: [], stopReason: "toolUse" }); }, { keep });
     assert.deepEqual(running.beat.turn, { kind: "interrupted", what: "turn" }, `turn, killed: ${keep}`);
@@ -215,7 +219,7 @@ test("prompts that other extensions close during shutdown do not hide the open q
 
 test("marks survive another restart, and the next turn or another branch clears them", async () => {
   const failed = await restarted(async (pi) => { await pi.run(); await pi.turn("error", CREDIT); await pi.settle(); });
-  assert.deepEqual(failed.beat.turn, { kind: "failed", reason: "Your credit balance is too low" });
+  assert.deepEqual(plain(failed.beat.turn), { kind: "failed", reason: "Your credit balance is too low" });
   const root = await mkdtemp(join(tmpdir(), "turn-end-"));
   let pi = await managedPi({ root });
   await pi.start(); await pi.run(); await pi.ask("q1"); await pi.end(true);
@@ -233,6 +237,32 @@ test("marks survive another restart, and the next turn or another branch clears 
   await rm(root, { recursive: true, force: true });
 });
 
+test("a question that died with its Pi stays no request through the next turns and restarts; a new one shows", async () => {
+  const root = await mkdtemp(join(tmpdir(), "turn-end-"));
+  let pi = await managedPi({ root });
+  await pi.start(); await pi.run(); pi.branch.push(REQUEST); await pi.ask("q1");
+  await pi.send("model_select");
+  assert.equal((await pi.beat()).context?.attention?.requestId, "r1");
+  await pi.end(true);
+  pi = await managedPi({ root, branch: pi.branch });
+  await pi.start();
+  // The provider refuses the unanswered call.
+  await pi.run(); await pi.turn("error", CREDIT); await pi.settle();
+  assert.equal((await pi.beat()).turn?.kind, "failed");
+  assert.equal((await pi.beat()).context?.attention, undefined, "failed");
+  await pi.end();
+  pi = await managedPi({ root, branch: pi.branch });
+  await pi.start();
+  assert.equal((await pi.beat()).context?.attention, undefined, "restarted");
+  await pi.run(); await pi.turn("stop"); await pi.settle();
+  assert.equal((await pi.beat()).context?.attention, undefined, "finished");
+  pi.branch.push({ ...REQUEST, data: { ...REQUEST.data, attention: { ...REQUEST.data.attention, requestId: "r2" } } });
+  await pi.send("model_select");
+  assert.equal((await pi.beat()).context?.attention?.requestId, "r2");
+  await pi.end();
+  await rm(root, { recursive: true, force: true });
+});
+
 test("nothing is marked without this session's own evidence for this conversation", async () => {
   const finished = async (pi: Pi) => { await pi.run(); await pi.turn("stop"); await pi.settle(); };
   const asking = async (pi: Pi) => { await pi.run(); await pi.ask("q1"); };
@@ -246,6 +276,8 @@ test("nothing is marked without this session's own evidence for this conversatio
   await none("a reply recorded just before the kill", async (pi) => { await pi.run(); await pi.turn("stop"); }, { keep: true });
   await none("continued outside Hub", async (pi) => { await pi.run(); await pi.turn("error", CREDIT); await pi.settle(); },
     { between: (branch) => { branch.push({ type: "message", id: "x", message: { role: "user", content: "again" } }, { type: "message", id: "y", message: { role: "assistant", content: [], stopReason: "stop" } }); } });
+  await none("another try outside Hub that failed too", async (pi) => { await pi.run(); await pi.turn("error", CREDIT); await pi.settle(); },
+    { between: (branch) => { branch.push({ type: "message", id: "x", message: { role: "user", content: "again" } }, { type: "message", id: "y", message: { role: "assistant", content: [], stopReason: "error" } }); } });
   // An answer recorded just before the kill leaves a run that did not finish.
   const answered = await restarted(asking, { keep: true, between: (branch) => { branch.push({ type: "message", id: "a", message: { role: "toolResult", toolCallId: "q1", content: [] } }); } });
   assert.deepEqual(answered.beat.turn, { kind: "interrupted", what: "turn" });
@@ -273,34 +305,83 @@ test("the reason is one bounded plain line, taken out of a JSON error", () => {
   for (const bad of [null, "failed", { kind: "other" }, { kind: "interrupted" }]) assert.equal(parseTurn(bad), undefined);
 });
 
-test("a restarted Pi takes the bridge over once the Pi before it is gone, without holding up its start", async () => {
+/** A Pi whose first bridge starts are refused, as while the Pi before it still answers. */
+async function takeover(start: (attempt: number) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), "turn-end-bridge-"));
   const restore = overrideEnv({ [SESSION_ID_ENV]: "managed", [STATE_ENV]: root, [KIND_ENV]: undefined, PI_TMUX_SUBAGENTS_JOB_ID: undefined });
   delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
   const handlers = new Map<string, Handler>();
-  const notices: string[] = [];
-  let tries = 0;
-  const ctx = { cwd: root, hasUI: true, isIdle: () => true, hasPendingMessages: () => false, ui: { getEditorText: () => "", notify: (text: string) => { notices.push(text); } }, sessionManager: { getSessionId: () => "pi-1", getBranch: () => [] } };
+  const seen = { notices: [] as string[], tries: 0, closed: 0 };
+  const ctx = { cwd: root, hasUI: true, isIdle: () => true, hasPendingMessages: () => false, ui: { getEditorText: () => "", notify: (text: string) => { seen.notices.push(text); } }, sessionManager: { getSessionId: () => "pi-1", getBranch: () => [] } };
   piAgentHubExtension({ on: (name: string, handler: Handler) => { handlers.set(name, handler); }, registerTool() {}, events: { on: () => () => {}, emit() {} }, getCommands: () => [] } as unknown as Parameters<typeof piAgentHubExtension>[0], {
     registerMcp: async () => async () => {},
     startInteraction: (async () => {
-      if (++tries < 3) throw new Error(ENDPOINT_OCCUPIED);
-      return { target: { managedId: "managed", piSessionId: "pi-1", instanceId: "taken-over" }, branchChanged() {}, lifecycleChanged() {}, close: async () => {} };
+      await start(++seen.tries);
+      return { target: { managedId: "managed", piSessionId: "pi-1", instanceId: "taken-over" }, branchChanged() {}, lifecycleChanged() {}, close: async () => { seen.closed += 1; } };
     }) as never,
   });
-  const beat = async () => JSON.parse(await readFile(heartbeatPath("managed", { [STATE_ENV]: root }), "utf8")) as Heartbeat;
+  return {
+    seen, send: async (name: string) => { await handlers.get(name)!({}, ctx); },
+    beat: async () => JSON.parse(await readFile(heartbeatPath("managed", { [STATE_ENV]: root }), "utf8")) as Heartbeat,
+    end: async () => { restore(); delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY]; await rm(root, { recursive: true, force: true }); },
+  };
+}
+const occupied = () => { throw new Error(ENDPOINT_OCCUPIED); };
+const until = async (done: () => boolean | Promise<boolean>) => { for (let i = 0; i < 100 && !await done(); i += 1) await new Promise((resolve) => setTimeout(resolve, 50)); };
+
+test("a restarted Pi takes the bridge over once the Pi before it is gone, without holding up its start", async () => {
+  const pi = await takeover(async (attempt) => { if (attempt < 3) occupied(); });
   try {
-    await handlers.get("session_start")!({ reason: "startup" }, ctx);
-    assert.equal(tries, 1);
-    assert.equal((await beat()).interaction, undefined);
-    for (let i = 0; i < 100 && !(await beat()).interaction; i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
-    assert.equal((await beat()).interaction?.instanceId, "taken-over");
-    assert.equal(tries, 3);
-    assert.deepEqual(notices, []);
-  } finally {
-    await handlers.get("session_shutdown")!({ reason: "quit" }, ctx);
-    restore();
-    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
-    await rm(root, { recursive: true, force: true });
-  }
+    await pi.send("session_start");
+    assert.equal(pi.seen.tries, 1);
+    assert.equal((await pi.beat()).interaction, undefined);
+    await until(async () => Boolean((await pi.beat()).interaction));
+    assert.equal((await pi.beat()).interaction?.instanceId, "taken-over");
+    assert.equal(pi.seen.tries, 3);
+    assert.deepEqual(pi.seen.notices, []);
+  } finally { await pi.send("session_shutdown"); await pi.end(); }
 });
+
+test("a takeover ends with its Pi: no try after shutdown, and a bridge that opens during it is closed again", async () => {
+  let opened!: () => void;
+  const pi = await takeover(async (attempt) => { if (attempt === 1) occupied(); await new Promise<void>((resolve) => { opened = resolve; }); });
+  try {
+    await pi.send("session_start");
+    await until(() => pi.seen.tries === 2);
+    await pi.send("session_shutdown");
+    opened();
+    await until(() => pi.seen.closed === 1);
+    assert.equal(pi.seen.closed, 1);
+    assert.equal((await pi.beat()).state, "shutdown");
+    assert.equal((await pi.beat()).interaction, undefined);
+  } finally { await pi.end(); }
+  const waiting = await takeover(async () => { occupied(); });
+  try {
+    await waiting.send("session_start");
+    await waiting.send("session_shutdown");
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    assert.equal(waiting.seen.tries, 1);
+  } finally { await waiting.end(); }
+});
+
+test("a Pi that is still ending never writes over the one that replaced it; any other heartbeat gives way", () => withPi(async (pi) => {
+  await pi.run();
+  const mine = await pi.beat();
+  assert.equal(mine.turn?.kind, "open");
+  const file = heartbeatPath("managed", { [STATE_ENV]: pi.root });
+  const later = { ...mine, piStartedAt: performance.timeOrigin + 1_000, updatedAt: Date.now(), turn: { kind: "interrupted", what: "turn" } };
+  const survives = async (other: object) => {
+    await writeFile(file, JSON.stringify(other));
+    await pi.send("model_select");
+    return (await pi.beat()).turn?.kind === "interrupted";
+  };
+  assert.equal(await survives(later), true, "the restarted Pi's");
+  assert.equal(await survives({ ...later, piSessionId: "pi-2" }), false, "another conversation, such as a Pi started inside this one");
+  assert.equal(await survives({ ...later, updatedAt: Date.now() - 120_000 }), false, "one that stopped reporting");
+  assert.equal(await survives({ ...later, state: "shutdown" }), false, "one that ended");
+  assert.equal(await survives({ ...later, piStartedAt: performance.timeOrigin - 1_000 }), false, "an earlier Pi's");
+  // Its last heartbeat gives way to a restart with a new conversation too.
+  await writeFile(file, JSON.stringify({ ...later, piSessionId: "pi-2" }));
+  await pi.send("session_shutdown");
+  assert.equal((await pi.beat()).piSessionId, "pi-2");
+}));

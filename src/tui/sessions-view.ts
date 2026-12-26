@@ -5,7 +5,7 @@ import { glyphs, plainMarks } from "./glyphs.js";
 import { sessionUndo, type RegistryChange, type SessionUndo, type UndoKind } from "../core/session-undo.js";
 import { createUsageView, handleUsageInput, renderUsageView } from "./usage-view.js";
 import { mergeUsageSnapshots } from "../core/usage.js";
-import { requestCutOff } from "../core/turn.js";
+import { failedTurn } from "../core/turn.js";
 import { ConversationReader, inGlyphs, type LiveNow, renderConversationPane, SelectedInteractionObserver } from "./conversation.js";
 import { conversationToken } from "../core/conversation.js";
 import { callWords, SHELL_COMMAND } from "../core/tool-action.js";
@@ -454,7 +454,7 @@ export class SessionsView implements Component {
       const answer = commandForKey(this.dashboardCommands(), data);
       if (answer?.action === "answer" && answer.targetSessionId === this.selectedSessionTarget) { this.executeDashboardCommand(answer.id); return; }
       const selected = this.selectedInteractionSession();
-      const questionAttention = selected && (selected.status === "waiting" || selected.status === "idle") && selected.context?.attention?.kind === "question" && !requestCutOff(selected, selected.context.attention.requestId);
+      const questionAttention = selected && (selected.status === "waiting" || selected.status === "idle") && selected.context?.attention?.kind === "question";
       const pendingQuestion = selected && sameInteractionTarget(this.interaction.target, this.actions.interactionTarget?.(selected))
         && (this.interaction.state?.pending.length || this.interaction.state?.questionUnavailableReason);
       if (questionAttention || pendingQuestion) { this.openQuestion(); return; }
@@ -1017,7 +1017,7 @@ export class SessionsView implements Component {
     const title = `${heading} ${glyphs.pendingStep} ${selected ? `${selected.title} [${selected.group}]` : "Select a session"}`;
     const actionHeight = Math.min(2, this.conversationActions.length);
     const actions = this.conversationActions.slice(0, actionHeight);
-    const reason = !selected ? "Select a session" : answer ? undefined : !target ? selected.kind !== "subagent" ? "Restart this session to enable Conversation" : this.helper?.id !== selected.id || !this.helper.read || selected.status === "stopped" && this.helper.target ? `Loading${glyphs.ellipsis}` : selected.status === "stopped" ? "No answer was saved" : "Conversation not available" : this.interaction.error ?? (this.interaction.state?.questionUnavailableReason ? `${this.interaction.state.questionUnavailableReason} ${glyphs.pendingStep} Open in Pi` : selected.context?.attention?.kind === "question" && !requestCutOff(selected, selected.context.attention.requestId) && this.interaction.state?.questionProtocol === false ? `Direct answering unavailable ${glyphs.pendingStep} Open in Pi` : this.interaction.state?.shortcutDisabledReason);
+    const reason = !selected ? "Select a session" : answer ? undefined : !target ? selected.kind !== "subagent" ? "Restart this session to enable Conversation" : this.helper?.id !== selected.id || !this.helper.read || selected.status === "stopped" && this.helper.target ? `Loading${glyphs.ellipsis}` : selected.status === "stopped" ? "No answer was saved" : "Conversation not available" : this.interaction.error ?? (this.interaction.state?.questionUnavailableReason ? `${this.interaction.state.questionUnavailableReason} ${glyphs.pendingStep} Open in Pi` : selected.context?.attention?.kind === "question" && this.interaction.state?.questionProtocol === false ? `Direct answering unavailable ${glyphs.pendingStep} Open in Pi` : this.interaction.state?.shortcutDisabledReason);
     const transcriptHeight = Math.max(0, height - actions.length - 3);
     this.conversationReader.now = this.conversationWorking ? this.conversationNow(selected!) : undefined;
     const transcript = target || answer ? this.conversationReader.render(width, transcriptHeight, this.theme) : [];
@@ -2034,7 +2034,8 @@ export class SessionsView implements Component {
   private followRequest(draft: ReplyDraft, session: RuntimeSession): boolean {
     // Without the live state the workflow chips are unknown, and nothing can be sent.
     if (draft.submitting || !this.interaction.state) return false;
-    const attention = visibleAttention(session);
+    // After a failed turn the reply is about the failure, not the older request.
+    const attention = failedTurn(session) ? undefined : visibleAttention(session);
     // With workflow chips the next step is the reply; the suggested one stays visible above the editor.
     const chips = Boolean(workflowSkillSteps(session.workflow, this.replySkills(draft)));
     const request = JSON.stringify([attention?.requestId, attention?.text, attention?.reply]);
@@ -3318,7 +3319,7 @@ export class SessionsView implements Component {
 
 function questionRequestId(session: RuntimeSession): string | undefined {
   const attention = session.context?.attention;
-  if ((session.status !== "waiting" && session.status !== "idle") || attention?.kind !== "question" || requestCutOff(session, attention.requestId)) return undefined;
+  if ((session.status !== "waiting" && session.status !== "idle") || attention?.kind !== "question") return undefined;
   const requestId = attention.requestId;
   return typeof requestId === "string" && requestId.length > 0 && requestId.length <= 64 ? requestId : undefined;
 }

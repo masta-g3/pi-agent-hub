@@ -93,7 +93,10 @@ CUT OFF BY CRASH OR RESTART (keeps its tier)
 - [x] Run `npm test`, `npm run package:check` and the web checks, one at a time
 
 ## Reflection Candidates
-`docs/STRUCTURE.md` status, placement and conversation contracts; the HEALTH line in `AGENTS.md`.
+- `docs/STRUCTURE.md` status, placement, heartbeat and conversation contracts: resolved, in **How a turn ended** and small corrections.
+- The HEALTH and ordering lines in `AGENTS.md`: resolved.
+- `docs/CONFIG.md` on when heartbeats fire: resolved.
+- Ordering ties in `docs/STRUCTURE.md` and `AGENTS.md` skip the group step (docs-critic): no action, older text outside this ticket.
 
 ## Discovered Work
 
@@ -105,5 +108,7 @@ CUT OFF BY CRASH OR RESTART (keeps its tier)
 - **Field:** `turn` in the heartbeat: `failed`, `interrupted`, or `open` (an unsettled run, with the open question's `toolCallId`), which is the evidence for the next Pi. Only the first two are projected, as `RuntimeSession.turnEnd`. `src/core/turn.ts` owns it.
 - **Cancelled retry:** Pi 1.12 sends `aborted` with `agent_settled`, which covers Stop turn. `Esc` in Pi's own screen during a retry still sends `aborted: false`, so the `context_edit` inference with its 250 ms rule stays (accepted at the gate by the orchestrator).
 - **Shutdown:** the turn is frozen when `session_shutdown` begins, and no later state replaces the shutdown heartbeat.
-- **Request suppression:** by the exact `requestId` of the interrupted question, in `outstandingAttention()`.
+- **Request suppression:** at the source. The heartbeat keeps the dead question's request ID in `cutOffRequest` and leaves that request out of `context`, through later turns and restarts, until the producer asks something new.
+- **Failed mark after a restart:** only when the failed message (`entryId`) is still the last one in the branch.
+- **Overlap of two Pis:** `piStartedAt` in the heartbeat. A Pi that is still ending does not write over a later one on the same conversation, and once it closes, over any later one. Left as is: after a restart with a *new* conversation, the old Pi can show for up to 5 seconds, because a Pi started inside a session looks the same.
 - **Real run:** Pi 1.12.0 with the real question extension, a local failing stub and an own tmux socket. Covered: credit error, retry that works, `Esc` in backoff, exhausted retries, kill with a question open, kill mid-turn, ordinary restart, second restart, idle reload, `Esc` then restart, fork of a marked session, the 2026-12-26 case, and reply, model, rename and Compact on a marked or restarted session. No model call was made without a message.

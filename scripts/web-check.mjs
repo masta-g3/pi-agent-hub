@@ -17816,7 +17816,7 @@ check("list: grouped by repository a project that repeats the heading is left ou
 
 // ---- turns that did not finish ----
 
-const CUT_QUESTION = { kind: "interrupted", what: "question", toolCallId: "q1", requestId: "r-cut" };
+const CUT_QUESTION = { kind: "interrupted", what: "question", toolCallId: "q1" };
 const TURN_END_STEPS = [{ id: "plan", short: "PL", label: "Plan" }, { id: "execute", short: "EX", label: "Execute" }];
 const turnEndFleet = () => {
   const flow = { steps: TURN_END_STEPS, activeIndex: 1, updatedAt: 1 };
@@ -17824,7 +17824,7 @@ const turnEndFleet = () => {
     session("ask", { title: "Asks", group: "app", status: "waiting", ...attention("question", "r-ask", "Which layout?") }),
     session("fail", { title: "Checkout", group: "myapp", lastActivityAt: Date.now() - 120_000, workflow: flow, turnEnd: { kind: "failed", reason: "Credit balance too low" } }),
     session("both", { title: "Older request", group: "myapp", turnEnd: { kind: "failed", reason: "Overloaded" }, ...attention("ready", "r-old", "The plan is ready") }),
-    session("cut", { title: "Queued Messages", group: "hub", lastActivityAt: Date.now() - 60_000, turnEnd: CUT_QUESTION, ...attention("question", "r-cut", "Plan or build?") }),
+    session("cut", { title: "Queued Messages", group: "hub", lastActivityAt: Date.now() - 60_000, turnEnd: CUT_QUESTION }),
     session("half", { title: "Half done", group: "hub", workflow: flow, turnEnd: { kind: "interrupted", what: "turn" } }),
   ]);
   say("fail", "user", "Go on");
@@ -17871,8 +17871,14 @@ check("a failed turn is a fault in the list, board and preview with its reason, 
 
 check("a conversation ends with why its turn did not finish; it appears and clears in the open view, and a reply is sent", async (page) => {
   turnEndFleet();
-  await openChat(page, "cut");
+  // The older request's suggested reply is offered, never filled in.
+  world.sessions.find((row) => row.id === "both").context.attention.reply = "Ship it.";
+  say("both", "user", "Plan it");
+  await openChat(page, "both");
   await endLine(page).waitFor();
+  assert.equal(await reply(page).inputValue(), "");
+  await openChat(page, "cut");
+  await page.locator(".transcript .cut-off").waitFor();
   assert.equal(await endLine(page).textContent(), "Not answered. The session restarted. Reply to continue.");
   assert.equal(await page.locator(".turn.is-question.cut-off").count(), 1);
   assert.equal(await page.locator(".turn.is-question .turn-role").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--muted"));

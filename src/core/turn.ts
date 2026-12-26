@@ -27,17 +27,17 @@ function readableError(message: string): string {
 
 export function parseTurn(value: unknown): SessionTurn | undefined {
   if (!isObject(value)) return undefined;
-  const id = (key: "toolCallId" | "requestId") => {
+  const id = (key: "toolCallId" | "entryId") => {
     const text = value[key];
     return typeof text === "string" && text && text.length <= ID_MAX ? { [key]: text } : {};
   };
   if (value.kind === "open") return { kind: "open", ...id("toolCallId") };
   if (value.kind === "failed") {
     const reason = typeof value.reason === "string" ? cutText(plainTerminalText(value.reason), REASON_MAX) : "";
-    return { kind: "failed", ...(reason ? { reason } : {}) };
+    return { kind: "failed", ...(reason ? { reason } : {}), ...id("entryId") };
   }
   if (value.kind === "interrupted" && (value.what === "question" || value.what === "turn")) {
-    return { kind: "interrupted", what: value.what, ...(value.what === "question" ? { ...id("toolCallId"), ...id("requestId") } : {}) };
+    return { kind: "interrupted", what: value.what, ...(value.what === "question" ? id("toolCallId") : {}) };
   }
   return undefined;
 }
@@ -49,15 +49,15 @@ export function parseTurn(value: unknown): SessionTurn | undefined {
 export function resumedTurn(previous: Heartbeat | undefined, piSessionId: string | undefined, branch: readonly unknown[]): TurnEnd | undefined {
   const turn = previous?.turn;
   if (!turn || !piSessionId || previous.piSessionId !== piSessionId) return undefined;
-  const messages = branch.flatMap((entry) => isObject(entry) && entry.type === "message" && isObject(entry.message) ? [entry.message] : []);
-  const last = messages.filter((message) => message.role === "user" || message.role === "assistant").at(-1);
-  if (!last) return undefined;
-  if (turn.kind === "failed") return last.stopReason === "error" ? turn : undefined;
+  const entries = branch.flatMap((entry) => isObject(entry) && entry.type === "message" && isObject(entry.message) ? [{ id: entry.id, message: entry.message }] : []);
+  const messages = entries.map(({ message }) => message);
+  const said = entries.filter(({ message }) => message.role === "user" || message.role === "assistant").at(-1);
+  if (!said) return undefined;
+  if (turn.kind === "failed") return turn.entryId === said.id ? turn : undefined;
+  const last = said.message;
   const { toolCallId } = turn.kind === "open" || turn.what === "question" ? turn as { toolCallId?: string } : {};
   if (toolCallId && asks(last, toolCallId) && !messages.some((message) => message.role === "toolResult" && message.toolCallId === toolCallId)) {
-    const attention = previous.context?.attention;
-    const requestId = turn.kind === "interrupted" ? turn.requestId : attention?.kind === "question" ? attention.requestId : undefined;
-    return { kind: "interrupted", what: "question", toolCallId, ...(requestId ? { requestId } : {}) };
+    return { kind: "interrupted", what: "question", toolCallId };
   }
   if (turn.kind === "interrupted" && turn.what === "question") return undefined;
   // The reply was recorded, or you had stopped it: only its end was not reported.
@@ -78,12 +78,6 @@ export const turnEndOf = (session: TurnFields): TurnEnd | undefined =>
 export const failedTurn = (session: TurnFields): Extract<TurnEnd, { kind: "failed" }> | undefined => {
   const end = turnEndOf(session);
   return end?.kind === "failed" ? end : undefined;
-};
-
-/** The request is the question that died with its Pi: nothing can answer it any more, and the row says so itself. */
-export const requestCutOff = (session: TurnFields, requestId: string | undefined): boolean => {
-  const end = turnEndOf(session);
-  return requestId !== undefined && end?.kind === "interrupted" && end.requestId === requestId;
 };
 
 /** The one wording both surfaces show for such an end: a word, and what is known about it. */

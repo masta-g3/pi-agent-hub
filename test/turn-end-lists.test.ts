@@ -4,8 +4,6 @@ import { buildRenderModel } from "../src/tui/render-model.js";
 import { renderSessions } from "../src/tui/layout.js";
 import { darkTheme, stripAnsi } from "../src/tui/theme.js";
 import { orderedSessions } from "../src/core/session-order.js";
-import { observeAttentionDelivery, createAttentionDeliveryState } from "../src/app/attention-delivery.js";
-import { isUnread, visibleAttention } from "../src/core/unread.js";
 import { buildDashboardCommands } from "../src/tui/dashboard-commands.js";
 import { interactionTarget } from "../src/app/session-interaction.js";
 import { webActions } from "../src/web/commands.js";
@@ -19,7 +17,7 @@ const row = (id: string, extra: Partial<RuntimeSession> = {}): RuntimeSession =>
   interaction: { version: 1, instanceId: "i" }, createdAt: 1, updatedAt: 1, lastActivityAt: NOW - 60_000, ...extra,
 });
 const FAILED: TurnEnd = { kind: "failed", reason: "Credit balance too low" };
-const QUESTION: TurnEnd = { kind: "interrupted", what: "question", toolCallId: "q1", requestId: "r1" };
+const QUESTION: TurnEnd = { kind: "interrupted", what: "question", toolCallId: "q1" };
 const TURN: TurnEnd = { kind: "interrupted", what: "turn" };
 const request = (kind: "question" | "ready", requestId: string) => ({ version: 1 as const, updatedAt: 1, attention: { kind, requestId, text: "Older request" } });
 const screen = (sessions: RuntimeSession[], width: number, grouping?: "stage") => renderSessions(buildRenderModel({ sessions, selectedId: sessions[0]!.id, width, height: 50, now: NOW, guidanceHidden: true, ...(grouping ? { grouping } : {}) }), darkTheme).lines.map(stripAnsi).join("\n");
@@ -62,17 +60,8 @@ test("an interrupted session keeps its tier and says what was cut off", () => {
   }
 });
 
-test("only the question that died with its Pi stops being a request; read state and notifications stay", () => {
-  const dead = row("a", { turnEnd: QUESTION, context: request("question", "r1") });
-  assert.equal(visibleAttention(dead), undefined);
-  assert.equal(isUnread(dead), false);
-  assert.equal(dead.dismissedRequestId, undefined);
-  assert.equal(tierOf([dead], "a"), "quiet");
-  assert.equal(visibleAttention({ ...dead, context: request("question", "r2") })?.requestId, "r2");
-  assert.equal(tierOf([{ ...dead, context: request("ready", "r2") }], "a"), "needs-you");
-  assert.equal(visibleAttention({ ...dead, turnEnd: TURN })?.requestId, "r1");
-  const seen = createAttentionDeliveryState([{ ...dead, turnEnd: undefined }], NOW);
-  assert.deepEqual(observeAttentionDelivery(seen, [dead], NOW + 1).fresh, []);
+test("a newer request still leads an interrupted session", () => {
+  assert.equal(tierOf([row("a", { turnEnd: QUESTION, context: request("ready", "r2") })], "a"), "needs-you");
 });
 
 test("a marked session keeps every live action on both surfaces", () => {

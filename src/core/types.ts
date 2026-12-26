@@ -332,15 +332,18 @@ export interface HeartbeatOperation {
 
 /** How a main session's last turn ended when it did not finish: it died on an error, or its Pi went away. Never persisted. */
 export type TurnEnd =
-  | { kind: "failed"; reason?: string }
-  /** `toolCallId` and `requestId` name the question that was open, in Pi and as its producer's request. */
-  | { kind: "interrupted"; what: "question" | "turn"; toolCallId?: string; requestId?: string };
+  /** `entryId`: the failed message in Pi's branch. */
+  | { kind: "failed"; reason?: string; entryId?: string }
+  /** `toolCallId` names the question that was open. */
+  | { kind: "interrupted"; what: "question" | "turn"; toolCallId?: string };
 /** `open`: a run is not settled yet, with the question it has open. The next Pi reads it to tell that the run was cut off. */
 export type SessionTurn = TurnEnd | { kind: "open"; toolCallId?: string };
 
 export interface Heartbeat {
   /** `EXTENSION_PROTOCOL` of the Hub extension that wrote it; an extension from before it sends none. */
   extension?: number;
+  /** When its Pi process started: a Pi that is still ending must not write over the one that replaced it. */
+  piStartedAt?: number;
   interaction?: { version: 1; instanceId: string };
   managedSessionId: string;
   piSessionFile?: string;
@@ -353,6 +356,8 @@ export interface Heartbeat {
   operation?: HeartbeatOperation;
   /** Main sessions only; absent once a turn finished. `state` never says it: an `error` there means Pi itself is gone. */
   turn?: SessionTurn;
+  /** The request of a question that died with its Pi: nothing can answer it, so `context` leaves it out from then on. */
+  cutOffRequest?: string;
   kind?: "main" | "subagent";
   parentId?: string;
   agentName?: string;
