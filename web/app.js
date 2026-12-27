@@ -6665,22 +6665,17 @@ function cardLog(entries) {
 
 const TICKET_STATES = { done: "Committed", queued: "Queued", failed: "Failed", parked: "Parked" };
 
-/** Small runs still fit in the preview. Show each ticket once, even when a blocked step also runs slow. */
-function ticketSummary({ tickets, summary }) {
-  const group = (heading, rows) => rows.length > 0 && h("div", { class: "ticket-group" }, heading && h("strong", {}, heading),
-    h("ul", {}, rows.map((ticket) => {
-      const [glyph, tone, word] = ticketMark(ticket);
-      return h("li", {},
-        h("span", { class: "muted", title: ticket.id }, h("span", { class: `glyph ${tone}`, ...(word ? { role: "img", "aria-label": word, title: word } : { "aria-hidden": "true" }) }, glyph), ` ${ticket.short}`),
-        h("span", {}, ticket.title, ticket.commit && ` ${ticket.commit}`),
-        h("strong", { class: tone }, TICKET_STATES[ticket.kind] ?? ticket.step ?? "Running", ticket.time && ` ${ticket.time}`),
-        ticket.blocker && h("span", { class: "request" }, ticket.blocker),
-        ticket.runner && h("span", { class: "request" }, `Runner ${ticket.runner}`));
-    })));
-  return [group("Problems", tickets.filter(t => summary.issues.includes(t.id))),
-    group("Slow", tickets.filter(t => summary.slowIds.includes(t.id))),
-    tickets.length <= 5 && group(summary.issues.length || summary.slow ? "Other tickets" : undefined,
-      tickets.filter(t => !summary.issues.includes(t.id) && !summary.slowIds.includes(t.id)))];
+/** Every ticket in the orchestrator's order, so one that changes state keeps its place. */
+function ticketList(tickets) {
+  return h("ul", { class: "ticket-list" }, tickets.map((ticket) => {
+    const [glyph, tone, word] = ticketMark(ticket);
+    return h("li", {},
+      h("span", { class: "muted", title: ticket.id }, h("span", { class: `glyph ${tone}`, ...(word ? { role: "img", "aria-label": word, title: word } : { "aria-hidden": "true" }) }, glyph), ` ${ticket.short}`),
+      h("span", {}, ticket.title, ticket.commit && ` ${ticket.commit}`),
+      h("strong", { class: tone }, TICKET_STATES[ticket.kind] ?? ticket.step ?? "Running", ticket.time && ` ${ticket.time}`),
+      ticket.blocker && h("span", { class: "request" }, ticket.blocker),
+      ticket.runner && h("span", { class: "request" }, `Runner ${ticket.runner}`));
+  }));
 }
 
 /** The map stays inside the preview. Remember only disclosure and exact ids, never a runner or ticket snapshot. */
@@ -6690,7 +6685,7 @@ function syncTickets(root, session, run, target) {
   if (memo.map?.binding !== binding) memo.map = { binding };
   const map = memo.map;
   const { summary, tickets, pr, stepOrder } = run;
-  const { issues, queued, active, failed, parked, slow } = summary;
+  const { issues, queued } = summary;
   const selected = tickets.find(t => t.id === map.id);
   // A refresh may move the selected ticket under a folded group. Only an explicit collapse lets it go.
   if (!selected) map.id = undefined;
@@ -6726,8 +6721,6 @@ function syncTickets(root, session, run, target) {
   };
   const fold = (name, text) => h("button", { type: "button", class: "fold-key", "data-focus": `tickets:${name}`,
     "aria-expanded": String(Boolean(map[name])), onclick: () => toggle(name) }, text);
-  const steps = tickets.length > 5 ? summary.steps.filter(({ step }) => step !== "?").map(({ step, count }) => `${step} ${count}`) : [];
-  const counts = [active && `${active} active`, queued && `${queued} queued`, parked && `${parked} parked`, failed && `${failed} failed`, slow && `${slow} slow`].filter(Boolean);
   const openRunner = (id) => {
     state.runnerReturn = { hash: location.hash, held: state.paneHeld, map };
     helperFolds(`${session.id}/${id}`).add("conversation");
@@ -6758,9 +6751,7 @@ function syncTickets(root, session, run, target) {
     h("div", { class: "ticket-head" }, h("strong", {}, `${run.done}/${tickets.length} committed`),
       pr && h("span", { class: pr.state === "checks-failed" ? "fault" : "muted" }, pr.label === "PR" ? "PR" : `PR ${pr.label}`, pr.state && ` ${pr.state.replace("-", " ")}`),
       fold("open", map.open ? "Hide ticket map" : "View ticket map")),
-    counts.length > 0 && h("p", { class: "ticket-counts muted" }, counts.map(text => h("span", {}, text))),
-    steps.length > 0 && h("p", { class: "muted" }, `Active: ${steps.join(" · ")}`),
-    !map.open ? ticketSummary(run) : [
+    !map.open ? ticketList(tickets) : [
       h("div", { class: "ticket-controls" },
         issues.length > 0 && h("button", { type: "button", class: "btn", "data-focus": "tickets:next", onclick: next }, "Next problem"),
         queued > 0 && fold("queued", `Queued (${queued})`), run.done > 0 && fold("done", `Committed (${run.done})`)),

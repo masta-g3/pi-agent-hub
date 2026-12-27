@@ -1558,9 +1558,8 @@ check("ticket map keeps the parent's request, ticket identity and exact runner a
     const preview = page.locator(".preview-run");
     await preview.waitFor();
     assert.match(await page.locator(".preview-body").innerText(), /Choose a survey[\s\S]*1\/6 committed/);
-    assert.match(await preview.innerText(), /EX 1.*RV 1/);
-    assert.match(await preview.innerText(), /Problems[\s\S]*Missing survey[\s\S]*Failed[\s\S]*Slow[\s\S]*Place labels/);
-    assert.doesNotMatch(await preview.innerText(), /Road colours|Release notes/);
+    // The whole list comes first, in the orchestrator's order, however long the run is.
+    assert.match(await preview.innerText(), /Base map a112fee[\s\S]*Place labels[\s\S]*Missing survey[\s\S]*Publish tiles\s+Failed[\s\S]*Road colours[\s\S]*Release notes/);
     if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}-summary-${width}.png` });
     await preview.getByText("View ticket map").click();
     const rows = preview.locator(".ticket-row");
@@ -1616,7 +1615,7 @@ check("ticket map scrolls between the band and dock and follows a ticket into Co
   const preview = page.locator(".preview-run");
   const answer = page.getByRole("radio", { name: /Bubbles/ });
   await answer.check();
-  assert.match(await preview.innerText(), /EX 12.*RV 12/);
+  assert.equal(await preview.locator(".ticket-list li").count(), 24);
   await preview.getByText("View ticket map").click();
   await preview.locator(".ticket-row").first().click();
   const selected = preview.locator('.ticket-row[aria-expanded="true"]');

@@ -4,6 +4,7 @@ import { quotaSegment, usageCost, usageTokens } from "./usage-view.js";
 import { hyperlink, sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { plainTerminalText } from "../core/terminal-text.js";
 import { turnEndLine, turnEndWords } from "../core/turn.js";
+import { RUN_STEP_MAX } from "../core/heartbeat.js";
 import { evidenceAction, isCompacting, lastEventAt, leadTakesCount, outcomeHeadline, rowDoing, rowLead, sameName, waitedFor, waitingWord, waitWords, type HelperWait } from "../core/row-lead.js";
 import { QUEUED_WHEN, queuedLines, queuedRest, repeatsText } from "../core/prompt.js";
 import { activityLabel, fitRun, fitStepper, runParts, workflowStepper, type StepperPart } from "../core/stepper.js";
@@ -2669,45 +2670,46 @@ function runException(run: RunView, styles: LayoutStyles, room: number, showStep
 
 const PR_STATE_TONES = { open: "accent", "checks-failed": "error", merged: "success" } as const;
 
-/** The ticket map holds the full list. Each ticket appears at most once on the card. */
+/** The card keeps producer order so a ticket changing state does not move its row. */
 function runCardLines(session: RenderSession, width: number, styles: LayoutStyles): { position: FieldLine[]; tickets: FieldLine[] } {
   const run = session.run!;
   const room = Math.max(4, width - FIELD_INDENT.length);
   const count = styles.text(`${run.done}/${run.total} committed`);
   const pr = run.pr ? styles[run.pr.state ? PR_STATE_TONES[run.pr.state] : "muted"](`${run.pr.state === "merged" ? glyphs.gateDone : glyphs.gatePending} ${run.pr.label}${run.pr.state ? ` ${run.pr.state.replace("-", " ")}` : ""}`) : "";
-  // A pull request too wide to share the count line moves below it.
+  // The pull request drops whole before the count would be cut.
   const tail = pr && displayWidth(`${run.done}/${run.total} committed  `) + displayWidth(pr) <= room ? `${count}  ${pr}` : count;
   const position: FieldLine[] = [{ line: `${fieldLabel("RUN", styles.muted)}${truncate(tail, room)}`, priority: 1 }];
-  if (pr && tail === count) position.push({ line: `${FIELD_INDENT}${truncate(pr, room)}`, priority: 1 });
-  const { active, queued, parked, failed, issues, slowIds, steps } = run.summary;
-  const counts = [active && `${active} active`, queued && `${queued} queued`, parked && `${parked} parked`, failed && `${failed} failed`].filter(Boolean);
-  if (counts.length) position.push(...wrapWords(counts.join(` ${glyphs.pendingStep} `), room, room).map(value => ({ line: `${FIELD_INDENT}${styles.text(value)}`, priority: 1 })));
-
-  if (run.total > 5 && steps.length) {
-    const counts = steps.map(({ step, count }) => `${step} ${count}`).join(` ${glyphs.pendingStep} `);
-    position.push(...fieldLines("STEPS", styles.muted, [styles.text(truncate(counts, room))], [1]));
-  }
-  const tickets: FieldLine[] = [];
-  const byId = new Map(run.tickets.map(ticket => [ticket.id, ticket]));
-  const group = (label: string, ids: string[], tone: (text: string) => string) => {
-    const values = ids.slice(0, 3).map(id => {
-      const ticket = byId.get(id)!;
-      const state = ticket.kind === "failed" ? "Runner failed" : ticket.kind === "parked" ? "Parked" : "";
-      const reason = [state, ticket.blocker].filter(Boolean).join(": ");
-      const step = [ticket.step, ticket.inStepMs === undefined ? "" : inStepLabel(ticket.inStepMs)].filter(Boolean).join(" ");
-      const name = truncateValue(ticket.short, reason ? Math.max(4, Math.floor(room / 3)) : Math.max(4, room - displayWidth(step) - 1), "start");
-      const detail = reason ? [reason, step, !ticket.blocker && ticket.title] : [step, ticket.runner?.doing ?? ticket.title];
-      return truncate(`${tone(name)} ${styles.text(plainAttentionText(detail.filter(Boolean).join("  ")))}`, room);
-    });
-    if (ids.length > values.length) values.push(tone(`+${ids.length - values.length} more`));
-    tickets.push(...fieldLines(label, tone, values, [label === "PROBLEM" ? 0 : 1]));
-  };
-  group("PROBLEM", issues, styles.error);
-  group("SLOW", slowIds, styles.warning);
-  if (run.total <= 5) {
-    const working = run.tickets.filter(ticket => ticket.kind === "active" && !issues.includes(ticket.id) && !slowIds.includes(ticket.id));
-    group("WORKING", working.map(ticket => ticket.id), styles.muted);
-  }
+  const blocked = run.tickets.filter((ticket) => ticket.blocker);
+  // The blocker is the point: a long id gives way from its start first.
+  const tickets: FieldLine[] = blocked.map((ticket, index) => ({ line: `${index ? FIELD_INDENT : fieldLabel("BLOCKED", styles.warning)}${truncate(`${styles.warning(truncateValue(ticket.short, Math.max(4, Math.floor(room / 3)), "start"))} ${styles.text(plainAttentionText(ticket.blocker!))}`, room)}`, priority: 0 }));
+  const stepLabel = (ticket: RunTicketView) => ticket.kind === "done" ? "Done" : ticket.kind === "queued" ? "Queued"
+    : ticket.kind === "parked" ? "Parked" : ticket.kind === "failed" ? "Failed" : ticket.step ?? "Running";
+  // Reserve the mark, id, state and elapsed time before fitting titles. Runner activity uses spare room.
+  const stepWidth = Math.min(Math.max(0, ...run.tickets.map((ticket) => displayWidth(stepLabel(ticket)))), RUN_STEP_MAX);
+  const timeWidth = run.tickets.some((ticket) => ticket.inStepMs !== undefined) ? 6 : 0;
+  const remaining = room - stepWidth - timeWidth - 4;
+  const idWidth = Math.min(Math.max(...run.tickets.map((ticket) => displayWidth(ticket.short)), 0), Math.max(4, remaining));
+  const titles = run.tickets.map((ticket) => ticket.title ? plainAttentionText(ticket.title) : "");
+  const titleWidth = Math.min(Math.max(0, ...titles.map((title) => displayWidth(title))), remaining - idWidth - 2);
+  const values = run.tickets.map((ticket, index) => {
+    const warning = ticket.kind === "parked" || ticket.blocker;
+    const tone = ticket.kind === "failed" ? styles.error : warning || ticket.stalled ? styles.warning
+      : ticket.kind === "queued" ? styles.muted : styles.text;
+    const mark = ticket.kind === "failed" ? tone(glyphs.failed) : warning ? tone(glyphs.blocked)
+      : ticket.kind === "done" ? tone(glyphs.ready) : ticket.kind === "queued" ? tone(glyphs.progressEmpty)
+      : ticket.stalled ? tone(glyphs.stalled) : styles.success(glyphs.running);
+    const title = titleWidth >= 3 ? `${pad(truncate(titles[index]!, titleWidth), titleWidth)}  ` : "";
+    const step = pad(truncate(stepLabel(ticket), stepWidth), stepWidth);
+    const time = ticket.inStepMs !== undefined ? `  ${pad(inStepLabel(ticket.inStepMs), 4)}` : "";
+    const runner = ticket.kind === "failed" ? ticket.step ?? ""
+      : ticket.runner && ticket.runner.status !== "running" && ticket.runner.status !== "error" ? `runner ${ticket.runner.status}`
+      : ticket.runner?.doing ? plainAttentionText(ticket.runner.doing) : "";
+    const lead = `${mark} ${tone(pad(truncateValue(ticket.short, idWidth, "start"), idWidth))}  ${styles.muted(title)}${tone(step)}${tone(time)}`;
+    const runnerRoom = room - displayWidth(lead) - 2;
+    const runnerTone = ticket.runner && ticket.runner.status !== "running" ? styles.warning : styles.muted;
+    return `${lead}${runner && runnerRoom >= 8 ? `  ${runnerTone(truncate(runner, runnerRoom))}` : ""}`;
+  });
+  if (values.length) tickets.push(...fieldLines("TICKETS", styles.muted, values.map((value) => truncate(value, room)), [1]));
   return { position, tickets };
 }
 

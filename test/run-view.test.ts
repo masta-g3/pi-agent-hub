@@ -189,15 +189,18 @@ test("an orchestrator row carries its count badge, failed children, what it does
   assert.match(short, /⊛2\/5.*▲ 003 50m/);
 });
 
-test("the run summary separates problems from slow work without repeating a ticket table", () => {
+test("the selected orchestrator's card is a ticket table instead of repeated lists", () => {
   const rows = [orchestrator(), session("r3", { kind: "subagent", parentId: "orch", agentName: "ticket-runner", workflow: runnerWorkflow("audit-003", "RV") })];
   const card = text(render(rows, { width: 148 })).map((line) => line.slice(50)).join("\n");
   assert.match(card, /RUN\s+2\/5 committed\s+◇ #37 open/);
   assert.doesNotMatch(card, /STEPS/);
-  assert.match(card, /2 active.*1 queued/);
-  assert.match(card, /PROBLEM\s+004.*Waits on a flaky test/);
-  assert.match(card, /SLOW\s+003\s+RV\s+50m.*Reviewing changes/);
-  assert.doesNotMatch(card, /TICKETS|Check session ownership|Update docs/);
+  assert.match(card, /BLOCKED\s+004 Waits on a flaky test/);
+  assert.match(card, /TICKETS\s+✓ 001\s+Check session ownership before launch\s+Done/);
+  assert.match(card, /✓ 002\s+Done/);
+  assert.match(card, /▲ 003\s+Truthful row states\s+RV\s+50m\s+Reviewing changes/);
+  assert.match(card, /! 004\s+Extension faults\s+EX\s+9m/);
+  assert.match(card, /□ 005\s+Update docs\s+Queued/);
+  assert.deepEqual([...card.matchAll(/[✓▲!□] (00\d)/g)].map((match) => match[1]), ["001", "002", "003", "004", "005"]);
   for (const gone of [/TIX/, /\bNOW\b/, /\bSUB\b/, /WHERE/]) assert.doesNotMatch(card, gone);
 });
 
@@ -214,13 +217,14 @@ test("a list row counts its run in words, the board gauges it, and long ids leav
   // A share gauge never exceeds its room: 24 tickets of five kinds in a narrow row.
   const mixedKinds = Array.from({ length: 24 }, (_, index) => ({ id: `m-${String(index + 1).padStart(3, "0")}`,
     state: index < 20 ? "committed" as const : index === 20 ? "running" as const : index === 21 ? "parked" as const : index === 22 ? "running" as const : "queued" as const,
-    ...(index === 20 ? { step: "EX" } : index === 21 ? { title: "Cache safety" } : index === 22 ? { step: "RV" } : {}), since: index === 22 ? NOW - 90 * MIN : NOW - MIN }));
+    ...(index === 20 ? { step: "EX" } : index === 22 ? { step: "RV" } : {}), since: index === 22 ? NOW - 90 * MIN : NOW - MIN }));
   const mixedRun = orchestrator({ lens: { run: { ...run(mixedKinds), pr: { label: "#9", state: "open" } } }, orchestration: { ticketIds: mixedKinds.map((each) => each.id) } });
   const page = (cardScrollOffset: number) => text(render([mixedRun], { width: 120, height: 16, cardScrollOffset })).map((line) => line.slice(50)).join("\n");
-  assert.match(page(0), /STEPS\s+EX 1 · RV 1/);
-  assert.match(page(0), /PROBLEM\s+022 Parked.*Cache safety/);
-  assert.match(page(0), /SLOW\s+023 RV 1h/);
-  assert.doesNotMatch(page(0), /001|024/);
+  assert.match(page(0), /✓ 001\s+Done/);
+  assert.doesNotMatch(page(0), /024/);
+  assert.match(page(20), /● 021\s+EX/);
+  assert.match(page(20), /! 022\s+Parked/);
+  assert.match(page(20), /□ 024\s+Queued/);
   for (let width = 30; width <= 70; width += 1) {
     const runLine = text(render([mixedRun], { width, height: 40 })).find((line) => /RUN\s/.test(line) && line.includes("committed"));
     // The pull request drops whole before the count would be cut.

@@ -1365,15 +1365,12 @@ body.split .back { display: none; }
 .preview-run { container-type: inline-size; font-size: var(--small); overflow-wrap: anywhere; }
 .ticket-head, .ticket-controls { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--s4); }
 .ticket-head { justify-content: space-between; }
-.ticket-counts { display: flex; flex-wrap: wrap; column-gap: var(--s3); }
-.ticket-counts span { white-space: nowrap; }
 .preview-run .fault { color: var(--error); }
 .preview-run .request { color: var(--warning); }
 .preview-run .glyph { display: inline-block; font-size: inherit; }
-.ticket-group { margin-top: var(--s3); }
-.ticket-group ul { margin-top: var(--s1); display: grid; gap: var(--s2); }
-.ticket-group li { display: grid; grid-template-columns: fit-content(25%) 1fr fit-content(34%); align-items: baseline; gap: var(--s2); }
-.ticket-group li > span.request { grid-column: 2 / -1; }
+.ticket-list { margin-top: var(--s2); display: grid; gap: var(--s2); }
+.ticket-list li { display: grid; grid-template-columns: fit-content(25%) 1fr fit-content(34%); align-items: baseline; gap: var(--s2); }
+.ticket-list li > span.request { grid-column: 2 / -1; }
 .ticket-axis, .ticket-steps { display: none; }
 .ticket-row { width: 100%; min-height: var(--tap); border: 0; background: none; padding: var(--s1); text-align: left; display: grid; align-items: center; column-gap: var(--s2); grid-template-columns: auto 1fr fit-content(36%); }
 .ticket-row:hover { background: var(--soft); }
