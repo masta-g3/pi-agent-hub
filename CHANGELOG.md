@@ -44,7 +44,7 @@ Use this section while developing. Move entries into a versioned section before 
 - A finished turn's closed line names its failed tool calls, Review diff says how many other files changed, and an answer form's keys work without focus in it.
 - Show your latest prompt as `YOU` on the selected card when it has rows to spare.
 - Add `z` to undo the last Backlog, Archive, Restore, Mark read, or group move; the footer names the moved session.
-- Document optional Rules and subagent setup and refresh the dashboard image.
+- Document optional Rules and subagent setup, the role of each package around Hub and what a replacement needs, and refresh the dashboard image.
 - Add `X` to close the selected session's idle subagents (waiting, idle, error or stopped); **Close idle subagents (all sessions)** in `:` does the same across the fleet. Running and starting subagents keep going.
 - `pi-hub doctor` reports registry health, the registry lock, rows with no tmux session, and leftover state files, as counts, and exits non-zero on an unreadable registry. It does not repair, unlock, or remove anything.
 - Add a README section and image for the web app, and re-render the dashboard image and daily-loop GIF from the current renderer.
