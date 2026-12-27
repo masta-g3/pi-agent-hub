@@ -207,8 +207,8 @@ function conversationPage(page: ConversationRead, own = false) {
       ...(own && pictures ? { pictures: pictures.map(({ index, bytes, type, width, height }) => ({ index, bytes, ...(type ? { type, width, height } : {}) })) } : {}),
       ...(own ? morePictures && { morePictures } : pictures && { morePictures: pictures.length + morePictures }),
       // A tool line's name, short argument and small facts only, copied field by field.
-      ...(tools ? { tools: tools.map(({ tool, detail, call, pending, failed, ms, added, removed }) => ({ tool, ...(detail === undefined ? {} : { detail }), ...(call ? { call } : {}),
-        ...(pending ? { pending } : {}), ...(failed ? { failed } : {}), ...(ms === undefined ? {} : { ms }), ...(added === undefined ? {} : { added }), ...(removed === undefined ? {} : { removed }) })) } : {}), ...(moreTools ? { moreTools } : {}),
+      ...(tools ? { tools: tools.map(({ tool, detail, call, pending, failed, at, ms, added, removed }) => ({ tool, ...(detail === undefined ? {} : { detail }), ...(call ? { call } : {}),
+        ...(pending ? { pending } : {}), ...(failed ? { failed } : {}), ...(at === undefined ? {} : { at }), ...(ms === undefined ? {} : { ms }), ...(added === undefined ? {} : { added }), ...(removed === undefined ? {} : { removed }) })) } : {}), ...(moreTools ? { moreTools } : {}),
     })),
   };
 }

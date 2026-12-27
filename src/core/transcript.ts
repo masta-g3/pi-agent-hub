@@ -175,13 +175,19 @@ function spanLabel(ms: number): string {
   return seconds < 1 ? "" : seconds < 60 ? `${seconds}s` : seconds < 3600 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${Math.floor(seconds / 3600)}h ${Math.floor(seconds % 3600 / 60)}m`;
 }
 
+/** A running call's words with its time so far, which each screen's own clock moves; no time when its start is unknown. */
+export const runningLabel = (at: number | undefined, now: number) => ["Running", at === undefined ? "" : spanLabel(now - at)].filter(Boolean).join(" ");
+/** The room of a running call's words up to `Running 59m 59s`, held from the start, so the line keeps its place as time passes. */
+export const RUNNING_CELLS = 15;
+
 /** How a call ended, in words: `failed` takes the fault tone and `running` the live one; `done` only marks a command, from an extension that tells failures apart. */
-export function callResult({ tool, call, pending, failed, ms, added, removed }: ToolLine, live: boolean): { state?: "running" | "stopped" | "failed" | "done"; text: string } {
-  if (pending) return live ? { state: "running", text: "Running" } : { state: "stopped", text: "No result" };
+export function callResult({ tool, call, pending, failed, at, ms, added, removed }: ToolLine, live: boolean, now: number): { state?: "running" | "stopped" | "failed" | "done"; text: string } {
+  if (pending && !live) return { state: "stopped", text: "No result" };
+  if (pending && ms === undefined) return { state: "running", text: runningLabel(at, now) };
   const time = spanLabel(ms ?? 0);
   if (failed) return { state: "failed", text: ["Failed", time].filter(Boolean).join(" ") };
   const change = added === undefined || removed === undefined ? "" : [added && `+${added}`, removed && `−${removed}`].filter(Boolean).join(" ");
-  return { ...(tool === "bash" && call ? { state: "done" as const } : {}), text: [change, time].filter(Boolean).join(" ") };
+  return { ...(tool === "bash" && call && !pending ? { state: "done" as const } : {}), text: [change, time].filter(Boolean).join(" ") };
 }
 
 export const sizeLabel = (bytes: number) => bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
@@ -194,7 +200,7 @@ export function callParts(line: ToolLine, detail: ToolDetail, live: boolean): { 
     .map((section) => section.skipped ? { ...section, leftOut: LEFT_OUT(section.skipped) } : section);
   const notes = (detail.pictures ?? []).map(({ bytes }) => `Picture · ${sizeLabel(bytes)}`);
   const answered = detail.sections.some((section) => section.label !== "Command" && section.label !== "Arguments");
-  if (detail.pending) notes.push(live ? "Still running. Its result shows here when it ends." : "No result was recorded.");
+  if (detail.pending) notes.push(live ? "No result yet. It shows here once Pi records it." : "No result was recorded.");
   else if (!answered && !notes.length) notes.push("No output");
   return { ...(path ? { path } : {}), sections, notes };
 }

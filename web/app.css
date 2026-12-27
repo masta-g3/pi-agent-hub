@@ -31,7 +31,7 @@
   --lh: 1.35; --lh-prose: 1.6; --lh-code: 1.45; --measure: 70ch;
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --inset: var(--s4);
   --r-cap: 4px; --r-key: 6px; --r-plate: 8px; --r-input: 10px; --r-sheet: 14px;
-  --tap: 44px; --glyph: 20px; --stripe: 3px; --hairline: 1px; --column: 720px; --column-usage: 1100px;
+  --tap: 44px; --glyph: 20px; --stripe: 3px; --hairline: 1px; --column: 720px; --column-usage: 1100px; --column-question: 984px;
   --side: clamp(340px, 35vw, 448px);
   --cell-w: 7px; --cell-h: 10px; --label-col: 9ch; --dot: 7px;
   --ease: cubic-bezier(0.2, 0, 0, 1);
@@ -460,21 +460,31 @@ kbd {
 .qform { gap: var(--s3); }
 .q-head, .q-foot { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2); }
 .q-head { margin-bottom: var(--s2); color: var(--muted); font-size: var(--t-sm); }
-.q-count { margin-left: auto; white-space: nowrap; }
+.q-count { margin-left: auto; white-space: nowrap; min-width: 12ch; text-align: right; }
+.q-topic { color: var(--ink); font-weight: 500; }
+.q-progress { display: inline-flex; gap: 3px; }
+.q-progress i { width: var(--cell-w); height: var(--cell-h); box-shadow: inset 0 0 0 1px var(--edge); }
+.q-progress .current { box-shadow: inset 0 0 0 2px var(--accent); }
+.q-progress .filled { background: var(--text); }
+.q-progress .filled.current { background: var(--accent); }
 .question .ask { color: var(--ink); font-size: var(--t-lg); font-weight: 500; line-height: 1.5; text-wrap: pretty; margin-bottom: var(--s4); }
 .question :is(.conditions, .notice) { margin-bottom: var(--s2); }
 .question .option { padding-block: var(--s2); }
-.question .option-label { color: var(--ink); font-weight: 500; }
+.question .option-label { color: var(--ink); font-weight: 700; }
+.question .badge { color: var(--muted); display: inline-block; margin: 0 0 0 var(--s2); }
+.question :checked + .grow .option-label { color: var(--accent); }
+.question :checked + .grow .option-desc { color: var(--text); }
 .question .option-desc { line-height: 1.55; font-size: var(--small); }
-.question > :is(.typed, .note-field) { margin-top: var(--s3); }
+.question > :is(.typed, .q-note-field) { margin-top: var(--s3); }
+.question textarea { display: block; resize: none; field-sizing: content; max-height: calc(6lh + var(--s4)); }
+.q-note-field { display: grid; gap: var(--s1); }
 .q-foot .form-key { min-width: 25%; text-align: center; padding-inline: var(--s5); font-size: var(--small); }
 .q-note { margin-right: auto; }
 .q-note .hint { margin-left: var(--s1); }
-.q-keys { display: none; color: var(--muted); font-size: var(--t-xs); padding-right: var(--s2); }
+/* Keep Back and Next together: the keyboard legend has its own line below the actions. */
+.q-keys { display: none; color: var(--muted); font-size: var(--t-xs); order: 1; flex-basis: 100%; flex-wrap: wrap; }
 .q-send { display: contents; }
 :is(.q-choose, .q-go, .q-enter) { display: inline-flex; align-items: center; gap: var(--s1); }
-/* Beside a narrow column the key line goes under the keys, so Back and Next stay on one row. */
-@container stage (width < 45rem) { .q-keys { order: 1; flex-basis: 100%; justify-content: end; padding-right: 0; } }
 .q-foot:not(:has(.q-note)) { justify-content: end; }
 @media (min-width: 760px) {
   .question .ask { font-size: var(--t-title); }
@@ -482,7 +492,7 @@ kbd {
   .question .option-label { font-size: var(--t-lg); }
   .question .option-desc { font-size: var(--t-md); }
 }
-.other-form { align-self: flex-start; }
+.other-form { align-self: flex-start; max-width: 100%; }
 /* Answer key hints: on a fine pointer each keeps its space and shows while the pointer or focus is in the card. */
 .hint { display: none; flex: none; color: var(--muted); visibility: hidden; }
 .typed { position: relative; display: block; }
@@ -531,7 +541,7 @@ kbd {
 /* With the send keys docked, let the note share the row with Mark read and Later in source order. */
 .block:has(.qform):not(:has(.q-send)) {
   flex-flow: row wrap; gap: var(--s3) var(--s2);
-  & :is(.qform, .q-foot, .block-acts) { display: contents; }
+  & .qform:not(:has(.q-preview)), & .qform:not(:has(.q-preview)) .q-foot, & .block-acts { display: contents; }
   & .q-keys { display: none; }
   & .q-note { margin-right: 0; }
   & .question, & > :not(.qform, .block-acts) { flex-basis: 100%; }
@@ -552,7 +562,57 @@ kbd {
   .option input[type="radio"]:checked { border-color: var(--accent); background: var(--accent) content-box; }
 }
 .option-desc { margin-top: var(--s1); color: var(--muted); font-size: var(--t-sm); line-height: var(--lh-code); }
-.preview { margin-top: var(--s1); padding: var(--s2); background: var(--code); color: var(--text); border-radius: var(--r-cap); font: var(--t-xs)/var(--lh) var(--mono); overflow-x: auto; white-space: pre; overflow-wrap: normal; }
+/* Preview text is often an ASCII drawing. Keep the exact columns and scroll only the drawing. */
+.qform:has(.q-preview) { gap: var(--s1); }
+.block:has(.qform):not(:has(.q-send)) .qform:has(.q-preview) { flex-basis: 100%; }
+.block:has(.qform):not(:has(.q-send)) .qform:has(.q-preview) .question { flex-basis: auto; }
+.qform:has(.q-preview) .question .ask { margin-bottom: var(--s1); }
+.qform:has(.q-preview) .question .option { padding-block: var(--s2); }
+.qform:has(.q-preview) .question .option-desc { line-height: var(--lh-code); }
+.q-preview, .q-compare { min-width: 0; }
+.q-preview-head { display: flex; align-items: center; gap: var(--s2); min-height: var(--tap); color: var(--muted); font-size: var(--small); }
+.q-preview-head:empty { display: none; }
+.q-preview-head strong, .q-examples strong { color: var(--ink); font-weight: 500; }
+.q-preview-head .link-btn { margin-left: auto; flex: none; }
+:is(.q-preview, .q-compare) .link-btn { font-size: var(--small); padding-inline: 0; font-weight: 500; }
+.preview { padding-inline: var(--s2); border-block: var(--s2) solid var(--soft); background: var(--soft); color: var(--ink); border-radius: var(--r-key); font: var(--small)/var(--lh) var(--mono); overflow-x: auto; white-space: pre; overflow-wrap: normal; }
+.preview.short { max-height: calc(4lh + var(--s4)); overflow-y: hidden; }
+.q-preview-foot { display: flex; align-items: center; color: var(--muted); font-size: var(--t-sm); }
+.q-preview-foot span { margin-left: auto; }
+@container stage (width >= 38rem) {
+  .preview.short { max-height: calc(7lh + var(--s4)); }
+  .q-expand.few { display: none; }
+}
+.q-tabs { display: flex; flex-wrap: wrap; gap: 0 var(--s2); position: sticky; top: var(--band-h); max-height: 25dvh; overflow-y: auto; background: var(--paper); }
+.q-tabs .link-btn { flex: 1 1 40%; color: var(--text); }
+.q-tabs [aria-pressed=true] { color: var(--accent); box-shadow: inset 0 -2px var(--accent); }
+.q-examples > section:not(.current), .q-examples strong { display: none; }
+@container stage (width >= 38rem) {
+  .q-tabs { display: none; }
+  .q-examples { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); }
+  .q-examples > section, .q-examples > section:not(.current) { display: grid; grid-row: span 2; grid-template-rows: subgrid; min-width: 0; }
+  .q-examples strong { display: block; font-size: var(--small); }
+}
+/* The whole questionnaire owns the sheet width, including pages without examples. */
+@container stage (width >= 55rem) {
+  #app:has(> .detail > .block .with-previews) {
+    max-width: var(--column-question);
+    & > .transcript > .turn { width: calc(var(--column) - 2 * var(--inset)); margin-inline: auto; }
+  }
+  .block .qform:has(.q-preview) {
+    display: grid; grid-template-columns: minmax(0, 1fr) calc(60 * .6 * var(--small) + var(--s5) + 2px);
+    grid-template-rows: max-content max-content 1fr auto; column-gap: var(--s5);
+  }
+  .qform:has(.q-preview) .question .option-label { font-size: var(--t-md); }
+  .qform:has(.q-preview) .question .option-desc { font-size: var(--small); }
+  .q-preview { grid-column: 2; grid-row: 1 / 4; }
+  .q-preview .preview { padding-inline: var(--s3); border-block-width: var(--s3); max-height: none; }
+  .q-expand { display: none; }
+  .q-compare { grid-column: 1 / -1; grid-row: 4; }
+  .qform:has(.q-preview) .q-foot { align-content: start; }
+  .qform:has(.q-preview) .form-key { padding-inline: var(--s3); }
+  .q-examples .preview { font-size: var(--t-sm); }
+}
 .field {
   width: 100%; min-width: 0; min-height: var(--tap); padding: var(--s2) var(--s3); font-size: var(--t-input);
   color: var(--ink); background: transparent; border: var(--hairline) solid var(--edge); border-radius: var(--r-key);
@@ -596,34 +656,27 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .turn.is-answer .turn-role { padding-right: var(--s2); }
 .turn.is-compaction .turn-body { display: flex; align-items: center; gap: var(--s3); color: var(--muted); font-size: var(--t-xs); }
 .turn.is-compaction .turn-body::before, .turn.is-compaction .turn-body::after { content: ""; flex: 1; border-top: var(--hairline) solid var(--rule); }
-.turn.is-question .turn-role { color: var(--warning); }
-.turn.is-question.cut-off .turn-role { color: var(--muted); }
 .turn-notice > p { margin: 0; }
 .notice-title.fault { color: var(--error); font-weight: 700; }
 .turn-state { color: var(--muted); font-size: var(--t-xs); padding-right: var(--s2); }
-/* An answered question: one tinted block, your choice marked under it. The marks share one column, open or closed. */
-.turn.is-exchange .turn-body, .ex, .ex-picked, .ex-options { display: flex; flex-direction: column; gap: var(--s2); min-width: 0; }
-.turn.is-exchange .turn-body { max-width: none; padding: var(--s3) var(--s4); background: var(--soft); border-radius: var(--r-input); overflow-wrap: anywhere; }
-/* Each question and its answer read as a pair. */
-.ex + .ex { margin-top: var(--s5); }
-.ex-picked li, .ex-options li { display: flex; gap: var(--s2); min-width: 0; }
-.ex-mark { flex: none; width: var(--glyph); color: var(--accent); }
-.ex-text { min-width: 0; white-space: pre-wrap; }
-.ex-picked .ex-label { font-weight: 600; }
-.ex-text .option-desc { margin-top: 0; }
-.ex-note { font-size: var(--t-md); white-space: pre-wrap; }
-.ex-picked + .ex-note { padding-left: calc(var(--glyph) + var(--s2)); }
-.ex-more { margin-block: calc(-1 * var(--s2)); }
-.ex-more summary { gap: var(--s1); color: var(--muted); font-size: var(--t-sm); font-weight: 400; list-style: none; }
-.ex-more summary .icon { font-size: 1em; }
-.ex-more summary:focus-visible { color: var(--accent); }
-@media (hover: hover) { .ex-more summary:hover { color: var(--accent); } }
+/* The entire question and answer open the wording of the options. */
+.turn:is(.is-exchange, .is-question) .turn-body { max-width: none; padding: var(--s3) var(--s3) var(--s1); background: var(--soft); border-radius: var(--r-input); }
+.ex-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--s2); font-size: var(--small); }
+.ex { display: grid; gap: var(--s1); flex: 1; min-width: 0; color: var(--text); font-size: var(--t-md); line-height: 1.5; }
+.ex-picked, .ex-note { display: grid; grid-template-columns: 4ch minmax(0, 1fr); gap: var(--s2); align-items: baseline; font-size: var(--small); }
+.ex-picked .ex-label { color: var(--ink); font-weight: 700; font-size: var(--t-prose); }
+.ex-note { padding-bottom: var(--s2); }
+.ex .ex-note { padding-bottom: 0; }
+.ex-more + .ex-more { border-top: var(--hairline) solid var(--rule); }
+.ex-more summary { padding-block: var(--s3); align-items: baseline; gap: var(--s2); font-size: var(--small); font-weight: 400; list-style: none; }
 .ex-more summary::-webkit-details-marker { display: none; }
-.ex-more[open] summary .icon { transform: rotate(90deg); }
-.ex-options { font-size: var(--t-md); padding-bottom: var(--s2); }
-.ex-options .badge { display: block; margin: 0; }
-/* That you took the recommendation is part of the opened options, not of the answer. */
-.ex:not(:has(.ex-more[open])) .ex-picked .badge { display: none; }
+.ex-more summary > .icon { color: var(--muted); }
+.ex-more[open] summary > .icon { transform: rotate(90deg); }
+.ex-options { display: grid; gap: var(--s3); padding-bottom: var(--s4); font-size: var(--t-md); }
+.ex-options li { display: flex; gap: var(--s2); min-width: 0; }
+.ex-options .pre { min-width: 0; }
+.ex-mark { flex: none; width: var(--glyph); color: var(--accent); }
+.ex-options .ex-label { font-weight: 500; }
 /* Your pictures, at their final size before they load. */
 .pictures { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
 .picture { height: 96px; max-width: 100%; padding: 0; overflow: hidden; border: 0; border-radius: var(--r-key); background: var(--code); color: var(--muted); font-size: var(--t-xs); }
@@ -685,11 +738,13 @@ span.picture.lost { display: inline-flex; align-items: center; height: var(--tap
 }
 div.call-head { min-height: 28px; }
 .tool-more { padding-block: var(--s1); }
-.tool-name { flex: none; min-width: var(--tool-col); max-width: 16ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool-name { flex: 0 1 auto; min-width: var(--tool-col); max-width: 16ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tool-detail { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .call-result { flex: none; font-size: var(--t-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .call-sign { margin-right: 0.5ch; }
 .call-result.running { color: var(--success); }
+/* Room for `Running 59m 59s` from the start (RUNNING_CELLS), so the command beside it stays as time passes. */
+.call-result.running[data-at] { min-width: 15ch; text-align: right; }
 .call-result.failed { color: var(--error); font-weight: 600; }
 /* Open, the whole command shows, and its name, result and mark stay on its first line. */
 .call.open > .call-head { align-items: flex-start; padding-block: var(--s3); color: var(--text); }

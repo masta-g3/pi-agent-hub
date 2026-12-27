@@ -935,7 +935,7 @@ test("tool lines travel only on a read that asks for them, fit the page and fram
   const calls = Array.from({ length: 41 }, (_, index) => ({ type: "toolCall", id: `c${index}`, name: `mcp__srv__${"\"".repeat(60)}`, arguments: { command: long } }));
   const branch: unknown[] = Array.from({ length: 20 }, (_, index) => ({ type: "message", id: `a${index}`, timestamp: at, message: { role: "assistant", content: [{ type: "text", text: "\"".repeat(300) }, ...calls.map((c) => ({ ...c, id: `${c.id}-${index}` }))] } }));
   branch.push({ type: "message", id: "r1", timestamp: at, message: { role: "toolResult", toolName: "bash", toolCallId: "c0-19", content: [{ type: "text", text: "SENTINEL-RESULT" }], details: { stdout: "SENTINEL-RESULT" } } });
-  const f = await fixture({ getBranch: () => branch, cwd: "/repo" });
+  const f = await fixture({ getBranch: () => branch, cwd: "/repo", toolSoFar: (id) => id === "o1" ? { at: 5 } : undefined });
   type Item = { id: string; tools?: { tool: string; detail?: string }[]; moreTools?: number };
   type Read = { branchId: string; revision: string; unchanged?: true; items?: Item[]; before?: string };
   try {
@@ -958,7 +958,10 @@ test("tool lines travel only on a read that asks for them, fit the page and fram
     assert.equal(parseInteractionRequest({ ...f.server.target, version: 1, id: "r", kind: "read", tools: false }), undefined);
     // A tool named like an Object property is still a plain name.
     branch.splice(0, branch.length, { type: "message", id: "odd", timestamp: at, message: { role: "assistant", content: [{ type: "toolCall", id: "o1", name: "constructor", arguments: {} }] } });
-    assert.deepEqual((await f.request({ kind: "read", limit: 20, tools: true }) as Read).items!.at(-1)!.tools, [{ tool: "constructor", call: "odd:0", pending: true }]);
+    const odd = await f.request({ kind: "read", limit: 20, tools: true }) as Read;
+    assert.deepEqual(odd.items!.at(-1)!.tools, [{ tool: "constructor", call: "odd:0", pending: true, at: 5 }]);
+    // Its start is the same at every read, so a poll while it runs stays small.
+    assert.equal((await f.request({ kind: "read", limit: 20, tools: true, since: `${odd.branchId}:${odd.revision}` }) as Read).unchanged, true);
   } finally { await f.close(); }
 });
 
@@ -977,7 +980,7 @@ test("the read check accepts tool lines and pages without them, and refuses wron
   const read = (items: unknown[]) => { answer = { branchId: "b", revision: "r", items }; return requestSessionInteraction({ version: 1, id: "r", managedId: "managed", piSessionId: "pi", instanceId: "inst", kind: "read", tools: true }, env); };
   const note = { id: "a", role: "assistant", text: "", interim: true };
   try {
-    await read([{ ...note, tools: [{ tool: "bash", detail: "npm test" }, { tool: "read" }], moreTools: 3 }]);
+    await read([{ ...note, tools: [{ tool: "bash", detail: "npm test", pending: true, at: 1 }, { tool: "read" }], moreTools: 3 }]);
     await read([{ id: "a", role: "assistant", text: "older bridge" }]);
     // Tool lines never answer a read that did not ask for them.
     answer = { branchId: "b", revision: "r", items: [{ ...note, tools: [{ tool: "bash" }] }] };
@@ -985,7 +988,7 @@ test("the read check accepts tool lines and pages without them, and refuses wron
     for (const bad of [
       { tools: "bash" }, { tools: [{ detail: "x" }] }, { tools: [{ tool: "" }] }, { tools: [{ tool: "x".repeat(41) }] },
       { tools: [{ tool: "bash", detail: "x".repeat(101) }] }, { tools: Array.from({ length: 31 }, () => ({ tool: "bash" })) },
-      { tools: [{ tool: "bash", call: "../x" }] }, { tools: [{ tool: "bash", ms: -1 }] }, { tools: [{ tool: "bash", failed: "yes" }] },
+      { tools: [{ tool: "bash", call: "../x" }] }, { tools: [{ tool: "bash", ms: -1 }] }, { tools: [{ tool: "bash", pending: true, at: "1" }] }, { tools: [{ tool: "bash", failed: "yes" }] },
       { moreTools: 0 }, { moreTools: 1.5 }, { moreTools: "2" },
     ]) await assert.rejects(read([{ ...note, ...bad }]), /Invalid interaction response/, JSON.stringify(bad).slice(0, 60));
   } finally { await new Promise((resolve) => server.close(resolve)); await rm(dir, { recursive: true, force: true }); }

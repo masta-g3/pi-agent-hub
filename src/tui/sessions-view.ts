@@ -178,7 +178,7 @@ export class SessionsView implements Component {
   private inlineQuestion: QuestionDialog | undefined;
   private questionDrafts = new Map<string, QuestionDialog>();
   private questionPanelInput = (data: string) => this.handleQuestion(data);
-  private conversationReader = new ConversationReader();
+  private conversationReader = new ConversationReader(() => this.actions.now?.() ?? Date.now());
   private interaction = new SelectedInteractionObserver();
   private conversationActions: DashboardCommand[] = [];
   private conversationActionRows: (string | undefined)[] = [];

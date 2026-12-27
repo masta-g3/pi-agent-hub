@@ -1276,17 +1276,24 @@ test("the bridge gets how long each tool call ran, also for calls that ran toget
   const pi = { on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) { handlers.set(name, handler); }, registerTool() {}, events: { on: () => () => {}, emit() {} }, getCommands: () => [] };
   const ctx = { cwd: root, hasUI: false, isIdle: () => true, hasPendingMessages: () => false, ui: { getEditorText: () => "" }, sessionManager: { getSessionId: () => "pi-timed", getBranch: () => [] } };
   let toolMs: ((id: string) => number | undefined) | undefined;
+  let toolSoFar: InteractionAdapter["toolSoFar"];
   try {
     piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0], { registerMcp: async () => async () => {},
-      startInteraction: (async (adapter: { toolMs?: typeof toolMs }) => { toolMs = adapter.toolMs; return { target: {}, branchChanged() {}, lifecycleChanged() {}, close: async () => {} }; }) as never });
+      startInteraction: (async (adapter: { toolMs?: typeof toolMs; toolSoFar?: typeof toolSoFar }) => { ({ toolMs, toolSoFar } = adapter); return { target: {}, branchChanged() {}, lifecycleChanged() {}, close: async () => {} }; }) as never });
     await handlers.get("session_start")!({}, ctx);
     let clock = now();
     Date.now = () => clock;
     const tool = (state: "start" | "end", toolCallId: string) => handlers.get(`tool_execution_${state}`)!({ toolCallId, toolName: "bash", args: { command: "x" } }, ctx);
-    await tool("start", "quick"); await tool("start", "slow");
+    const began = clock;
+    await tool("start", "quick"); clock += 5; await tool("start", "slow"); clock -= 5;
+    const starts = () => ["quick", "slow", "other"].map((id) => toolSoFar!(id));
+    assert.deepEqual(starts(), [{ at: began }, { at: began + 5 }, undefined]);
     clock += 40; await tool("end", "quick");
+    assert.deepEqual(starts(), [{ ms: 40 }, { at: began + 5 }, undefined], "its result waits for the slow one: it keeps its time");
     clock += 9_000; await tool("end", "slow");
-    assert.deepEqual(["quick", "slow", "other"].map((id) => toolMs!(id)), [40, 9_040, undefined]);
+    assert.deepEqual(["quick", "slow", "other"].map((id) => toolMs!(id)), [40, 9_035, undefined]);
+    await handlers.get("turn_end")!({ outcome: "ok", toolResults: [] }, ctx);
+    assert.deepEqual(starts(), [undefined, undefined, undefined], "a later step can use an id again");
   } finally {
     Date.now = now;
     await handlers.get("session_shutdown")?.({}, ctx);
