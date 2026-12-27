@@ -36,6 +36,10 @@ Already done: queued messages expand in the web preview (`4095650`). The `/sessi
 - Overview order, added by the user 2026-12-26: when only the agent's latest message shows, say there were others. `Agent · 1m ago · latest of 4` counts the messages the agent wrote since the user's last one, and `› 3 earlier` under it opens those messages in place, oldest first, each with its age, with `Show fewer` to fold them (user, 2026-12-26; replaces the jump to the conversation). Same behavior as the queued list's `2 more`, which stays as it is. Long messages keep `Show all`. With one message neither shows. An agent message older than the user's goes above it and shows no count. Never show a number the read cannot know.
 - Stay after sending (web), user 2026-12-26, in feedback-006: sending a message from the overview or conversation never moves the reader to another session, however they got there. Today `write(..., { advance: true })` on the two composer replies does this when the session was reached through Next request or is the default right pane. The default right pane must hold the session replied to, also once its request clears, until the reader picks another. Answers and Mark read keep moving on (user confirmed). Update `docs/WEB.md` (Stay or advance) and the web checks that expect a reply to advance.
 
+## Finish, user 2026-12-26
+
+When all tickets are merged: review the whole integration branch with GPT-6.3 Astra (`openai-codex/gpt-6.3-astra`), fix high-impact findings, run the full checks, then merge into `main`. This replaces "no merge to `main`" below. Install, session restart and Rules deploy still need the user. `/reload` stays refused on a subagent's page (user agreed).
+
 ## Limits while the user is away
 
 The parent answers from the plans and makes reversible choices. No changed criteria, wider scope, new dependencies, merge to `main`, install, or session restart. Rules changes stay on a local branch, not pushed or deployed.
