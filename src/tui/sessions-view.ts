@@ -113,6 +113,7 @@ import { createPickerDialog, handlePickerDialogInput, renderPickerDialog } from 
 import { handleNewSessionInput, openNewSessionDialog, renderNewSessionDialog } from "./new-session-dialog.js";
 import { handleFavoritesInput, renderFavoritesDialog } from "./session-favorites-dialog.js";
 import { handleWaitingInput, openWaitingDialog, renderWaitingDialog } from "./waiting-dialog.js";
+import { handleTicketMapInput, openTicketMap, renderTicketMap } from "./ticket-map-dialog.js";
 import { handleForkLinksInput, openForkLinksDialog, renderForkLinksDialog } from "./fork-links-dialog.js";
 import { handleMessageForkInput, heldForkEdit, openMessageForkDialog, renderMessageForkDialog, type MessageForkDraft } from "./message-fork-dialog.js";
 import { createThemeDialog, handleThemeDialogInput, renderThemeDialog } from "./theme-dialog.js";
@@ -133,7 +134,7 @@ const BURST_QUIET_MS = 600;
 /** Held navigation keys auto-repeat faster than BURST_GAP_MS. */
 const REPEATABLE_KEYS = new Set(["j", "k", "+", "-"]);
 /** Dialogs whose keys are choices, not text. */
-const COMMAND_DIALOGS = new Set<SessionDialog["kind"]>(["confirm", "archive", "later", "forkLinks", "help", "usage", "phoneInbox"]);
+const COMMAND_DIALOGS = new Set<SessionDialog["kind"]>(["confirm", "archive", "later", "ticketMap", "forkLinks", "help", "usage", "phoneInbox"]);
 
 interface ReplyDraft {
   target: InteractionTarget;
@@ -418,6 +419,7 @@ export class SessionsView implements Component {
       else if (this.dialog.kind === "theme") this.dialog = handleThemeDialogInput(this.dialog, data, this.dialogContext());
       else if (this.dialog.kind === "new" || this.dialog.kind === "repoPicker") this.dialog = handleNewSessionInput(this.dialog, data, this.dialogContext());
       else if (this.dialog.kind === "sessionFavorites") this.dialog = handleFavoritesInput(this.dialog, data, this.dialogContext());
+      else if (this.dialog.kind === "ticketMap") this.dialog = handleTicketMapInput(this.dialog, data, this.dialogContext());
       else if (this.dialog.kind === "forkLinks") this.dialog = handleForkLinksInput(this.dialog, data, this.dialogContext());
       else if (this.dialog.kind === "waiting") this.dialog = handleWaitingInput(this.dialog, data, this.dialogContext());
       else if (this.dialog.kind === "messageFork") this.dialog = handleMessageForkInput(this.dialog, data, this.dialogContext());
@@ -626,6 +628,7 @@ export class SessionsView implements Component {
     if (this.dialog?.kind === "new" || this.dialog?.kind === "repoPicker") return this.dialogRows(renderNewSessionDialog(this.dialog, width, this.dialogContext(), hits), height, width);
     if (this.dialog?.kind === "sessionFavorites") return this.dialogRows(renderFavoritesDialog(this.dialog, width, this.dialogContext(), hits), height, width);
     if (this.dialog?.kind === "messageFork") return this.dialogRows(renderMessageForkDialog(this.dialog, width, this.dialogContext(), hits), height, width);
+    if (this.dialog?.kind === "ticketMap") return this.dialogRows(renderTicketMap(this.dialog, width, this.dialogContext(), hits), height, width);
     if (this.dialog?.kind === "forkLinks") return this.dialogRows(renderForkLinksDialog(this.dialog, width, this.dialogContext(), hits), height, width);
     if (this.dialog?.kind === "waiting") return this.dialogRows(renderWaitingDialog(this.dialog, width, this.dialogContext(), hits), height, width);
     if (this.dialog?.kind === "form") return this.dialogRows(renderFormDialog(this.dialog, width, this.dialogContext(), height, hits), height, width);
@@ -691,6 +694,7 @@ export class SessionsView implements Component {
       selectedQuestion: this.interaction.state?.questionProtocol && sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? questionSummary(this.interaction.state.pending[0]?.params.questions[0]) : undefined,
       selectedMessageExpanded: selected?.id === this.messageExpandedSessionId,
       selectedPrompt: sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? this.interaction.state?.lastPrompt : undefined,
+      selectedWords: sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? this.interaction.state : undefined,
       selectedQueued: sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? this.interaction.state?.queued : undefined,
       selectedEventAt: sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? this.interaction.state?.eventAt : undefined,
       selectedMessage: this.cardAnswer(selected) ?? (sameInteractionTarget(this.interaction.target, this.readTarget(selected)) ? this.interaction.state?.lastMessage : undefined),
@@ -1219,8 +1223,8 @@ export class SessionsView implements Component {
     if (this.messageExpandedSessionId === selected) { this.messageExpandedSessionId = undefined; this.cardScrollOffset = 0; return; }
     const session = this.controller.selected();
     const target = session && this.actions.interactionTarget?.(session);
-    const live = sameInteractionTarget(this.interaction.target, target) ? this.interaction.state?.lastMessage : undefined;
-    if (!live && !session?.context?.attention?.text) { this.flashMessage("no message to show; c opens the conversation"); return; }
+    const words = sameInteractionTarget(this.interaction.target, target) ? this.interaction.state : undefined;
+    if (!words?.lastMessage && !words?.previousMessage && !session?.context?.attention?.text) { this.flashMessage("no message to show; c opens the conversation"); return; }
     this.messageExpandedSessionId = selected;
     this.cardScrollOffset = 0;
   }
@@ -1423,7 +1427,7 @@ export class SessionsView implements Component {
   private dialogNeedsRoom(): boolean {
     if (this.lastWidth < MIN_RENDER_WIDTH) return true;
     const height = this.actions.terminalRows?.() ?? process.stdout.rows;
-    if (this.dialog?.kind === "messageFork" || this.dialog?.kind === "forkLinks" || this.dialog?.kind === "waiting") return Boolean(height && height < 10);
+    if (this.dialog?.kind === "messageFork" || this.dialog?.kind === "ticketMap" || this.dialog?.kind === "forkLinks" || this.dialog?.kind === "waiting") return Boolean(height && height < 10);
     return this.lastWidth <= NARROW_LAYOUT_MAX_WIDTH && Boolean(height && height < 10 && this.dialog
       && ["form", "new", "repoPicker", "sessionFavorites", "theme"].includes(this.dialog.kind));
   }
@@ -1493,7 +1497,7 @@ export class SessionsView implements Component {
 
   private dialogWheelKeys(): [string, string] | undefined {
     if (this.pendingRestart || this.dialog?.kind === "confirm" || this.dialog?.kind === "usage") return [PAGE_UP, PAGE_DOWN];
-    if (this.dialog?.kind === "theme" || this.dialog?.kind === "messageFork" || this.dialog?.kind === "forkLinks" || this.dialog?.kind === "waiting" || this.dialog?.kind === "picker" || this.dialog?.kind === "repoPicker"
+    if (this.dialog?.kind === "theme" || this.dialog?.kind === "messageFork" || this.dialog?.kind === "ticketMap" || this.dialog?.kind === "forkLinks" || this.dialog?.kind === "waiting" || this.dialog?.kind === "picker" || this.dialog?.kind === "repoPicker"
       || (this.dialog?.kind === "sessionFavorites" && this.dialog.mode === "picker")) return [UP, DOWN];
     return undefined;
   }
@@ -1565,6 +1569,7 @@ export class SessionsView implements Component {
         case "dismiss-result": this.deliveryResults.delete(command.targetSessionId); return;
         case "answer": this.openQuestion(); return;
         case "evidence": void this.inspectHandoff(command, command.id.slice(`action:${command.targetSessionId}:evidence:`.length)); return;
+        case "ticket-map": this.openDialog(ctx => openTicketMap(ctx, command.targetSessionId!)); return;
         case "changes": void this.openChanges(command.targetSessionId); return;
         case "copy-path": this.copyHandoffPath(command.targetSessionId); return;
         case "stop-turn": this.writeBound(command, "Stop requested", target => this.actions.stopTurn!(target)); return;

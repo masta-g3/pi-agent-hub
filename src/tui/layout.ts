@@ -4,17 +4,17 @@ import { quotaSegment, usageCost, usageTokens } from "./usage-view.js";
 import { hyperlink, sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { plainTerminalText } from "../core/terminal-text.js";
 import { turnEndLine, turnEndWords } from "../core/turn.js";
-import { evidenceAction, isCompacting, lastEventAt, outcomeHeadline, rowLead, sameName, waitedFor, waitingWord, type HelperWait } from "../core/row-lead.js";
+import { evidenceAction, isCompacting, lastEventAt, leadTakesCount, outcomeHeadline, rowDoing, rowLead, sameName, waitedFor, waitingWord, waitWords, type HelperWait } from "../core/row-lead.js";
 import { QUEUED_WHEN, queuedLines, queuedRest, repeatsText } from "../core/prompt.js";
 import { activityLabel, fitRun, fitStepper, runParts, workflowStepper, type StepperPart } from "../core/stepper.js";
 import { gaugeOrder, inStepLabel, type RunTicketView, type RunView } from "../core/run-view.js";
-import { RUN_STEP_MAX } from "../core/heartbeat.js";
 import type { SessionAction, WorkflowLens, WorkflowLensRun, WorkflowLensState, WorkflowModeDisplay, WorkflowRuntimeSnapshot } from "../core/types.js";
 import { boardDockRows, boardShape, BOARD_GAP, columnWidth, pairedCards, splitBoardRows, windowCards } from "./board-geometry.js";
 import { callWords } from "../core/tool-action.js";
 import { alwaysExpanded, COCKPIT_ROW_LABELS, type CockpitTier, type RenderModel, type RenderSection, type RenderSession, type RenderWorkspace } from "./render-model.js";
 import { ageLabel, agoLabel } from "./age.js";
 import { inGlyphs, renderMarkdown } from "./conversation.js";
+import { shownMessage } from "../core/conversation.js";
 import { hunkLabel } from "../core/transcript.js";
 import { formatKey } from "./dashboard-shortcuts.js";
 import { createTextInput, cursorRow, renderTextInput, rowTextBefore, textRows, type TextInputState } from "./text-input.js";
@@ -1395,7 +1395,7 @@ function boardStatusLine(session: RenderSession, width: number, styles: LayoutSt
     : lead.kind === "stale" ? words(`Not reporting ${lead.age}`, styles.muted)
     : lead.kind === "turn-end" ? words(turnEndLine(lead.end))
     : lead.kind === "compacting" ? words(`Compacting${glyphs.ellipsis}`)
-    : lead.kind === "waiting" ? truncate(waitText(lead.wait, styles), room)
+    : lead.kind === "waiting" ? truncate(`${styles.text("Waiting ")}${waitText(lead.wait, styles)}`, room)
     : call ? callLine(call, room, (lead as { live: boolean }).live ? styles.text : styles.muted)
     : lead.kind === "sub" ? truncate(`${styles.text(lead.child.agentName)}${lead.child.taskPreview ? ` ${styles.muted(plainAttentionText(lead.child.taskPreview))}` : ""}`, room)
     : lead.kind === "doing" ? words(lead.text) : lead.kind === "task" ? words(lead.text, styles.muted) : "";
@@ -1801,6 +1801,7 @@ function actionWorkspaceBlocks(workspace: RenderWorkspace, width: number, now: n
     ...stepLine,
     ...(session.run ? [boardRunRecap(session, width, styles)] : [stepperLine(session, width, styles, "full", false), boardProgressBar(session, styles)].filter(Boolean)),
     ...((workflowStepper(session.workflow) || lensRun(session)) && lensOf(session)?.doing ? wrapWords(plainAttentionText(lensOf(session)!.doing!), width, width) : []),
+    ...(session.helperSplit ? [styles.muted(`Subagents: ${session.helperSplit}`)] : []),
   ]);
   // Without a step line the block starts with a run, which the card above already shows.
   workflow.stepLines = stepLine.length || !lensRun(session) ? 1 : 0;
@@ -2436,7 +2437,7 @@ function stepperLine(session: RenderSession, width: number, styles: LayoutStyles
   const run = lensRun(session);
   if (!stepper && !run) return "";
   // A producer's label is cut to the label column, so it cannot push the nodes off the line.
-  const label = (run || session.orchestrator) && form === "compact" ? "ORCH" : truncate(plainAttentionText((stepper ?? run)!.label), FIELD_LABEL_WIDTH);
+  const label = run && form === "compact" ? "ORCH" : truncate(plainAttentionText((stepper ?? run)!.label), FIELD_LABEL_WIDTH);
   const inline = run && !labelled ? `${styles.accent(label)} ` : "";
   const room = Math.max(1, width - (labelled ? FIELD_INDENT.length : displayWidth(inline)));
   const parts = stepper ? fitStepper(stepper.stages.map((stage) => ({ ...stage, label: plainAttentionText(stage.label) })), stepper.pass, room, form, glyphs) : fitRun(run!, room, glyphs);
@@ -2554,9 +2555,9 @@ function lensListLines(session: RenderSession, valueWidth: number, styles: Layou
   const items = list.items;
   const active = items.findIndex((item) => item.state === "active");
   const next = active >= 0 ? active : items.findIndex((item) => item.state !== "done" && item.state !== "skipped");
-  // Below the roster the card has few rows: it keeps the head and the open item only.
+  // Below the roster the card has few rows: it keeps the head and the open item only, or a run's one ticket, also once committed.
   const start = compact ? Math.max(0, next) : Math.max(0, Math.min((next < 0 ? items.length : next) - LIST_ITEMS_BEFORE, items.length - LIST_ITEMS_SHOWN));
-  const shown = compact ? items.slice(start, next < 0 ? start : start + 1) : items.slice(start, start + LIST_ITEMS_SHOWN);
+  const shown = compact ? items.slice(start, next < 0 && !(session.orchestrator && items.length === 1) ? start : start + 1) : items.slice(start, start + LIST_ITEMS_SHOWN);
   const earlier = list.before + start;
   const later = list.after + Math.max(0, items.length - start - shown.length);
   const values: string[] = [];
@@ -2660,66 +2661,53 @@ function runException(run: RunView, styles: LayoutStyles, room: number, showStep
   return text ? tone(text) : "";
 }
 
-/** An orchestrator's status line: ORCH, the gauge, then the one ticket that matters. The count rides the title badge. */
-function runRosterLine(session: RenderSession, width: number, styles: LayoutStyles): string {
-  const run = session.run!;
-  const room = Math.max(1, width - FIELD_INDENT.length);
-  // The exception outlives the gauge: it is the reason to look.
-  const exceptionRoom = Math.min(room, 18);
-  const exception = runException(run, styles, exceptionRoom);
-  const gaugeRoom = Math.min(run.total, room - (exception ? displayWidth(exception) + 2 : 0));
-  const gauge = gaugeRoom >= Math.min(4, run.total) ? runGauge(run, gaugeRoom, styles) : "";
-  return `${fieldLabel("ORCH", styles.muted)}${[gauge, exception].filter(Boolean).join("  ")}`;
-}
-
 const PR_STATE_TONES = { open: "accent", "checks-failed": "error", merged: "success" } as const;
 
-/** The card keeps producer order so a ticket changing state does not move its row. */
+/** The ticket map holds the full list. Each ticket appears at most once on the card. */
 function runCardLines(session: RenderSession, width: number, styles: LayoutStyles): { position: FieldLine[]; tickets: FieldLine[] } {
   const run = session.run!;
   const room = Math.max(4, width - FIELD_INDENT.length);
   const count = styles.text(`${run.done}/${run.total} committed`);
   const pr = run.pr ? styles[run.pr.state ? PR_STATE_TONES[run.pr.state] : "muted"](`${run.pr.state === "merged" ? glyphs.gateDone : glyphs.gatePending} ${run.pr.label}${run.pr.state ? ` ${run.pr.state.replace("-", " ")}` : ""}`) : "";
-  // The pull request drops whole before the count would be cut.
+  // A pull request too wide to share the count line moves below it.
   const tail = pr && displayWidth(`${run.done}/${run.total} committed  `) + displayWidth(pr) <= room ? `${count}  ${pr}` : count;
   const position: FieldLine[] = [{ line: `${fieldLabel("RUN", styles.muted)}${truncate(tail, room)}`, priority: 1 }];
-  const blocked = run.tickets.filter((ticket) => ticket.blocker);
-  // The blocker is the point: a long id gives way from its start first.
-  const tickets: FieldLine[] = blocked.map((ticket, index) => ({ line: `${index ? FIELD_INDENT : fieldLabel("BLOCKED", styles.warning)}${truncate(`${styles.warning(truncateValue(ticket.short, Math.max(4, Math.floor(room / 3)), "start"))} ${styles.text(plainAttentionText(ticket.blocker!))}`, room)}`, priority: 0 }));
-  const stepLabel = (ticket: RunTicketView) => ticket.kind === "done" ? "Done" : ticket.kind === "queued" ? "Queued"
-    : ticket.kind === "parked" ? "Parked" : ticket.kind === "failed" ? "Failed" : ticket.step ?? "Running";
-  // Reserve the mark, id, state and elapsed time before fitting titles. Runner activity uses spare room.
-  const stepWidth = Math.min(Math.max(0, ...run.tickets.map((ticket) => displayWidth(stepLabel(ticket)))), RUN_STEP_MAX);
-  const timeWidth = run.tickets.some((ticket) => ticket.inStepMs !== undefined) ? 6 : 0;
-  const remaining = room - stepWidth - timeWidth - 4;
-  const idWidth = Math.min(Math.max(...run.tickets.map((ticket) => displayWidth(ticket.short)), 0), Math.max(4, remaining));
-  const titles = run.tickets.map((ticket) => ticket.title ? plainAttentionText(ticket.title) : "");
-  const titleWidth = Math.min(Math.max(0, ...titles.map((title) => displayWidth(title))), remaining - idWidth - 2);
-  const values = run.tickets.map((ticket, index) => {
-    const warning = ticket.kind === "parked" || ticket.blocker;
-    const tone = ticket.kind === "failed" ? styles.error : warning || ticket.stalled ? styles.warning
-      : ticket.kind === "queued" ? styles.muted : styles.text;
-    const mark = ticket.kind === "failed" ? tone(glyphs.failed) : warning ? tone(glyphs.blocked)
-      : ticket.kind === "done" ? tone(glyphs.ready) : ticket.kind === "queued" ? tone(glyphs.progressEmpty)
-      : ticket.stalled ? tone(glyphs.stalled) : styles.success(glyphs.running);
-    const title = titleWidth >= 3 ? `${pad(truncate(titles[index]!, titleWidth), titleWidth)}  ` : "";
-    const step = pad(truncate(stepLabel(ticket), stepWidth), stepWidth);
-    const time = ticket.inStepMs !== undefined ? `  ${pad(inStepLabel(ticket.inStepMs), 4)}` : "";
-    const runner = ticket.kind === "failed" ? ticket.step ?? ""
-      : ticket.runner && ticket.runner.status !== "running" && ticket.runner.status !== "error" ? `runner ${ticket.runner.status}`
-      : ticket.runner?.doing ? plainAttentionText(ticket.runner.doing) : "";
-    const lead = `${mark} ${tone(pad(truncateValue(ticket.short, idWidth, "start"), idWidth))}  ${styles.muted(title)}${tone(step)}${tone(time)}`;
-    const runnerRoom = room - displayWidth(lead) - 2;
-    const runnerTone = ticket.runner && ticket.runner.status !== "running" ? styles.warning : styles.muted;
-    return `${lead}${runner && runnerRoom >= 8 ? `  ${runnerTone(truncate(runner, runnerRoom))}` : ""}`;
-  });
-  if (values.length) tickets.push(...fieldLines("TICKETS", styles.muted, values.map((value) => truncate(value, room)), [1]));
+  if (pr && tail === count) position.push({ line: `${FIELD_INDENT}${truncate(pr, room)}`, priority: 1 });
+  const { active, queued, parked, failed, issues, slowIds, steps } = run.summary;
+  const counts = [active && `${active} active`, queued && `${queued} queued`, parked && `${parked} parked`, failed && `${failed} failed`].filter(Boolean);
+  if (counts.length) position.push(...wrapWords(counts.join(` ${glyphs.pendingStep} `), room, room).map(value => ({ line: `${FIELD_INDENT}${styles.text(value)}`, priority: 1 })));
+
+  if (run.total > 5 && steps.length) {
+    const counts = steps.map(({ step, count }) => `${step} ${count}`).join(` ${glyphs.pendingStep} `);
+    position.push(...fieldLines("STEPS", styles.muted, [styles.text(truncate(counts, room))], [1]));
+  }
+  const tickets: FieldLine[] = [];
+  const byId = new Map(run.tickets.map(ticket => [ticket.id, ticket]));
+  const group = (label: string, ids: string[], tone: (text: string) => string) => {
+    const values = ids.slice(0, 3).map(id => {
+      const ticket = byId.get(id)!;
+      const state = ticket.kind === "failed" ? "Runner failed" : ticket.kind === "parked" ? "Parked" : "";
+      const reason = [state, ticket.blocker].filter(Boolean).join(": ");
+      const step = [ticket.step, ticket.inStepMs === undefined ? "" : inStepLabel(ticket.inStepMs)].filter(Boolean).join(" ");
+      const name = truncateValue(ticket.short, reason ? Math.max(4, Math.floor(room / 3)) : Math.max(4, room - displayWidth(step) - 1), "start");
+      const detail = reason ? [reason, step, !ticket.blocker && ticket.title] : [step, ticket.runner?.doing ?? ticket.title];
+      return truncate(`${tone(name)} ${styles.text(plainAttentionText(detail.filter(Boolean).join("  ")))}`, room);
+    });
+    if (ids.length > values.length) values.push(tone(`+${ids.length - values.length} more`));
+    tickets.push(...fieldLines(label, tone, values, [label === "PROBLEM" ? 0 : 1]));
+  };
+  group("PROBLEM", issues, styles.error);
+  group("SLOW", slowIds, styles.warning);
+  if (run.total <= 5) {
+    const working = run.tickets.filter(ticket => ticket.kind === "active" && !issues.includes(ticket.id) && !slowIds.includes(ticket.id));
+    group("WORKING", working.map(ticket => ticket.id), styles.muted);
+  }
   return { position, tickets };
 }
 
 /** A roster status line's right edge: the lens progress meter and count. */
 function rosterProgress(session: RenderSession, styles: LayoutStyles, width: number): string {
-  // An orchestrator's title badge already carries its count.
+  // A run says its count in words, or in the board recap.
   const tasks = !isFault(session) && !session.run ? lensProgress(lensOf(session)) : undefined;
   if (!tasks) return "";
   const count = styles.text(`${tasks.completed}/${tasks.total}`);
@@ -2742,9 +2730,9 @@ function outcomeRosterLines(session: RenderSession, width: number, styles: Layou
 }
 
 /** Whom it waits for, then what a single helper does. */
-function waitText(wait: HelperWait, styles: LayoutStyles, words = "Waiting for "): string {
-  const doing = wait.helpers.length === 1 ? wait.helpers[0]!.doing : undefined;
-  return styles.text(words + plainAttentionText(waitedFor(wait))) + (doing ? styles.muted(` ${glyphs.pendingStep} ${inGlyphs(plainAttentionText(doing))}`) : "");
+function waitText(wait: HelperWait, styles: LayoutStyles): string {
+  const { whom, doing } = waitWords(wait);
+  return styles.text(plainAttentionText(whom)) + (doing ? styles.muted(` ${glyphs.pendingStep} ${inGlyphs(plainAttentionText(doing))}`) : "");
 }
 
 /** A request keeps its identity and optional cue. Other live rows show a single status. */
@@ -2754,8 +2742,7 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
   const attention = session.attention;
   const error = session.displayStatus === "error" ? faultText(session) : "";
   const interrupted = attention || error || session.notReportingAge || session.turnEnd;
-  const stepper = interrupted ? "" : session.waiting && !session.run ? "" : session.run ? runRosterLine(session, width, styles) : stepperLine(session, width, styles, "compact");
-  const right = !stepper ? rosterProgress(session, styles, width) : "";
+  const stepper = interrupted || session.waiting || session.orchestrator || !workflowStepper(session.workflow) ? "" : stepperLine(session, width, styles, "compact");
   const workflow = interrupted || stepper ? undefined : session.workflow;
   const step = workflow?.steps[workflow.activeIndex];
   // A declared run reads ORCH in every state, also while its agent plans.
@@ -2769,17 +2756,26 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
     ...(session.turnEnd ? { turnEnd: session.turnEnd } : {}),
     live,
     activity: session.activity,
-    ...(session.waiting && !session.run ? { waiting: session.waiting } : {}),
+    ...(session.waiting ? { waiting: session.waiting } : {}),
     stepper: Boolean(stepper),
-    doing: lensOf(session)?.doing,
+    doing: rowDoing(session, Boolean(session.orchestrator)),
     child: session.boardExpanded ? undefined : session.runningSubagent,
-    task: session.ticketSubtitle ?? session.ticketDescription ?? session.progress?.goal,
+    runGoal: session.runGoal,
+    // As the web's `sessionCopy()`: a run never borrows its last planning ticket's words.
+    task: session.orchestrator ? session.runGoal : session.ticketSubtitle ?? session.ticketDescription ?? session.progress?.goal,
   });
-  const check = workflow?.currentStepComplete && lead ? `${styles.text(glyphs.ready)} ` : "";
-  const valueWidth = Math.max(4, width - FIELD_INDENT.length - displayWidth(check) - (right ? displayWidth(right) + 2 : 0));
+  const check = workflow?.currentStepComplete && lead && lead.kind !== "waiting" ? `${styles.text(glyphs.ready)} ` : "";
+  const count = leadTakesCount(lead) ? session.runCount : undefined;
+  const right = !stepper && !count ? rosterProgress(session, styles, width) : "";
+  const tail = count ? `${styles.muted(` ${glyphs.pendingStep} `)}${styles.text(count)}` : "";
+  const room = width - FIELD_INDENT.length - displayWidth(check) - (right ? displayWidth(right) + 2 : 0);
+  // The count keeps its cells: the text before it is cut, and goes when under four are left.
+  const textWidth = room - displayWidth(tail);
+  const valueWidth = Math.max(4, textWidth);
   const first = (label: string, tone: (text: string) => string, value: string, priority = 0): FieldLine => {
-    const left = `${fieldLabel(label, tone)}${check}${value}`;
-    return { line: right ? twoColumn(left, right, width) : left, priority };
+    const counted = !count ? value : value && textWidth >= 4 ? `${truncate(value, textWidth)}${tail}` : styles.text(truncate(count, Math.max(1, room)));
+    const left = `${fieldLabel(label, tone)}${check}${counted}`;
+    return { line: right ? twoColumn(left, right, width) : left, priority, ...(count && session.run ? { runLine: true as const } : {}) };
   };
   const prose = (label: string, tone: (text: string) => string, text: string, ink: (text: string) => string, priority: number) => {
     lines.push(first(label, tone, ink(truncate(text, valueWidth)), priority));
@@ -2796,9 +2792,9 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
     const tail = ` ${glyphs.pendingStep} ${plainAttentionText(detail)}`;
     lines.push({ line: truncate(lead.end.kind === "failed" ? `${styles.error(word)}${styles.text(tail)}` : `${styles.text(word)}${styles.muted(tail)}`, width), priority: 0 });
   } else if (lead?.kind === "stale") lines.push(first("STALE", styles.muted, styles.muted(`not reporting ${lead.age}`), 1));
-  else if (lead?.kind === "stepper") lines.push({ line: stepper, priority: 1, ...(session.run ? { runLine: true as const } : {}) });
+  else if (lead?.kind === "stepper") lines.push({ line: stepper, priority: 1 });
   else if (lead?.kind === "compacting") prose(position ?? "DOING", position ? styles.accent : styles.live, `Compacting${glyphs.ellipsis}`, styles.text, 1);
-  else if (lead?.kind === "waiting") lines.push(first(position ?? "WAITING", position ? styles.accent : styles.muted, truncate(waitText(lead.wait, styles, position ? "Waiting for " : ""), valueWidth), 1));
+  else if (lead?.kind === "waiting") lines.push(first("WAITING", styles.muted, truncate(waitText(lead.wait, styles), valueWidth), 1));
   else if (lead?.kind === "now") lines.push(first(position ?? (lead.live ? "DOING" : "LAST"), position ? styles.accent : lead.live ? styles.live : styles.muted, actionText(lead.action, valueWidth, styles, lead.live ? styles.text : styles.muted), 1));
   else if (lead?.kind === "sub") {
     const child = [styles.text(lead.child.agentName), lead.child.taskPreview && styles.muted(plainAttentionText(lead.child.taskPreview))].filter(Boolean).join(" ");
@@ -2806,11 +2802,12 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
   } else if (lead) {
     const text = lead.kind === "said" ? lead.attention.title ?? lead.attention.text : lead.text;
     const doing = lead.kind === "doing";
-    const prefix = position && !doing ? { said: "Said: ", task: "Task: " }[lead.kind] : "";
+    const prefix = position && !doing ? { said: "Said: ", task: session.orchestrator ? "" : "Task: " }[lead.kind] : "";
     const tone = position ? styles.accent : doing && live ? styles.live : styles.muted;
     const ink = doing ? styles.text : styles.muted;
     prose(position ?? lead.kind.toUpperCase(), tone, prefix + plainAttentionText(text), ink, doing ? 1 : 2);
-  } else if (workflow && position) {
+  } else if (count) lines.push(first("ORCH", styles.accent, "", 1));
+  else if (workflow && position) {
     const activity = !workflow.currentStepComplete && activityLabel(workflow.activity);
     const value = activity ? truncate(plainAttentionText(activity), valueWidth) : workflowStepMarker(workflow, workflow.activeIndex);
     lines.push(first(position, styles.accent, styles.text(value), 2));
@@ -2870,7 +2867,8 @@ function forkedFromLine(session: RenderSession, width: number, styles: LayoutSty
 /**
  * The selected session's fields in fixed order: the request (ASK/RDY/BLK) or ERR, GOAL without ticket copy, YOU,
  * WHERE, FROM on a fork, the stepper named after the workflow step, the lens DOING,
- * the lens list, the live NOW tool call, SUB, then SAID, the agent's latest message. Below the roster a
+ * the lens list, the live NOW tool call, SUB, then SAID, the agent's latest message
+ * (EARLIER when you wrote after it). Below the roster a
  * card with a stepper shows WHERE after NOW, and a run's card FROM after its tickets. A label appears only with a value. Returns the fields with where the
  * work (from WHERE) and the message (SAID) start, so a wide card can set each in its own column.
  */
@@ -2895,7 +2893,8 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   const previous = session.context?.attention;
   const previousReady = !request && !options.replying && session.kind !== "subagent" && (session.cockpitTier === "quiet" || session.section === "archived")
     && session.displayStatus !== "running" && previous?.kind === "ready" ? previous : undefined;
-  const lastOutcome = previousReady && (session.lastMessage || previousReady.title) ? plainAttentionText(outcomeHeadline(previousReady)) : undefined;
+  const latest = shownMessage(session, previousReady && { text: previousReady.text, at: session.context!.updatedAt });
+  const lastOutcome = previousReady && (session.lastMessage || latest!.text !== previousReady.text || previousReady.title) ? plainAttentionText(outcomeHeadline(previousReady)) : undefined;
   if (lastOutcome) lines.push(...fieldLines("LAST", styles.muted, wrapWords(lastOutcome, proseWidth, proseWidth).map(styles.text), [0]));
   if (session.deliveryResult) lines.push({ line: receiptLine(session, width, styles), priority: 0 });
   const helper = session.helper;
@@ -2920,9 +2919,10 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   const prompt = options.prompt && !options.replying ? session.lastPrompt : undefined;
   const beside = [session.title, goal, session.ticketSubtitle, session.ticketDescription, request?.text, attention?.title, attention?.recommendation, question?.question, lastOutcome, lensOf(session)?.doing];
   if (prompt && !repeatsText(prompt, beside)) {
-    const words = wrapWords(plainAttentionText(prompt), proseWidth, proseWidth);
+    const age = session.lastPromptAt === undefined ? "" : `${agoLabel(options.now - session.lastPromptAt)} ${glyphs.pendingStep} `;
+    const words = wrapWords(plainAttentionText(prompt), Math.max(1, proseWidth - displayWidth(age)), proseWidth);
     const shown = words.length > PROMPT_LINES ? [...words.slice(0, PROMPT_LINES - 1), truncate(words.slice(PROMPT_LINES - 1).join(" "), proseWidth)] : words;
-    lines.push(...fieldLines("YOU", styles.muted, shown.map(styles.text), [3]));
+    lines.push(...fieldLines("YOU", styles.muted, shown.map((line, index) => `${index ? "" : styles.muted(age)}${styles.text(line)}`), [3]));
   }
   if (options.prompt === "queued" && !options.replying) {
     const { lines: waiting, rest } = queuedLines(session.queued, [...beside, prompt]);
@@ -2957,7 +2957,7 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   if (runCard) lines.push(...runCard.tickets);
   else if (!options.replying) lines.push(...lensListLines(session, valueWidth, styles, compact));
   group();
-  // An orchestrator waits on its runners; the ticket table already says what they do.
+  // An orchestrator waits on its runners; the run already describes their work.
   const compacting = isCompacting(session.activity) && session.displayStatus !== "stopped";
   const current = session.displayStatus === "running" && !runCard && !compacting ? session.activity?.current : undefined;
   const waiting = options.replying || runCard || question ? undefined : session.waiting;
@@ -2972,8 +2972,7 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   // The newest finished calls, muted and aged, never in the live tone. A request or a run keeps them in Details, as the web does.
   const recent = options.replying || runCard || attention || question ? [] : (session.activity?.recent ?? []).slice(0, options.recent ?? 0);
   const recentLines = recent.length ? fieldLines("RECENT", styles.muted, recent.map((action) => actionRow(action, options.now, valueWidth, styles, styles.muted)), [3]) : [];
-  const latest = session.lastMessage ?? previousReady?.text;
-  const message = latest !== lastOutcome && latest !== request?.text ? latest : undefined;
+  const message = latest?.text !== lastOutcome && latest?.text !== request?.text ? latest?.text : undefined;
   // At rest the message is the turn's answer: the calls that led to it follow it, never sit above it.
   const recentAfterSaid = !live && Boolean(message) && !helper;
   if (!recentAfterSaid) lines.push(...recentLines);
@@ -2983,16 +2982,18 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   const child = session.boardExpanded || options.replying || runCard ? undefined : session.runningSubagent;
   const more = (session.runningSubagentCount ?? 1) - 1;
   // NOW has just named the one helper it waits for.
-  if (child && !(waiting && !more && !child.taskPreview)) {
-    const doing = [styles.text(child.agentName), child.taskPreview && styles.muted(plainAttentionText(child.taskPreview)), more > 0 && styles.muted(`+${more} more`)]
-      .filter(Boolean).join(styles.muted(` ${glyphs.pendingStep} `));
-    lines.push(...fieldLines("SUB", styles.muted, [truncate(doing, valueWidth)], [3]));
-  }
+  const subs = child && !(waiting && !more && !child.taskPreview)
+    ? [truncate([styles.text(child.agentName), child.taskPreview && styles.muted(plainAttentionText(child.taskPreview)), more > 0 && styles.muted(`+${more} more`)]
+      .filter(Boolean).join(styles.muted(` ${glyphs.pendingStep} `)), valueWidth)] : [];
+  if (session.helperSplit && !options.replying) subs.push(styles.text(truncate(session.helperSplit, valueWidth)));
+  if (subs.length) lines.push(...fieldLines("SUB", styles.muted, subs, [3]));
   group();
   const saidStart = lines.length;
   if (message) {
     // The side pane sets the message apart under its own rule, from the label column, with its emphasis kept.
     const ruled = !compact;
+    const label = latest!.earlier ? "EARLIER" : "SAID";
+    const age = latest!.at === undefined ? "" : agoLabel(options.now - latest!.at);
     const said = renderMarkdown(message, ruled ? Math.min(width, PROSE_MEASURE + FIELD_INDENT.length) : valueWidth, styles.theme, true).filter((line, index, all) => stripAnsi(line).trim() || stripAnsi(all[index - 1] ?? "").trim());
     // Collapsed, the cap counts text lines only, so paragraph breaks do not halve it.
     let textLines = 0;
@@ -3014,9 +3015,14 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
     if (shown.length < said.length) shown.push(styles.muted(`${glyphs.ellipsis} ${said.length - shown.length} more lines${options.replying ? "" : ` ${glyphs.pendingStep} ${helper ? "c Read all" : "C Full message"}`}`));
     else if (session.messageExpanded) shown.push(styles.muted(`C Fold ${glyphs.pendingStep} c Conversation`));
     if (ruled) {
-      const head = `${styles.dim(glyphs.horizontal.repeat(2))} ${styles.muted(`${fieldIcon("SAID")}SAID`)} `;
+      const head = `${styles.dim(glyphs.horizontal.repeat(2))} ${styles.muted(`${fieldIcon(label)}${label}${age && ` ${glyphs.pendingStep} ${age}`}`)} `;
       lines.push({ line: `${head}${styles.dim(glyphs.horizontal.repeat(Math.max(0, width - displayWidth(head))))}`, priority: 3 }, ...shown.map((line) => ({ line, priority: 3 })));
-    } else lines.push(...fieldLines("SAID", styles.muted, shown, [3]));
+    } else {
+      // At the end of the first line, else on a line of its own.
+      const first = (shown[0] ?? "").replace(/ +((?:\x1b\[[\d;]*m)*)$/u, "$1");
+      const room = age && displayWidth(first) + 2 + displayWidth(age) <= valueWidth;
+      lines.push(...fieldLines(label, styles.muted, !age ? shown : room ? [`${first}  ${styles.muted(age)}`, ...shown.slice(1)] : [styles.muted(age), ...shown], [3]));
+    }
   }
   if (recentAfterSaid && recentLines.length) lines.push(...(compact ? [] : [{ line: "", priority: 4 }]), ...recentLines);
   while (lines.at(-1)?.line === "") lines.pop();
@@ -3382,7 +3388,7 @@ export function renderCursorRows(input: TextInputState, width: number, limit: nu
   });
 }
 
-function truncateValue(value: string, width: number, mode: "end" | "start" | undefined): string {
+export function truncateValue(value: string, width: number, mode: "end" | "start" | undefined): string {
   if (width <= 0) return "";
   if (displayWidth(value) <= width) return value;
   if (mode !== "start") return truncate(value, width);

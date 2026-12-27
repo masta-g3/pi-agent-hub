@@ -5,7 +5,7 @@ import type { DashboardShortcut } from "../core/dashboard-shortcuts.js";
 import { createSessionTreeIndex, matchesFilter } from "../core/session-tree.js";
 import { sessionClosure } from "../core/session-bucket.js";
 import { effectiveSnooze, isUnread, outstandingAttention, visibleAttention } from "../core/unread.js";
-import { handoffEvidence } from "../core/row-lead.js";
+import { declaredRun, handoffEvidence } from "../core/row-lead.js";
 import { parseDashboardFilter } from "../core/dashboard-filter.js";
 import { nextSkill } from "../core/skill-reply.js";
 import { historicalForks, historicalForkSource } from "../core/registry.js";
@@ -264,6 +264,7 @@ const actionSpecs: ActionSpec[] = [
   { name: "message", label: "Full message", hint: "show or fold the agent's whole latest message in its card", keys: ["C"], available: mainAvailability },
   { name: "evidence", label: "Evidence", hint: "inspect the exact evidence from this handoff", keys: ["V"], available: evidenceAvailability },
   // Keyless for the same reason as Later below.
+  { name: "ticket-map", label: "View ticket map", hint: "inspect run tickets, problems and runners", keys: [], available: guards(notSubagent, session => declaredRun(session) ? undefined : "no ticket run") },
   { name: "changes", label: "Changed files", hint: "list what changed in this session's repositories and read each diff", keys: [], available: changesAvailability },
   { name: "copy-path", label: "Copy path", hint: "copy the handoff evidence path", keys: ["y"], available: copyPathAvailability },
   { name: "mark-read", label: "Mark read", hint: "acknowledge the selected waiting session", keys: ["a"], available: markReadAvailability },
@@ -334,6 +335,7 @@ export function buildDashboardCommands(input: DashboardCommandInput): DashboardC
     }));
     for (const spec of actionSpecs) {
       if (spec.name === "focus-follow" && !(input.pinState?.following && isLive(selected))) continue;
+      if (spec.name === "ticket-map" && !declaredRun(selected)) continue;
       const links = FORK_LINKS[spec.name]?.(selected, input.sessions);
       if (links && !links.length) continue;
       commands.push(actionCommand(spec, selected, input, links));
@@ -431,7 +433,8 @@ export function selectWorkspaceCommands(
   // Live requests and errors keep their primary action; Reopen stays reachable just behind it.
   if (reopen && !selectedActions.includes(reopen)) selectedActions.splice(1, 0, reopen);
   const configured = commands.filter(command => command.enabled && command.targetSessionId === session.id && command.action === "shortcut");
-  const actions = [...selectedActions.slice(0, 1), ...configured, ...selectedActions.slice(1)].slice(0, Math.max(0, maxCount));
+  const ticketMap = actionsByName.get("ticket-map");
+  const actions = [...selectedActions.slice(0, 1), ...(ticketMap ? [ticketMap] : []), ...configured, ...selectedActions.slice(1)].slice(0, Math.max(0, maxCount));
   const evidenceCommand = commands.find((command) => command.id === `action:${session.id}:info`);
   const moreCommand = commands.find((command) => command.id === "view:palette");
   if (!evidenceCommand || !moreCommand) throw new Error("workspace commands require evidence and palette descriptors");
@@ -576,6 +579,7 @@ function actionCommand(spec: ActionSpec, session: RuntimeSession, input: Dashboa
     : spec.hint;
   // Request-bound IDs keep a stale click from copying a newer handoff's evidence.
   const requestSuffix = spec.name === "evidence" ? `:${evidence?.token ?? ""}`
+    : spec.name === "ticket-map" ? `:${encodeURIComponent(session.piSessionId ?? "")}`
     : spec.name === "copy-path" ? `:${encodeURIComponent(visibleAttention(session)?.requestId ?? "")}`
     // The exact conversation, request and snooze revision listed: a stale entry never defers or wakes a later one.
     : spec.name === "later" || spec.name === "wake" ? `:${encodeURIComponent(session.piSessionId ?? "")}:${encodeURIComponent(outstandingAttention(session)?.requestId ?? "")}:${encodeURIComponent(effectiveSnooze(session)?.revision ?? "")}`

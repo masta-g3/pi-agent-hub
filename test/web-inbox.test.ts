@@ -91,6 +91,7 @@ test("handoff facts keep identity separate from outcome and evidence", () => {
   assert.equal(detail.session.attention, undefined);
   assert.equal(detail.session.evidence, undefined);
   assert.equal(detail.card.lastOutcome, "Owned chart now matches wanted chart");
+  assert.equal(typeof detail.card.lastOutcomeAt, "number");
   const artifact = "config/two  spaces.py";
   const file = asking("file", { kind: "ready", text: "Review", artifact });
   assert.equal(inboxDetail([file], "file", NOW)?.session.attention?.artifact, artifact);
@@ -328,26 +329,26 @@ test("the card carries the stepper with every label, the list's count, and stage
   assert.deepEqual([plain.stepper, plain.stages?.length, plain.pass, plain.list!.progress], [undefined, 2, 3, undefined]);
 });
 
-test("an orchestrator's run leads its row as ticket nodes and fills the summary with every id", () => {
+test("a lens run leads its row with the note and fills the summary with every id", () => {
   const lens = (parseWorkflowEntry(ORCHESTRATION_RUN_ENTRY) as { lens: NonNullable<RuntimeSession["lens"]> }).lens;
   const run = session("run", { status: "running", lens });
   const row = buildInboxSnapshot([run], NOW).tiers[0]!.sessions[0]!;
-  assert.equal(row.line, undefined);
-  assert.equal(row.stepper!.label, "RUN");
-  assert.equal(stepperText(row.stepper), `${DONE}${DONE} ${ACTIVE} 003 ${ACTIVE} 004 ! 005 · ◇`);
+  assert.deepEqual([row.line!.kind, row.stepper], ["doing", undefined]);
+  assert.equal(row.boardStepper!.label, "RUN");
+  assert.equal(stepperText(row.boardStepper), `${DONE}${DONE} ${ACTIVE} 003 EX ${ACTIVE} 004 RV ! 005 · ◇ PR #41`);
   // The parked mark reads in bold text: the page has no tone for a request on a node.
-  assert.deepEqual(row.stepper!.parts.find((part) => part.text.includes("!")), { text: " !", tone: "strong", start: true });
+  assert.deepEqual(row.boardStepper!.parts.find((part) => part.text.includes("!")), { text: " !", tone: "strong", start: true });
   const card = inboxDetail([run], "run", NOW)!.card;
   assert.equal(stepperText(card.stepper), `${DONE} 001  ${DONE} 002  ${ACTIVE} 003 EX  ${ACTIVE} 004 RV  ! 005  · 006  ◇ PR #41`);
   assert.equal(card.stepper!.parts.filter((part) => part.start).length, 7);
   // The nodes say what the summary would; the count stays on the readout.
   assert.deepEqual([card.summary, card.stages, card.pass], [undefined, undefined, undefined]);
   assert.deepEqual(row.progress, { completed: 2, total: 6, unit: "committed" });
-  // A dense run keeps its gate within the 25 cells the narrowest row holds.
+  // A dense run keeps its gate on a board card.
   const dense = { label: "RUN", nodes: [...Array.from({ length: 22 }, (_, index) => ({ label: String(index + 1).padStart(3, "0"), state: "active" as const })),
     { label: "023", state: "attention" as const }, { label: "024", state: "pending" as const }, { label: "PR #41", state: "pending" as const, gate: true as const }] };
   const denseRow = buildInboxSnapshot([session("dense", { status: "running", lens: { run: dense } })], NOW).tiers[0]!.sessions[0]!;
-  assert.equal(stepperText(denseRow.stepper), `${ACTIVE}22 ! · ◇`);
+  assert.equal(stepperText(denseRow.boardStepper), `${ACTIVE.repeat(22)} ! · ◇`);
   // A request still takes the row.
   const asking = session("ask", { status: "waiting", lens, context: { version: 1, updatedAt: 10, attention: { requestId: "r", kind: "blocked", text: "Which CDN?" } } });
   const blocked = buildInboxSnapshot([asking], NOW).tiers[0]!.sessions[0]!;
@@ -413,6 +414,12 @@ test("a preview run keeps the dashboard's time in step, stall limits and quiet r
   const runner = (ticketId: string, status: RuntimeSession["status"]) => session(`run-${ticketId}`, { kind: "subagent", parentId: "s", status,
     workflow: { steps: [{ id: "commit", short: "CM", label: "Commit" }], activeIndex: 0, updatedAt: minutes(60), ticketId } });
   const sessions = [parent, runner("w-009", "running"), runner("w-010", "waiting")];
+  const run = inboxDetail(sessions, "s", NOW)!.card.run!;
+  assert.deepEqual(run.stepOrder, ["CM"]);
+  assert.deepEqual(run.summary.slowIds, ["w-009"]);
+  assert.deepEqual(run.tickets.map(ticket => ticket.id), tickets.map(ticket => ticket.id));
+  assert.equal(run.tickets[1]!.runnerId, "run-w-009");
+  assert.equal(run.tickets[1]!.code, "CM");
   const rows = (limits?: Record<string, number>) => inboxDetail(sessions, "s", NOW, limits)!.card.run!.tickets.map(({ short, step, time, stalled, runner }) => [short, step, time, stalled, runner]);
   assert.deepEqual(rows(), [["008", undefined, undefined, false, undefined], ["009", "Commit", "47m", true, undefined],
     ["010", "Commit", "5m", false, "waiting"], ["002", undefined, undefined, false, undefined]]);
@@ -762,7 +769,7 @@ test("a board card carries the full-form stepper only for rows in board lanes, a
   assert.equal(stepperText(board.boardStepper), `${DONE} Types  ${ACTIVE} Render 3/7  · Docs  ◇ accept 0/5`);
   // A run on a card in a step lane keeps its kind, so the page labels it.
   assert.equal(rows.get("run")!.boardStepper!.kind, "run");
-  assert.equal(rows.get("run")!.stepper!.kind, "run");
+  assert.equal(rows.get("run")!.stepper, undefined, "a list row never draws a run");
   // Only a row the board shows carries it.
   assert.ok(snapshot.board!.lanes.some((lane) => lane.sessions.includes("plain")));
   assert.equal(rows.get("parked")!.boardStepper, undefined);

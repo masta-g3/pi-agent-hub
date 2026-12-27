@@ -4,10 +4,12 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import type { RuntimeSession, WorkflowLensRun, WorkflowRuntimeSnapshot } from "../src/core/types.js";
 import { gaugeOrder, runView } from "../src/core/run-view.js";
 import { parseHeartbeat, parseWorkflowEntry } from "../src/core/heartbeat.js";
-import { type BuildRenderModelInput } from "../src/tui/render-model.js";
+import { buildDashboardProjection, orchestratorRun, type BuildRenderModelInput } from "../src/tui/render-model.js";
 import { buildDashboardCommands, selectWorkspaceCommands } from "../src/tui/dashboard-commands.js";
 import { stripAnsi } from "../src/tui/theme.js";
 import { managedSession } from "./helpers.js";
+import { SessionsController } from "../src/app/controller.js";
+import { SessionsView } from "../src/tui/sessions-view.js";
 import { renderFleet } from "./tui-helpers.js";
 
 const NOW = 1_800_000_000_000;
@@ -60,6 +62,20 @@ test("the run names its most urgent ticket: parked, then a failed runner, then o
   // A stalled ticket outranks a running ticket whose step is unknown, however long that one has run.
   const unknown = runView({ ...RUN, tickets: [...RUN.tickets!, { id: "audit-006", state: "running" as const, since: NOW - 300 * MIN }] }, NOW, new Map());
   assert.equal(unknown.exception && "ticket" in unknown.exception ? unknown.exception.ticket.short : "", "003");
+});
+
+test("run totals count each ticket once and blockers take precedence over slow work", () => {
+  const view = runView({ ...RUN, tickets: [...RUN.tickets!,
+    { id: "audit-006", state: "parked", since: NOW - MIN, blocker: "Pick a target" },
+    { id: "audit-007", state: "running", step: "RV", since: NOW - MIN },
+    { id: "audit-008", state: "gated", step: "EX", since: NOW - MIN },
+  ] }, NOW, new Map([["audit-007", { status: "error" }]]), { RV: 45, EX: 5 });
+  assert.deepEqual(view.summary, {
+    active: 3, queued: 1, parked: 1, failed: 1, slow: 1,
+    steps: [{ step: "EX", count: 2 }, { step: "RV", count: 1 }],
+    issues: ["audit-004", "audit-006", "audit-007"], slowIds: ["audit-003"],
+  });
+  assert.equal(view.tickets[3]?.stalled, true);
 });
 
 test("the stalled ticket named is the one longest past its own limit", () => {
@@ -136,10 +152,23 @@ const session = (id: string, values: Partial<RuntimeSession> = {}) => managedSes
   status: "running", createdAt: NOW - 120 * MIN, updatedAt: NOW, lastActivityAt: NOW - 120 * MIN, ...values });
 const orchestrator = (values: Partial<RuntimeSession> = {}) => session("orch", { title: "Hub Quality Audit", lens: { doing: "003 at review", progress: { completed: 2, total: 5, unit: "committed" }, run: RUN }, orchestration: { ticketIds: IDS }, ...values });
 const runnerWorkflow = (ticketId: string, short: string): WorkflowRuntimeSnapshot => ({ steps: STEPS, activeIndex: STEPS.findIndex((step) => step.short === short), ticketId, updatedAt: NOW - MIN, lens: { doing: "Reviewing changes" } });
+test("the inspector follows the current direct runner, not a previous attempt or nested helper", () => {
+  const parent = orchestrator();
+  const workflow = runnerWorkflow("audit-003", "RV");
+  const { allTree } = buildDashboardProjection({ sessions: [parent,
+    session("current", { kind: "subagent", parentId: parent.id, workflow }),
+    session("old", { kind: "subagent", parentId: parent.id, status: "error", workflow: { ...workflow, updatedAt: NOW - 2 * MIN } }),
+    session("nested", { kind: "subagent", parentId: "current", workflow: { ...workflow, updatedAt: NOW } }),
+  ] });
+  const view = orchestratorRun(parent, allTree, NOW)!;
+  assert.equal(view.tickets[2]?.runner?.sessionId, "current");
+  assert.equal(view.summary.failed, 0);
+});
+
 const render = (sessions: RuntimeSession[], input: Partial<BuildRenderModelInput> = {}) => renderFleet(sessions, { selectedId: "orch", width: 140, height: 60, now: NOW, ...input });
 const text = (layout: ReturnType<typeof render>) => layout.lines.map(stripAnsi);
 
-test("an orchestrator row carries its count badge, failed children, a gauge and the stalled ticket; its age is the last move", () => {
+test("an orchestrator row carries its count badge, failed children, what it does and its count; its age is the last move", () => {
   const rows = [
     session("other"),
     orchestrator(),
@@ -152,30 +181,27 @@ test("an orchestrator row carries its count badge, failed children, a gauge and 
   assert.doesNotMatch(title, /↳/);
   assert.match(title, /9m$/);
   const run = lines[lines.indexOf(title) + 1]!;
-  assert.match(run, /ORCH\s+■■■▲□\s+▲ 003 RV 50m/);
-  // The run line names the ticket, so the title does not repeat it.
+  assert.equal(run.trim(), "ORCH     003 at review · 2 of 5 done");
+  // The card and the board name the stalled ticket; the title does only where the row has no second line.
   assert.doesNotMatch(title, /▲/);
   // A compressed title keeps the problem ticket and time without moving its step to the right.
   const short = text(render(rows, { selectedId: "other", width: 80, height: 14 })).find((line) => line.includes("Hub Quality Audit"))!;
   assert.match(short, /⊛2\/5.*▲ 003 50m/);
 });
 
-test("the selected orchestrator's card is a ticket table instead of repeated lists", () => {
+test("the run summary separates problems from slow work without repeating a ticket table", () => {
   const rows = [orchestrator(), session("r3", { kind: "subagent", parentId: "orch", agentName: "ticket-runner", workflow: runnerWorkflow("audit-003", "RV") })];
   const card = text(render(rows, { width: 148 })).map((line) => line.slice(50)).join("\n");
   assert.match(card, /RUN\s+2\/5 committed\s+◇ #37 open/);
   assert.doesNotMatch(card, /STEPS/);
-  assert.match(card, /BLOCKED\s+004 Waits on a flaky test/);
-  assert.match(card, /TICKETS\s+✓ 001\s+Check session ownership before launch\s+Done/);
-  assert.match(card, /✓ 002\s+Done/);
-  assert.match(card, /▲ 003\s+Truthful row states\s+RV\s+50m\s+Reviewing changes/);
-  assert.match(card, /! 004\s+Extension faults\s+EX\s+9m/);
-  assert.match(card, /□ 005\s+Update docs\s+Queued/);
-  assert.deepEqual([...card.matchAll(/[✓▲!□] (00\d)/g)].map((match) => match[1]), ["001", "002", "003", "004", "005"]);
+  assert.match(card, /2 active.*1 queued/);
+  assert.match(card, /PROBLEM\s+004.*Waits on a flaky test/);
+  assert.match(card, /SLOW\s+003\s+RV\s+50m.*Reviewing changes/);
+  assert.doesNotMatch(card, /TICKETS|Check session ownership|Update docs/);
   for (const gone of [/TIX/, /\bNOW\b/, /\bSUB\b/, /WHERE/]) assert.doesNotMatch(card, gone);
 });
 
-test("a short run keeps its gauge, a long one gets a cell per ticket where it fits, and long ids leave step and time readable", () => {
+test("a list row counts its run in words, the board gauges it, and long ids leave step and time readable", () => {
   const tickets = (count: number, id = (index: number) => `w-${String(index + 1).padStart(3, "0")}`) => Array.from({ length: count }, (_, index) =>
     ({ id: id(index), state: index ? "queued" as const : "running" as const, ...(index ? {} : { step: "EX" }), since: NOW - MIN }));
   type Ticket = NonNullable<WorkflowLensRun["tickets"]>[number];
@@ -184,18 +210,17 @@ test("a short run keeps its gauge, a long one gets a cell per ticket where it fi
     const lines = text(render([session("other"), orchestrator({ lens: { run: run(list) }, orchestration: { ticketIds: list.map((each) => each.id) } })], { selectedId: "other", ...values }));
     return lines[lines.findIndex((line) => line.includes("Hub Quality Audit")) + 1]!;
   };
-  assert.match(rowOf(tickets(2)), /ORCH\s+■□/);
+  assert.match(rowOf(tickets(2)), /ORCH\s+0 of 2 done/);
   // A share gauge never exceeds its room: 24 tickets of five kinds in a narrow row.
   const mixedKinds = Array.from({ length: 24 }, (_, index) => ({ id: `m-${String(index + 1).padStart(3, "0")}`,
     state: index < 20 ? "committed" as const : index === 20 ? "running" as const : index === 21 ? "parked" as const : index === 22 ? "running" as const : "queued" as const,
-    ...(index === 20 ? { step: "EX" } : index === 22 ? { step: "RV" } : {}), since: index === 22 ? NOW - 90 * MIN : NOW - MIN }));
+    ...(index === 20 ? { step: "EX" } : index === 21 ? { title: "Cache safety" } : index === 22 ? { step: "RV" } : {}), since: index === 22 ? NOW - 90 * MIN : NOW - MIN }));
   const mixedRun = orchestrator({ lens: { run: { ...run(mixedKinds), pr: { label: "#9", state: "open" } } }, orchestration: { ticketIds: mixedKinds.map((each) => each.id) } });
   const page = (cardScrollOffset: number) => text(render([mixedRun], { width: 120, height: 16, cardScrollOffset })).map((line) => line.slice(50)).join("\n");
-  assert.match(page(0), /✓ 001\s+Done/);
-  assert.doesNotMatch(page(0), /024/);
-  assert.match(page(20), /● 021\s+EX/);
-  assert.match(page(20), /! 022\s+Parked/);
-  assert.match(page(20), /□ 024\s+Queued/);
+  assert.match(page(0), /STEPS\s+EX 1 · RV 1/);
+  assert.match(page(0), /PROBLEM\s+022 Parked.*Cache safety/);
+  assert.match(page(0), /SLOW\s+023 RV 1h/);
+  assert.doesNotMatch(page(0), /001|024/);
   for (let width = 30; width <= 70; width += 1) {
     const runLine = text(render([mixedRun], { width, height: 40 })).find((line) => /RUN\s/.test(line) && line.includes("committed"));
     // The pull request drops whole before the count would be cut.
@@ -240,4 +265,73 @@ test("orchestrator rows and cards stay inside the pane at every width", () => {
       assert.ok(layout.lines.length <= height, `${grouping} ${width}x${height}`);
     }
   }
+});
+
+test("the ticket map stays on a busy card with configured shortcuts", () => {
+  const parent = orchestrator({ piSessionId: "pi", interaction: { version: 1, instanceId: "bridge" } });
+  const commands = buildDashboardCommands({ sessions: [parent], selectedId: parent.id,
+    configuredShortcuts: [{ key: "K", send: "/summary" }, { key: "J", send: "/review" }],
+    capabilities: { runConfiguredShortcut: true, openSession: true }, interactionState: { questionProtocol: false, pending: [] } });
+  assert.deepEqual(selectWorkspaceCommands(parent, commands, 3).actions.map(command => command.action), ["open", "ticket-map", "shortcut"]);
+});
+
+test("View ticket map is bound to the run and returns from a read-only runner to the same ticket", async () => {
+  const parent = orchestrator({ piSessionId: "source" });
+  const runner = session("child", { kind: "subagent", parentId: "orch", workflow: runnerWorkflow("audit-003", "RV") });
+  const sessions = [parent, runner];
+  const commands = buildDashboardCommands({ sessions, selectedId: parent.id });
+  assert.ok(selectWorkspaceCommands(parent, commands, 3).actions.some(command => command.label === "View ticket map"));
+  assert.ok(!buildDashboardCommands({ sessions, selectedId: runner.id }).some(command => command.enabled && command.action === "ticket-map"));
+  const controller = new SessionsController({ version: 1, sessions });
+  controller.selectSession(parent.id);
+  const reads: string[] = [];
+  const view = new SessionsView(controller, () => {}, {
+    now: () => NOW, terminalRows: () => 24,
+    helper: { identify: async id => { reads.push(id); return { piSessionId: "pi-child", instanceId: "bridge" }; }, answer: async () => undefined, keepTask: () => {} },
+    loadConversation: async target => {
+      reads.push(target.managedId);
+      return { branchId: "b", revision: "1", items: [{ id: "m", role: "assistant", text: "Runner notes" }] };
+    },
+  });
+  const show = (width = 96) => view.render(width).map(stripAnsi).join("\n");
+  const type = (...keys: string[]) => keys.forEach(key => view.handleInput(key));
+  const card = show(130).split("\n").map(line => line.replaceAll("\u00a0", " "));
+  const y = card.findIndex(line => line.includes("View ticket map"));
+  assert.ok(y >= 0);
+  type(`\x1b[<0;${card[y]!.indexOf("View ticket map") + 1};${y + 1}M`);
+  assert.match(show(), /Ticket map.*Hub Quality Audit/);
+  type("\x1b");
+  type(":", ..."view ticket map", "\r");
+  assert.match(show(), /PL +EX +RV +RF +CM/);
+  assert.equal(show().split("◉").length - 1, 2);
+  assert.match(show(), /audit-004.*\n.*Waits on a flaky test/);
+  assert.doesNotMatch(show(), /Check session ownership|Update docs/);
+  type("k");
+  assert.match(show(30), /003 +RV/);
+  assert.match(show(), /Reviewing changes/);
+  type("c");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(reads, ["child", "child"]);
+  assert.match(show(), /Runner notes/);
+  type("p", "\x1b");
+  assert.match(show(), /audit-003/);
+  type("n", "j", "\r", "j");
+  assert.match(show(), /audit-005/);
+  type("j", "\r", "j");
+  assert.match(show(), /6f6ad1d/);
+  const reorder = (source: RuntimeSession) => Object.assign(controller, { registry: { version: 1, sessions: [source, runner] }, rowsCache: undefined });
+  reorder({ ...parent, lens: { run: { ...RUN, tickets: [...RUN.tickets!].reverse() } } });
+  assert.match(show(), /audit-001/);
+  for (const width of [30, 44, 60, 100]) assert.ok(show(width).split("\n").every(line => visibleWidth(line) <= width));
+  reorder({ ...parent, lens: { run: { ...RUN, tickets: RUN.tickets!.map(ticket => ticket.id === "audit-003" ? { ...ticket, step: "OTHER" } : ticket) } } });
+  assert.match(show(), /003 +OTHER/);
+  assert.match(show(), /ID +Step/);
+  assert.doesNotMatch(show(), /◉/);
+  reorder({ ...parent, lens: { run: { ...RUN, stepOrder: ["EX", "RV", "EX"] } } });
+  assert.match(show(), /ID +Step/);
+  assert.doesNotMatch(show(), /◉/);
+  reorder({ ...parent, piSessionId: "replacement" });
+  assert.doesNotMatch(show(), /audit-001/);
+  type("\x1b");
+  assert.equal(controller.selected()?.id, parent.id);
 });

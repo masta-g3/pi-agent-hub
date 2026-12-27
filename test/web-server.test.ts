@@ -305,6 +305,14 @@ test("workspace detail reads the live last message without opening, touching or 
     h.state = older;
     assert.equal("lastPrompt" in (await (await fetch(`${h.base}/api/sessions/ask?conversation=0`)).json() as any).interaction, false);
     assert.equal("queued" in preview.interaction, false);
+    // The times, the count and the message before yours go to the page, on the preview's read only.
+    const facts = { lastPromptAt: 5, lastMessageAt: 7, turn: { branchId: "b1", user: "u1", messages: 3, latest: "a3" } };
+    h.state = { ...STATE, ...facts };
+    const { lastPromptAt, lastMessageAt, turn } = (await (await fetch(`${h.base}/api/sessions/ask?conversation=0`)).json() as any).interaction;
+    assert.deepEqual({ lastPromptAt, lastMessageAt, turn }, facts);
+    const { lastMessage: __, ...answered } = STATE;
+    h.state = { ...answered, previousMessage: { text: "Before.", at: 3 } };
+    assert.deepEqual((await (await fetch(`${h.base}/api/sessions/ask?conversation=0`)).json() as any).interaction.previousMessage, { text: "Before.", at: 3 });
     // What waits in Pi's queue goes to the page.
     const queued = { messages: [{ text: "Then the docs", delivery: "followUp" as const }], more: 1 };
     h.state = { ...STATE, queued };
@@ -326,6 +334,7 @@ test("session detail returns formatted questions and the newest page of the conv
     // Chat already has the message; only the workspace needs it separately.
     assert.equal("lastMessage" in body.interaction, false);
     assert.equal("lastPrompt" in body.interaction, false);
+    assert.equal("turn" in body.interaction, false);
     assert.equal(body.interaction.pending[0].toolCallId, "call-1");
     assert.equal(body.interaction.pending[0].questions[0].ask, "Which one?");
     assert.equal(body.interaction.pending[0].questions[0].context, "Context first.");
