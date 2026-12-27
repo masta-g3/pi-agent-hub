@@ -5,11 +5,11 @@ import type { DashboardShortcut } from "../core/dashboard-shortcuts.js";
 import { createSessionTreeIndex, matchesFilter } from "../core/session-tree.js";
 import { sessionClosure } from "../core/session-bucket.js";
 import { effectiveSnooze, isUnread, outstandingAttention, visibleAttention } from "../core/unread.js";
-import { handoffEvidence } from "../core/row-lead.js";
+import { declaredRun, handoffEvidence } from "../core/row-lead.js";
 import { parseDashboardFilter } from "../core/dashboard-filter.js";
 import { nextSkill } from "../core/skill-reply.js";
 import { historicalForks, historicalForkSource } from "../core/registry.js";
-import type { RuntimeSession, SessionStatus } from "../core/types.js";
+import type { HelperEnding, RuntimeSession, SessionStatus } from "../core/types.js";
 import { isWorktreeSession } from "../core/worktree.js";
 import { formatKey, matchesDashboardShortcut } from "./dashboard-shortcuts.js";
 import { NARROW_LAYOUT_MAX_WIDTH } from "./layout.js";
@@ -111,6 +111,8 @@ export interface DashboardCommandInput {
   webInboxOn?: boolean;
   webAutostartEnabled?: boolean;
   visibleRequestCount?: number;
+  /** The selected line of a parent's ended subagents: its text and the exact endings it stands for. */
+  endedFold?: { parentId: string; text: string; endings: readonly HelperEnding[] };
   /** Label of the in-memory undo entry; undo targets that entry, so selection never disables it. */
   undoLabel?: string;
   deliveryResult?: "submitting" | "accepted" | "rejected" | "unknown";
@@ -250,7 +252,7 @@ const actionSpecs: ActionSpec[] = [
   { name: "archive", label: `Archive${glyphs.ellipsis}`, hint: "record done or abandoned, or archive only, without stopping Pi", keys: ["A"], available: archiveAvailability },
   { name: "backlog", label: "Backlog", hint: "move to Backlog without stopping Pi", keys: ["B"], available: backlogAvailability },
   { name: "restore", label: "Restore active", hint: "return this session to Active", keys: ["U"], available: restoreAvailability },
-  { name: "delete", label: `Delete${glyphs.ellipsis}`, hint: "remove the Hub session record", keys: ["d"], available: guards((session) => session.ended ? "already ended" : undefined, capable("deleteSession", "delete unavailable")) },
+  { name: "delete", label: `Delete${glyphs.ellipsis}`, hint: "remove the Hub session record", keys: ["d"], available: (session, input) => session.ended ? enabled() : guards(capable("deleteSession", "delete unavailable"))(session, input) },
   { name: "close-idle-subagents", label: "Close idle subagents", hint: "stop finished, waiting and failed subagents under this session; running ones stay", keys: ["X"], available: closeIdleSubagentsAvailability },
   { name: "finish-worktree", label: `Finish worktree${glyphs.ellipsis}`, hint: "finish or discard the Hub-owned worktree", keys: ["w"], available: worktreeAvailability },
   { name: "skills", label: `Skills${glyphs.ellipsis}`, hint: "edit project skills", keys: ["s"], available: guards(notSubagent, capable("skills", "Skills catalog unavailable")) },
@@ -264,6 +266,7 @@ const actionSpecs: ActionSpec[] = [
   { name: "message", label: "Full message", hint: "show or fold the agent's whole latest message in its card", keys: ["C"], available: mainAvailability },
   { name: "evidence", label: "Evidence", hint: "inspect the exact evidence from this handoff", keys: ["V"], available: evidenceAvailability },
   // Keyless for the same reason as Later below.
+  { name: "ticket-map", label: "View ticket map", hint: "inspect run tickets, problems and runners", keys: [], available: guards(notSubagent, session => declaredRun(session) ? undefined : "no ticket run") },
   { name: "changes", label: "Changed files", hint: "list what changed in this session's repositories and read each diff", keys: [], available: changesAvailability },
   { name: "copy-path", label: "Copy path", hint: "copy the handoff evidence path", keys: ["y"], available: copyPathAvailability },
   { name: "mark-read", label: "Mark read", hint: "acknowledge the selected waiting session", keys: ["a"], available: markReadAvailability },
@@ -309,6 +312,8 @@ export function dashboardHelpSections(shortcuts: readonly DashboardShortcut[] = 
     { label: "Session actions", commands: [
       { label: "Answer pending question", hint: "answer on the selected card; Esc leaves without declining", displayKey: "Tab" },
       { label: "Question note / Context / Original", hint: "inside answer focus; text editors keep literal input", displayKey: "n / C / O" },
+      { label: "Earlier messages in Reply", hint: "Up at the start of the reply; Down goes back to your draft", displayKey: `${glyphs.up} / ${glyphs.down}` },
+      { label: "Remove finished subagents", hint: "on a subagent that ended, or on the line that counts them; z brings them back, and no file is deleted", displayKey: "d" },
       ...actionSpecs.filter(spec => !isPin(spec) && !isFollowFocus(spec)).map(reference),
       ...shortcuts.map(shortcut => ({ label: shortcut.label ?? shortcut.send, hint: `send ${shortcut.send}`, displayKey: formatKey(shortcut.key) })),
     ] },
@@ -333,6 +338,7 @@ export function buildDashboardCommands(input: DashboardCommandInput): DashboardC
     }));
     for (const spec of actionSpecs) {
       if (spec.name === "focus-follow" && !(input.pinState?.following && isLive(selected))) continue;
+      if (spec.name === "ticket-map" && !declaredRun(selected)) continue;
       const links = FORK_LINKS[spec.name]?.(selected, input.sessions);
       if (links && !links.length) continue;
       commands.push(actionCommand(spec, selected, input, links));
@@ -342,6 +348,12 @@ export function buildDashboardCommands(input: DashboardCommandInput): DashboardC
     commands.push(projectCommand("skills", `Skills${glyphs.ellipsis}`, "edit dashboard-project skills", "s", input.capabilities?.skills === true, "Skills catalog unavailable", input.interactionBlockedReason));
     commands.push(projectCommand("mcp", `MCP${glyphs.ellipsis}`, "edit dashboard-project MCP servers", "m", input.capabilities?.mcp === true, "MCP catalog unavailable", input.interactionBlockedReason));
   }
+  const fold = input.endedFold;
+  // The command ID names every ending, so one that ended since the list was drawn is not taken.
+  if (fold) commands.push(makeCommand({
+    id: `fold:${fold.parentId}:remove:${fold.endings.map(({ id, at }) => `${id}@${at}`).join()}`, group: "actions", label: `Remove ${fold.text}`, hint: "take these subagents off the list; their answers stay on disk",
+    displayKey: "d", bindings: [{ key: "d" }], targetSessionId: fold.parentId, action: "remove-ended", enabled: true, searchText: "d remove finished ended subagents clear",
+  }));
   for (const session of input.sessions) {
     const command = makeCommand({
       id: `session:${session.id}`,
@@ -384,7 +396,7 @@ export function selectWorkspaceCommands(
       actionNames = ["send", "open", "copy-path", "mark-read", "later"];
     }
   } else if (session.kind === "subagent") {
-    actionNames = ["open", "info"];
+    actionNames = session.ended ? ["open", "delete", "info"] : ["open", "info"];
   } else if (hasKeptPane(session)) {
     guidance = "Open to read Pi's output; r restarts.";
     guidanceAction = "open";
@@ -430,7 +442,8 @@ export function selectWorkspaceCommands(
   // Live requests and errors keep their primary action; Reopen stays reachable just behind it.
   if (reopen && !selectedActions.includes(reopen)) selectedActions.splice(1, 0, reopen);
   const configured = commands.filter(command => command.enabled && command.targetSessionId === session.id && command.action === "shortcut");
-  const actions = [...selectedActions.slice(0, 1), ...configured, ...selectedActions.slice(1)].slice(0, Math.max(0, maxCount));
+  const ticketMap = actionsByName.get("ticket-map");
+  const actions = [...selectedActions.slice(0, 1), ...(ticketMap ? [ticketMap] : []), ...configured, ...selectedActions.slice(1)].slice(0, Math.max(0, maxCount));
   const evidenceCommand = commands.find((command) => command.id === `action:${session.id}:info`);
   const moreCommand = commands.find((command) => command.id === "view:palette");
   if (!evidenceCommand || !moreCommand) throw new Error("workspace commands require evidence and palette descriptors");
@@ -546,6 +559,7 @@ function actionCommand(spec: ActionSpec, session: RuntimeSession, input: Dashboa
   const link = links?.length === 1 ? links[0] : undefined;
   const isQuestion = visibleAttention(session)?.kind === "question" || Boolean(input.interactionState?.pending.length || input.interactionState?.questionUnavailableReason);
   const label = spec.name === "open" && session.ended ? "Read answer"
+    : spec.name === "delete" && session.ended ? "Remove"
     : spec.name === "open" && restartsOnOpen(session)
     ? "Restart"
     : spec.name === "open" && hasKeptPane(session)
@@ -570,11 +584,14 @@ function actionCommand(spec: ActionSpec, session: RuntimeSession, input: Dashboa
     ? "focus the real Pi questionnaire"
     : spec.name === "pin" && isPinned ? "focus this session's live pinned pane"
     : spec.name === "restore" && closed ? "clear the closure and return to Active without restarting Pi"
+    : spec.name === "delete" && session.ended ? "take this subagent off the list; its answer stays on disk"
     : link ? `select ${link.title}`
     : links ? `choose from ${links.length} forks`
     : spec.hint;
   // Request-bound IDs keep a stale click from copying a newer handoff's evidence.
-  const requestSuffix = spec.name === "evidence" ? `:${evidence?.token ?? ""}`
+  const requestSuffix = spec.name === "delete" && session.ended ? `:${session.ended.at}`
+    : spec.name === "evidence" ? `:${evidence?.token ?? ""}`
+    : spec.name === "ticket-map" ? `:${encodeURIComponent(session.piSessionId ?? "")}`
     : spec.name === "copy-path" ? `:${encodeURIComponent(visibleAttention(session)?.requestId ?? "")}`
     // The exact conversation, request and snooze revision listed: a stale entry never defers or wakes a later one.
     : spec.name === "later" || spec.name === "wake" ? `:${encodeURIComponent(session.piSessionId ?? "")}:${encodeURIComponent(outstandingAttention(session)?.requestId ?? "")}:${encodeURIComponent(effectiveSnooze(session)?.revision ?? "")}`
@@ -728,12 +745,12 @@ function viewCommands(input: DashboardCommandInput): DashboardCommand[] {
       group: "views",
       label: input.undoLabel ? `Undo: ${input.undoLabel}` : "Undo",
       helpLabel: "Undo last change",
-      hint: "reverse the last Backlog, Archive, Restore, Mark read, or Move group",
+      hint: "reverse the last Backlog, Archive, Restore, Mark read, Move group, or removed subagents",
       displayKey: "z",
       bindings: [{ key: "z" }],
       enabled: Boolean(input.undoLabel),
       disabledReason: "nothing to undo",
-      searchText: "z undo revert last change backlog archive restore reopen read group",
+      searchText: "z undo revert last change backlog archive restore reopen read group removed subagents",
     }),
     makeCommand({
       id: "action:close-idle-subagents-all",

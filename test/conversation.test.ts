@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { readConversation, conversationText, forkPromptToken, lastAssistantText, validForkText } from "../src/core/conversation.js";
+import { readConversation, conversationText, forkPromptToken, lastWords, validForkText } from "../src/core/conversation.js";
 
 const entry = (id: string, message: unknown) => ({ type: "message", id, message });
 const text = (text: string) => ({ type: "text", text });
@@ -131,18 +131,55 @@ test("the latest assistant message is the newest finished text, bounded and sani
     entry("result", { role: "toolResult", toolName: "bash", content: [text("secret output")] }),
     entry("pending", { role: "assistant", stopReason: "pending", content: [text("Still streaming")] }),
   ];
+  const said = (from: readonly unknown[], max = 2_000) => lastWords(from, "b", max).lastMessage;
   // Since "Thanks" the agent has only run tools: its earlier answer no longer stands as what it said.
-  assert.equal(lastAssistantText(branch, 2_000), undefined);
+  const since = lastWords(branch, "b", 2_000);
+  assert.equal(since.lastMessage, undefined);
+  assert.equal(since.previousMessage?.text, "Done with **parsers**.\nNext: tests.", "it is the message from before yours");
+  assert.equal(since.turn, undefined);
   const answered = branch.slice(0, 2);
-  assert.equal(lastAssistantText(answered, 2_000), "Done with **parsers**.\nNext: tests.");
-  assert.equal(lastAssistantText(answered, 4), "Done…");
+  assert.equal(said(answered), "Done with **parsers**.\nNext: tests.");
+  assert.equal(said(answered, 4), "Done…");
   // Text the agent writes while working on the new message shows, with later tool calls after it.
   const working = [...branch.slice(0, 3), entry("note", { role: "assistant", content: [text("Checking the parser first.")] }), ...branch.slice(3)];
-  assert.equal(lastAssistantText(working, 100), "Checking the parser first.");
-  assert.equal(lastAssistantText([entry("plain", { role: "assistant", content: "Plain \u0007string" })], 100), "Plain string");
-  assert.equal(lastAssistantText([entry("emoji", { role: "assistant", content: [text("😀😀😀")] })], 2), "😀😀…", "bounds count characters, not UTF-16 units");
-  assert.equal(lastAssistantText(branch.slice(3), 100), undefined);
-  assert.equal(lastAssistantText([], 100), undefined);
+  assert.equal(said(working), "Checking the parser first.");
+  assert.equal(lastWords(working, "b", 100).previousMessage, undefined);
+  assert.equal(said([entry("plain", { role: "assistant", content: "Plain \u0007string" })]), "Plain string");
+  assert.equal(said([entry("emoji", { role: "assistant", content: [text("😀😀😀")] })], 2), "😀😀…", "bounds count characters, not UTF-16 units");
+  assert.equal(said(branch.slice(3)), undefined);
+  assert.deepEqual(lastWords([], "b", 100), {});
+});
+
+test("the count since your last message is the conversation's own text items, with their ids and times", () => {
+  const at = (minute: number) => `2026-12-26T10:0${minute}:00.000Z`;
+  const message = (id: string, minute: number, body: Record<string, unknown>) => ({ type: "message", id, timestamp: at(minute), message: body });
+  const call = (id: string) => ({ type: "toolCall", id, name: "bash", arguments: {} });
+  const branch: unknown[] = [
+    message("a0", 0, { role: "assistant", content: [text("Before.")] }),
+    message("u1", 1, { role: "user", content: [text('<skill name="x" location="/s">\nnever closed')] }),
+    message("a1", 2, { role: "assistant", timestamp: 1, content: [text("First."), call("c1"), text("Second."), call("c2")] }),
+    message("a2", 3, { role: "assistant", timestamp: 2, content: [call("c3")] }),
+    message("a3", 4, { role: "assistant", timestamp: 3, content: [text("  "), call("c4")] }),
+    message("a4", 5, { role: "assistant", timestamp: 4, content: [text("Third.")] }),
+  ];
+  const items = () => readConversation(branch, { branchId: "b", tools: true }).items.filter((item) => item.role === "assistant" && item.text.trim());
+  // Also after a message of yours that has no safe label.
+  const words = lastWords(branch, "b", 100);
+  assert.deepEqual(words, { lastMessage: "Third.", lastMessageAt: Date.parse(at(5)), turn: { branchId: "b", user: "u1", messages: 3, latest: "a4" } });
+  assert.deepEqual(items().slice(1).map((item) => item.id), ["a1", "a1:t1", "a4"]);
+  // One message with text on both sides of a call: the text after it is the latest, never both joined.
+  assert.deepEqual(lastWords(branch.slice(0, 3), "b", 100).turn, { branchId: "b", user: "u1", messages: 2, latest: "a1:t1" });
+  assert.equal(lastWords(branch.slice(0, 3), "b", 100).lastMessage, "Second.");
+  // The text being written is the latest, counts once, and is not counted again when its entry arrives.
+  const writing = lastWords(branch, "b", 100, { at: 9, text: "Four" });
+  assert.deepEqual(writing, { lastMessage: "Four", lastMessageAt: 9, writing: true, turn: { branchId: "b", user: "u1", messages: 4 } });
+  branch.push(message("a5", 6, { role: "assistant", timestamp: 9, content: [text("Fourth.")] }));
+  assert.deepEqual(lastWords(branch, "b", 100).turn, { branchId: "b", user: "u1", messages: 4, latest: "a5" });
+  // You wrote last: the message before yours, with its time and no count.
+  branch.push(message("u2", 7, { role: "user", content: [text("Thanks")] }));
+  assert.deepEqual(lastWords(branch, "b", 100), { lastPrompt: "Thanks", lastPromptAt: Date.parse(at(7)), previousMessage: { text: "Fourth.", at: Date.parse(at(6)) } });
+  // Without a message of yours there is nothing to count from.
+  assert.equal(lastWords(branch.slice(0, 1), "b", 100).turn, undefined);
 });
 
 test("emphasized markdown keeps bold and paints inline code in the accent", async () => {

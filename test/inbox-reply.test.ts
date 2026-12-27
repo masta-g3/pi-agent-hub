@@ -9,6 +9,7 @@ import { interactionTarget } from "../src/app/session-interaction.js";
 import { DELIVERY_UNCONFIRMED, requestSessionInteraction, type MessageDelivery, type SessionInteractionState } from "../src/core/session-interaction.js";
 import type { RuntimeSession } from "../src/core/types.js";
 import { SessionsView } from "../src/tui/sessions-view.js";
+import type { SessionsViewActions } from "../src/tui/dialog.js";
 import { dashboardFooter, dashboardHelpSections } from "../src/tui/dashboard-commands.js";
 import { stripAnsi } from "../src/tui/theme.js";
 import { tick } from "./helpers.js";
@@ -18,25 +19,48 @@ const type = (view: SessionsView, value: string) => { for (const char of value) 
 const text = (view: SessionsView, width = 80) => stripAnsi(view.render(width).join("\n"));
 const SKILLS = ["plan-md", "execute", "review", "reflect", "commit", "write-pr"].map(name => ({ name, description: name === "reflect" ? `${name} skill ${"and more words ".repeat(9).trim()}` : `${name} skill` }));
 const WORKFLOW = { steps: [["plan-md", "PL"], ["execute", "EX"], ["review", "RV"], ["reflect", "RF"], ["commit", "CM"]].map(([id, short]) => ({ id: id!, short: short! })), activeIndex: 2, currentStepComplete: true, updatedAt: 1 };
-async function setup(options: { busy?: boolean; error?: string; ready?: boolean; host?: string; height?: number; skills?: boolean; workflow?: boolean } = {}) {
+type LoadConversation = NonNullable<SessionsViewActions["loadConversation"]>;
+/** A conversation in pages, newest first, on one branch; `hold` keeps reads open until `release()`. */
+class History {
+  branchId = "b1"; hold = false; reads: unknown[] = []; error?: string;
+  private waiting: (() => void)[] = [];
+  constructor(public pages: string[][]) {}
+  release() { this.hold = false; for (const go of this.waiting.splice(0)) go(); }
+  read: LoadConversation = async (_target, options) => {
+    this.reads.push(options);
+    if (this.hold) await new Promise<void>(resolve => this.waiting.push(resolve));
+    if (this.error) throw new Error(this.error);
+    const cursor = options && "before" in options ? options : undefined;
+    if (cursor && cursor.branchId !== this.branchId) throw new Error("Conversation branch changed");
+    const at = cursor ? Number(cursor.before) : 0;
+    return { branchId: this.branchId, revision: "r", items: this.pages[at]!.map((text, index) => ({ id: `${at}-${index}`, role: "user" as const, text })), ...(at + 1 < this.pages.length ? { before: String(at + 1) } : {}) };
+  };
+}
+const UP = "\u001b[A", DOWN = "\u001b[B";
+/** The reply line with its caret. */
+const line = (view: SessionsView, width = 120) => (/^.*█.*$/m.exec(text(view, width))?.[0] ?? "").replace(/^.*│/u, "").trim();
+async function setup(options: { busy?: boolean; error?: string; ready?: boolean; host?: string; height?: number; skills?: boolean; workflow?: boolean; reply?: false; history?: History } = {}) {
   const selected = structuredClone(session);
   if (options.workflow) selected.workflow = structuredClone(WORKFLOW);
-  if (options.ready) selected.context = { version: 1, updatedAt: 1, attention: { kind: "ready", text: "Review the change", recommendation: "Run the checks", requestId: "r" } };
+  if (options.ready) selected.context = { version: 1, updatedAt: 1, attention: { kind: "ready", text: "Review the change", recommendation: "Run the checks", ...(options.reply === false ? {} : { reply: "Yes, run them." }), requestId: "r" } };
   const controller = new SessionsController({ version: 1, sessions: [selected] });
   const sent: { target: unknown; message: string; delivery: MessageDelivery }[] = [];
   const stops: unknown[] = [];
   let delivery: "idle" | "busy" = options.busy ? "busy" : "idle";
   let now = 1;
+  let offline = false;
   const view = new SessionsView(controller, () => { throw new Error("global quit fired"); }, {
     terminalRows: () => options.height ?? 24, interactionTarget, now: () => now,
-    loadInteractionState: async () => ({ questionProtocol: true, pending: [], messageDelivery: delivery, ...(options.skills || options.workflow ? { skills: SKILLS } : {}) }),
+    loadInteractionState: async () => { if (offline) throw new Error("bridge is silent"); return { questionProtocol: true, pending: [], messageDelivery: delivery, ...(options.skills || options.workflow ? { skills: SKILLS } : {}) }; },
     sendMessage: async (target, message, mode) => { sent.push({ target, message, delivery: mode }); if (options.error) throw new Error(options.error); },
     stopTurn: async (target) => { stops.push(target); },
+    ...(options.history ? { loadConversation: options.history.read } : {}),
     ...(options.host?.startsWith("board") ? { initialViewState: { grouping: "stage" as const } } : {}),
     ...(options.host === "pin" || options.host === "follow" ? { sidePaneState: () => ({ slots: [session.id], capacity: 2, constrained: false, splitPercent: 50, following: options.host === "follow" }) } : {}),
   });
   view.render(80); await view.refreshInteraction();
-  return { view, controller, sent, stops, busy: async () => { delivery = "busy"; now += 2000; await view.refreshInteraction(); } };
+  const poll = async (silent: boolean) => { offline = silent; now += 60_000; await view.refreshInteraction(); };
+  return { view, controller, sent, stops, poll, busy: async () => { delivery = "busy"; now += 2000; await view.refreshInteraction(); } };
 }
 
 test("p opens the shared card editor; literal keys and paste submit to the exact idle parent", async () => {
@@ -57,14 +81,15 @@ test("ready handoff context stays visible above the focused reply editor", async
   view.handleInput("p");
   const rendered = text(view, 80);
   assert.match(rendered, /→ Run the checks/);
-  assert.match(rendered, /Go ahead: Run the checks█/);
+  assert.match(rendered, /Reply: “Yes, run them\.”/);
+  assert.match(rendered, /[^“]Yes, run them\.█/);
 });
 
 test("blank input stays focused; Esc preserves edited and intentionally empty drafts", async () => {
   const { view, sent } = await setup({ ready: true });
-  view.handleInput("p"); assert.match(text(view), /Go ahead: Run the checks█/); assert.equal(sent.length, 0);
+  view.handleInput("p"); assert.match(text(view), /Yes, run them\.█/); assert.equal(sent.length, 0);
   view.handleInput("\u0015"); view.handleInput("\r"); assert.match(text(view), /message is required/);
-  view.handleInput("\u001b"); view.handleInput("p"); assert.doesNotMatch(text(view), /Go ahead:/);
+  view.handleInput("\u001b"); view.handleInput("p"); assert.doesNotMatch(text(view), /them\.█/);
   type(view, "draft"); view.handleInput("\u001b"); view.handleInput("p"); assert.match(text(view), /draft█/);
   assert.equal(sent.length, 0);
 });
@@ -72,8 +97,108 @@ test("blank input stays focused; Esc preserves edited and intentionally empty dr
 test("ready prefill sends only on Enter and accepted draft is cleared without a second prefill", async () => {
   const { view, sent } = await setup({ ready: true });
   view.handleInput("p"); assert.equal(sent.length, 0);
-  view.handleInput("\r"); await tick(); assert.equal(sent[0]?.message, "Go ahead: Run the checks");
-  view.handleInput("p"); assert.doesNotMatch(text(view), /Go ahead:/);
+  view.handleInput("\r"); await tick(); assert.equal(sent[0]?.message, "Yes, run them.");
+  view.handleInput("p"); assert.doesNotMatch(text(view), /them\.█/);
+});
+
+test("without a suggested reply the editor starts empty and the recommendation stays on the card", async () => {
+  const { view, sent } = await setup({ ready: true, reply: false });
+  view.handleInput("p");
+  assert.match(text(view), /→ Run the checks/);
+  assert.doesNotMatch(text(view), /Go ahead|Reply:|checks█/);
+  view.handleInput("\r"); assert.match(text(view), /message is required/); assert.equal(sent.length, 0);
+});
+
+test("an untouched suggested reply follows its request, open or closed; edited text stays", async () => {
+  const { view, controller, sent } = await setup({ ready: true });
+  const ask = (requestId?: string, reply?: string) => {
+    controller.snapshot().sessions[0]!.context = { version: 1, updatedAt: 2, ...(requestId ? { attention: { kind: "blocked" as const, text: `Request ${requestId}`, requestId, ...(reply ? { reply } : {}) } } : {}) };
+  };
+  view.handleInput("p"); assert.match(text(view), /them\.█/);
+  // Open: the next request replaces it, one without a reply removes it.
+  ask("r2", "Use the new token."); assert.match(text(view), /token\.█/);
+  ask("r3"); assert.doesNotMatch(text(view), /token|them/);
+  // Closed: the next opening starts with the current request's reply, and none when the request is gone.
+  ask("r4", "Try again."); view.handleInput("\u001b"); ask("r5", "Skip it."); view.handleInput("p"); assert.match(text(view), /Skip it\.█/);
+  view.handleInput("\u001b"); ask(); view.handleInput("p"); assert.doesNotMatch(text(view), /Skip it/);
+  // Edited text stays through a new request; clearing it does not bring that request's reply in.
+  ask("r6", "Go on."); assert.match(text(view), /Go on\.█/);
+  type(view, " Then stop."); ask("r7", "No."); assert.match(text(view), /Go on\. Then stop\.█/);
+  view.handleInput("\u0015"); assert.doesNotMatch(text(view), /No\.█|Go on/);
+  // A box the user left empty holds nothing to keep.
+  ask("r8", "Yes to that."); assert.match(text(view), /Yes to that\.█/);
+  view.handleInput("\r"); await tick();
+  assert.equal(sent[0]?.message, "Yes to that.");
+});
+
+test("a reply after a failed turn starts empty: the older request's suggestion answers something else", async () => {
+  const { view, controller, sent } = await setup({ ready: true });
+  view.handleInput("p"); assert.match(text(view), /them\.█/);
+  const row = controller.snapshot().sessions[0]! as RuntimeSession;
+  row.turnEnd = { kind: "failed", reason: "Overloaded" };
+  view.handleInput("\r"); await tick();
+  assert.equal(sent.length, 0);
+  assert.doesNotMatch(text(view), /them\.█/);
+  type(view, "try again"); view.handleInput("\r"); await tick();
+  assert.equal(sent[0]?.message, "try again");
+});
+
+const suggest = (controller: SessionsController, requestId: string, reply: string) => {
+  controller.snapshot().sessions[0]!.context = { version: 1, updatedAt: 2, attention: { kind: "ready", text: `Request ${requestId}`, requestId, reply } };
+};
+
+test("Enter never answers a new request with the reply suggested for the one before it", async () => {
+  const { view, controller, sent } = await setup({ ready: true });
+  view.handleInput("p"); assert.match(text(view), /them\.█/);
+  suggest(controller, "r2", "Delete it.");
+  view.handleInput("\r"); await tick();
+  assert.equal(sent.length, 0);
+  assert.match(text(view, 120), /Request changed/); assert.match(text(view), /Delete it\.█/);
+  // The same words for another request are still another answer.
+  suggest(controller, "r3", "Delete it.");
+  view.handleInput("\r"); await tick(); assert.equal(sent.length, 0);
+  text(view); view.handleInput("\r"); await tick(); assert.equal(sent[0]?.message, "Delete it.");
+});
+
+test("a refused suggested reply stays while the agent works", async () => {
+  const { view, controller } = await setup({ ready: true, error: "Pi started working; choose Steer now or Queue for later" });
+  view.handleInput("p"); text(view); view.handleInput("\r"); await tick();
+  controller.snapshot().sessions[0]!.status = "running";
+  assert.match(text(view), /them\.█/);
+});
+
+test("a request that arrives while the bridge is silent does not hide the workflow steps", async () => {
+  const { view, controller, poll } = await setup({ workflow: true, ready: true });
+  view.handleInput("p"); assert.match(text(view, 120), /\[reflect\]/);
+  await poll(true); suggest(controller, "r2", "Go on."); text(view, 120);
+  await poll(false); assert.match(text(view, 120), /\[reflect\]/);
+});
+
+test("Enter while the bridge is silent does not keep the old suggested reply for the next request", async () => {
+  const { view, controller, sent, poll } = await setup({ ready: true });
+  view.handleInput("p"); await poll(true); suggest(controller, "r2", "Go on.");
+  view.handleInput("\r"); await tick(); assert.equal(sent.length, 0);
+  await poll(false); assert.match(text(view), /Go on\.█/);
+});
+
+test("workflow steps that load after the suggested reply take its place; edited text stays", async () => {
+  for (const edited of [false, true]) {
+    const { view, controller } = await setup({ skills: true, ready: true });
+    view.handleInput("p"); if (edited) type(view, " Now.");
+    controller.snapshot().sessions[0]!.workflow = structuredClone(WORKFLOW);
+    if (edited) assert.match(text(view, 120), /them\. Now\.█/);
+    else assert.match(text(view, 120), /\[reflect\]/);
+  }
+});
+
+test("a sent or cleared suggested reply does not return when the workflow steps go", async () => {
+  for (const send of [true, false]) {
+    const { view, controller } = await setup({ skills: true, ready: true });
+    view.handleInput("p"); view.handleInput(send ? "\r" : "\u0015"); await tick(); if (!send) view.handleInput("\u001b");
+    const row = controller.snapshot().sessions[0]!;
+    row.workflow = structuredClone(WORKFLOW); view.handleInput("p"); assert.match(text(view, 120), /\[reflect\]/);
+    row.workflow = undefined; assert.doesNotMatch(text(view, 120), /them\.█/);
+  }
 });
 
 for (const queue of [false, true]) test(`busy reply ${queue ? "queues" : "steers"} literal text`, async () => {
@@ -274,8 +399,9 @@ test("a ready handoff with workflow chips starts empty so Enter sends the next s
   const { view, sent } = await setup({ workflow: true, ready: true });
   view.handleInput("p");
   assert.match(text(view, 120), /→ Run the checks/);
+  assert.match(text(view, 120), /Reply: “Yes, run them\.”/);
   assert.match(text(view, 120), /\[reflect\]/);
-  assert.doesNotMatch(text(view, 120), /Go ahead:/);
+  assert.doesNotMatch(text(view, 120), /them\.█/);
   view.handleInput("\r"); await tick();
   assert.equal(sent[0]?.message, "/skill:reflect");
 });
@@ -407,4 +533,99 @@ test("a Stop turn chosen before Pi restarted writes nothing to the new bridge", 
   await view.refreshInteraction();
   view.handleInput("\r"); await tick();
   assert.equal(stops.length, 0);
+});
+
+test("Up in Reply brings back earlier messages, page by page, and Down returns to the exact draft", async () => {
+  const history = new History([["Fix the login", "Run\n  the suite"], ["The first"]]);
+  const { view, sent } = await setup({ history });
+  view.handleInput("p"); type(view, "half ");
+  view.handleInput(UP); await tick();
+  assert.match(line(view), /█half/, "away from the start, Up goes there first"); assert.equal(history.reads.length, 0);
+  view.handleInput(UP); await tick(); assert.match(line(view), /█Run the suite$/);
+  assert.equal(history.reads.length, 1);
+  view.handleInput(UP); await tick(); assert.match(line(view), /█Fix the login$/);
+  view.handleInput(UP); await tick(); assert.match(line(view), /█The first$/);
+  assert.deepEqual(history.reads, [undefined, { before: "1", branchId: "b1" }]);
+  view.handleInput(UP); await tick(); assert.match(line(view), /█The first$/);
+  view.handleInput(DOWN); assert.match(line(view), /Fix the login█$/);
+  view.handleInput(DOWN); view.handleInput(DOWN); type(view, "a ");
+  assert.match(line(view), /a █half/);
+  // An edited recall is the draft; closing Reply on an unedited one keeps the user's own.
+  view.handleInput(UP); view.handleInput(UP); await tick(); view.handleInput("\u001b"); view.handleInput("p");
+  assert.match(line(view), /█a half/);
+  view.handleInput(UP); await tick(); type(view, "Now "); view.handleInput(DOWN);
+  assert.match(line(view), /Now Run the suite█$/);
+  assert.equal(sent.length, 0);
+});
+
+test("a recalled message sends as shown and leaves the draft for the next reply; a refused one stays", async () => {
+  const options = { history: new History([["Run it again"]]), error: "Not now" as string | undefined };
+  const { view, sent } = await setup(options);
+  view.handleInput("p"); type(view, "half"); view.handleInput(UP); view.handleInput(UP); await tick();
+  view.handleInput("\r"); await tick(); assert.match(line(view), /█Run it again$/);
+  options.error = undefined;
+  view.handleInput("\r"); await tick();
+  assert.deepEqual(sent.map(item => item.message), ["Run it again", "Run it again"]);
+  view.handleInput("p"); assert.match(line(view), /█half$/);
+});
+
+test("skill completion, step chips and delivery keep their arrows before earlier messages", async () => {
+  const skill = '<skill name="review" location="/s/SKILL.md">\nSECRET\n</skill>';
+  const { view, sent } = await setup({ workflow: true, busy: true, history: new History([["Earlier", skill]]) });
+  view.handleInput("p"); type(view, "/re"); view.handleInput(DOWN); view.handleInput("\t");
+  assert.match(line(view), /\/reflect █$/);
+  view.handleInput("\u0015"); view.handleInput("\t"); view.handleInput(UP); await tick();
+  assert.doesNotMatch(text(view, 120), /█\/review/, "delivery has focus");
+  view.handleInput("\t"); view.handleInput("\u001b[D"); assert.match(text(view, 120), /\[review\]/);
+  view.handleInput(UP); await tick();
+  assert.match(line(view), /█\/review$/); assert.doesNotMatch(text(view, 120), /SECRET|Tab Complete|\[review\]/);
+  view.handleInput(UP); await tick(); assert.match(line(view), /█Earlier$/);
+  view.handleInput(DOWN); view.handleInput("\r"); await tick();
+  assert.equal(sent[0]?.message, "/skill:review");
+});
+
+test("a suggested reply behind a recalled message still follows its request", async () => {
+  const { view, controller, sent } = await setup({ ready: true, history: new History([["Earlier"]]) });
+  view.handleInput("p"); view.handleInput(UP); view.handleInput(UP); await tick(); assert.match(line(view), /█Earlier$/);
+  suggest(controller, "r2", "Delete it."); assert.match(line(view), /█Earlier$/);
+  view.handleInput(DOWN); assert.match(line(view), /Delete it\.█$/);
+  // The request changes again unseen: Enter does not answer it.
+  view.handleInput("\u001b[H"); view.handleInput(UP); await tick(); suggest(controller, "r3", "Keep it.");
+  view.handleInput(DOWN); view.handleInput("\r"); await tick();
+  assert.equal(sent.length, 0); assert.match(line(view), /Keep it\.█$/);
+});
+
+test("a turn that fails behind a recalled message drops the suggestion and keeps the recall", async () => {
+  const { view, controller, sent } = await setup({ ready: true, history: new History([["Earlier"]]) });
+  view.handleInput("p"); view.handleInput(UP); view.handleInput(UP); await tick(); assert.match(line(view), /█Earlier$/);
+  (controller.snapshot().sessions[0]! as RuntimeSession).turnEnd = { kind: "failed", reason: "Overloaded" };
+  assert.match(line(view), /█Earlier$/);
+  view.handleInput(DOWN); assert.doesNotMatch(text(view), /them\.█|Earlier/);
+  view.handleInput(UP); await tick(); view.handleInput("\r"); await tick();
+  assert.equal(sent[0]?.message, "Earlier");
+});
+
+test("a late, failed or other branch's read never replaces the reply", async () => {
+  const history = new History([["Newer"], ["Older"]]);
+  const { view } = await setup({ history });
+  view.handleInput("p"); history.hold = true; view.handleInput(UP); type(view, "x"); history.release(); await tick();
+  assert.match(line(view), /x█$/);
+  view.handleInput("\u0015"); history.hold = true; view.handleInput(UP); view.handleInput("\u001b"); view.handleInput("p"); history.release(); await tick();
+  assert.doesNotMatch(text(view), /Newer/, "Reply was closed meanwhile");
+  history.error = "bridge is silent"; view.handleInput(UP); await tick();
+  assert.doesNotMatch(text(view), /Newer|silent/); history.error = undefined;
+  // Two presses behind one read are two steps.
+  history.hold = true; view.handleInput(UP); view.handleInput(UP); history.release(); await tick(); await tick();
+  assert.match(line(view), /█Older$/);
+  view.handleInput(DOWN); view.handleInput(DOWN); view.handleInput(UP); await tick(); assert.match(line(view), /█Newer$/);
+  history.branchId = "b2"; view.handleInput(UP); await tick();
+  assert.doesNotMatch(text(view), /Newer|Older/, "the draft is back");
+});
+
+test("a read that ends after its session is gone is dropped", async () => {
+  const history = new History([["Earlier"]]);
+  const { view, controller } = await setup({ history });
+  view.handleInput("p"); history.hold = true; view.handleInput(UP);
+  controller.snapshot().sessions.splice(0); history.release(); await tick();
+  assert.doesNotMatch(text(view), /Earlier|REPLY/);
 });

@@ -2,7 +2,8 @@ import { glyphs, unicode } from "./glyphs.js";
 import { conversationDashboardFooter } from "./dashboard-commands.js";
 import { Markdown, truncateToWidth, visibleWidth, wrapTextWithAnsi, type MarkdownTheme } from "@earendil-works/pi-tui";
 import { conversationText as cleanMarkdown, type ConversationItem, type ConversationPage, type Exchange, type ToolDetail, type ToolLine } from "../core/conversation.js";
-import { acceptPage, callParts, callResult, clearTranscript, groupSummary, partsSummary, runParts, runSummary, shownItems, type RunPart, type SummaryPart, type Transcript } from "../core/transcript.js";
+import { acceptPage, callParts, callResult, clearTranscript, groupSummary, partsSummary, runParts, RUNNING_CELLS, runSummary, shownItems, type RunPart, type SummaryPart, type Transcript } from "../core/transcript.js";
+import type { ConversationNotice } from "../core/turn.js";
 import { sameInteractionTarget, type InteractionTarget, type SessionInteractionState } from "../core/session-interaction.js";
 import { styleToken, type SessionsTheme, type ThemeToken } from "./theme.js";
 
@@ -108,10 +109,13 @@ export interface LiveNow { text: string; running?: true; age?: string }
 /** Notes shown of a working turn that is already long when it first shows; one row above stands for the earlier ones. */
 const LATEST_NOTES = 5;
 export class ConversationReader implements Transcript {
+  /** `clock` times the running calls at each redraw. */
+  constructor(private readonly clock: () => number = Date.now) {}
   items: ConversationItem[] = [];
   branchId?: string;
   revision?: string;
   before?: string;
+  notice?: ConversationNotice;
   /** The row the view starts at, or with `above` the one under it; `item` is the loaded item it belongs to. */
   anchor?: { id: string; offset: number; item: string; run?: string; above?: true };
   following = true;
@@ -133,7 +137,7 @@ export class ConversationReader implements Transcript {
   private mark?: string;
   private shown: TranscriptLine[] = [];
   /** Each message's or note's rows as last wrapped. Never change an item in place: `acceptPage()` replaces a changed one, which drops its rows. */
-  private drawn = new WeakMap<ConversationItem, { width: number; theme?: SessionsTheme; rows: TranscriptLine[] }>();
+  private drawn = new WeakMap<ConversationItem, { width: number; theme?: SessionsTheme; cutOff?: string; rows: TranscriptLine[] }>();
   clear(): void {
     clearTranscript(this);
     this.anchor = undefined; this.lines = []; this.top = 0; this.revealId = undefined;
@@ -158,7 +162,7 @@ export class ConversationReader implements Transcript {
       const removed = evictNewest ? this.items.pop()! : this.items.shift()!;
       bytes -= size(removed);
       // The reader no longer holds the newest page its token names, so the next poll must read one.
-      if (evictNewest) this.revision = undefined;
+      if (evictNewest) this.revision = this.notice = undefined;
       else this.before = this.items[0]?.id;
     }
   }
@@ -247,11 +251,11 @@ export class ConversationReader implements Transcript {
     return rows;
   }
   /** An item's rows, wrapped again only for another width or theme: a frame draws every held item. */
-  private itemRows(item: ConversationItem, width: number, theme: SessionsTheme | undefined, draw: () => TranscriptLine[]): TranscriptLine[] {
+  private itemRows(item: ConversationItem, width: number, theme: SessionsTheme | undefined, cutOff: string | undefined, draw: () => TranscriptLine[]): TranscriptLine[] {
     const drawn = this.drawn.get(item);
-    if (drawn?.width === width && drawn.theme === theme) return drawn.rows;
+    if (drawn?.width === width && drawn.theme === theme && drawn.cutOff === cutOff) return drawn.rows;
     const rows = draw();
-    this.drawn.set(item, { width, theme, rows });
+    this.drawn.set(item, { width, theme, cutOff, rows });
     return rows;
   }
   /**
@@ -300,7 +304,7 @@ export class ConversationReader implements Transcript {
         const time = at === minute ? "" : at;
         minute = at;
         const noteWidth = Math.max(1, seen ? room : room - 8);
-        this.itemRows(note, noteWidth, theme, () => renderMarkdown(note.text, noteWidth, theme).map((text, offset) => ({ id: note.id, offset, text }))).forEach(({ text, offset }) => rows.push({ id: note.id, offset, plain: true,
+        this.itemRows(note, noteWidth, theme, undefined, () => renderMarkdown(note.text, noteWidth, theme).map((text, offset) => ({ id: note.id, offset, text }))).forEach(({ text, offset }) => rows.push({ id: note.id, offset, plain: true,
           text: `${lead}${text}${!offset && time ? " ".repeat(Math.max(1, room - 5 - visibleWidth(text))) + paint("muted", time) : ""}` }));
       } else {
         const keys = part.lines.map((line) => line.key);
@@ -334,16 +338,26 @@ export class ConversationReader implements Transcript {
     const paint = (token: ThemeToken, text: string) => theme ? styleToken(theme, token, text) : text;
     const rail = `${lead}${paint("border", glyphs.vertical)} `;
     if ("more" in line) return [{ id: line.key, offset: 0, item, plain: true, text: rail + paint("muted", `and ${line.more} more tool ${line.more === 1 ? "call" : "calls"}`) }];
-    const { state, text } = callResult(line.tool, live);
+    const { state, text } = callResult(line.tool, live, this.clock());
     const result = inGlyphs(`${state === "failed" ? `${glyphs.error} ` : state === "done" ? `${glyphs.ready} ` : ""}${text}`).trim();
     const open = line.tool.call ? this.openCalls.get(line.tool.call) : undefined;
     const width = Math.max(1, room - 2);
-    const name = truncateToWidth(line.tool.tool, 12).padEnd(6);
-    const said = truncateToWidth(line.tool.detail ?? "", Math.max(1, width - visibleWidth(name) - 1 - (result ? visibleWidth(result) + 2 : 0)));
+    const tail = result ? Math.max(visibleWidth(result), state === "running" && line.tool.at !== undefined ? RUNNING_CELLS : 0) + 2 : 0;
+    // On a narrow pane a long name gives way before the result does.
+    const name = truncateToWidth(line.tool.tool, Math.max(6, Math.min(12, width - tail - 2))).padEnd(6);
+    const said = truncateToWidth(line.tool.detail ?? "", Math.max(1, width - visibleWidth(name) - 1 - tail));
     const rows: TranscriptLine[] = [{ id: line.key, offset: 0, item, ...(line.tool.call ? { target: line.key } : {}),
       text: `${rail}${paint("muted", name)} ${paint(open ? "accent" : "text", said)}${result ? " ".repeat(Math.max(2, width - visibleWidth(name) - 1 - visibleWidth(said) - visibleWidth(result))) + paint(state === "failed" ? "error" : state === "running" ? "success" : "muted", result) : ""}` }];
     if (open) { open.line = line.tool; this.callRows(open, live, Math.max(1, width - 2), theme).forEach((text, at) => rows.push({ id: line.key, offset: at + 1, item, text: `${rail}  ${text}` })); }
     return rows;
+  }
+  /** The last line of a conversation whose turn did not finish. */
+  private noticeRows({ kind, title, text = "" }: ConversationNotice, width: number, item: string, theme?: SessionsTheme): TranscriptLine[] {
+    const paint = (token: ThemeToken, value: string) => theme ? styleToken(theme, token, value) : value;
+    const failed = kind === "failed";
+    const body = wrapTextWithAnsi(cleanMarkdown(failed ? text : `${title}. ${text}`), Math.max(1, width - (failed ? 2 : 0))).filter(Boolean);
+    return [...(failed ? [paint("error", `${glyphs.error} ${title}`)] : []), ...body.map((line) => failed ? `  ${paint("text", line)}` : paint("text", line))]
+      .map((line, offset) => ({ id: "notice", offset, item, plain: true, text: `  ${line}` }));
   }
   home(): void { this.scroll(-Infinity); }
   end(): void { this.following = true; this.anchor = undefined; this.revealId = undefined; this.newMessages = false; }
@@ -354,6 +368,9 @@ export class ConversationReader implements Transcript {
     const labels = { user: "YOU", assistant: "PI", question: `PI ${glyphs.pendingStep} QUESTION`, answer: `YOU ${glyphs.pendingStep} ANSWER`, compaction: "PI" };
     const bodyWidth = Math.max(1, width - 2);
     const items = shownItems(this.items).filter(item => !inlineToolCallId || item.role !== "question" || item.toolCallId !== inlineToolCallId);
+    // It goes away the moment the agent works again, also before the next read.
+    const notice = this.now === undefined ? this.notice : undefined;
+    const cutOff = notice?.toolCallId;
     this.lines = items.flatMap((item, at): TranscriptLine[] => {
       if (item.interim) {
         if (items[at - 1]?.interim) return [];
@@ -361,17 +378,18 @@ export class ConversationReader implements Transcript {
         return this.runRows(items.slice(at, after < 0 ? undefined : after), items[at - 1], after < 0 ? undefined : items[after], bodyWidth, theme)
           .map((line) => ({ ...line, text: line.text && `  ${line.text}` }));
       }
-      return this.itemRows(item, width, theme, () => [item.exchange ? labels.question : labels[item.role],
+      return this.itemRows(item, width, theme, cutOff, () => [item.exchange ? labels.question : labels[item.role],
       ...(item.exchange ? renderExchange(item.exchange, bodyWidth, theme) : item.text || !item.pictures ? renderMarkdown(item.text, bodyWidth, theme) : []),
       ...(item.pictures ? [pictureCount(item.pictures.length + (item.morePictures ?? 0))] : []),
       ...(item.truncated && (item.exchange || !item.text.includes(`Content shortened ${unicode.dash} Open in Pi`)) ? [`Content shortened ${glyphs.dash} Open in Pi`] : []), ""]
       .map((text, offset) => {
         let line = text ? truncateToWidth(`  ${text}`, width) : "";
-        if (offset === 0 && theme) line = styleToken(theme, item.role === "user" || item.role === "answer" && !item.exchange ? "accent" : "success", line);
+        if (offset === 0 && theme) line = styleToken(theme, item.role === "question" && item.toolCallId === cutOff ? "muted" : item.role === "user" || item.role === "answer" && !item.exchange ? "accent" : "success", line);
         return { id: item.id, offset, text: line };
       }));
     });
     if (this.now !== undefined && !items.at(-1)?.interim) this.lines.push({ id: "live", offset: 0, item: items.at(-1)?.id ?? "live", plain: true, text: `  ${this.nowRow(this.now, bodyWidth, theme)}` });
+    if (notice) this.lines.push(...this.noticeRows(notice, bodyWidth, items.at(-1)?.id ?? "notice", theme));
     if (this.following) {
       const start = this.revealId ? this.lines.findIndex(line => line.id === this.revealId) : -1;
       this.top = Math.max(0, this.lines.length - this.height);

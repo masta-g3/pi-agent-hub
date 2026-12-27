@@ -53,6 +53,17 @@ test("client rejects malformed state, history and acceptance payloads before the
     result = { questionProtocol: true, pending: [], lastMessage: "so far", writing: true };
     assert.deepEqual(await request("state", { live: true }), result);
     await assert.rejects(request("state"), /Invalid interaction response/);
+    // Ages, a count and an anchor only describe a text that came with them.
+    const turn = { branchId: "b", user: "u1", messages: 2, latest: "a2" };
+    result = { questionProtocol: true, pending: [], lastPrompt: "Go", lastPromptAt: 1, lastMessage: "Done", lastMessageAt: 2, turn };
+    assert.deepEqual(await request("state"), result);
+    result = { questionProtocol: true, pending: [], previousMessage: { text: "Before", at: 1 } };
+    assert.deepEqual(await request("state"), result);
+    for (const bad of [{ turn }, { lastMessageAt: 2 }, { lastPromptAt: 1 }, { lastMessage: "Done", turn: { ...turn, messages: 0 } }, { lastMessage: "Done", turn: { ...turn, messages: undefined } },
+      { lastMessage: "Done", lastMessageAt: "now" }, { lastMessage: "Done", previousMessage: { text: "Before" } }, { previousMessage: { text: "x".repeat(2_002) } }]) {
+      result = { questionProtocol: true, pending: [], ...bad };
+      await assert.rejects(request("state"), /Invalid interaction response/, JSON.stringify(bad).slice(0, 80));
+    }
     result = { accepted: false };
     await assert.rejects(request("submit-answer"), /Invalid interaction response/);
     result = { accepted: true };

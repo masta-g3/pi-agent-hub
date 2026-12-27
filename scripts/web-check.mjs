@@ -56,7 +56,8 @@ await import(pathToFileURL(join(repo, "dist/test/setup-env.js")).href);
 const { FolderError } = await import(pathToFileURL(join(repo, "dist/src/core/folders.js")).href);
 const { createWebServer } = await import(pathToFileURL(join(repo, "dist/src/web/server.js")).href);
 const { buildInboxSnapshot } = await import(pathToFileURL(join(repo, "dist/src/web/inbox.js")).href);
-const { conversationPicture, liveText, readConversation, toolDetail } = await import(pathToFileURL(join(repo, "dist/src/core/conversation.js")).href);
+const { conversationPicture, lastWords, liveText, readConversation, toolDetail } = await import(pathToFileURL(join(repo, "dist/src/core/conversation.js")).href);
+const { conversationNotice } = await import(pathToFileURL(join(repo, "dist/src/core/turn.js")).href);
 const { DELIVERY_UNCONFIRMED } = await import(pathToFileURL(join(repo, "dist/src/core/session-interaction.js")).href);
 const { ORCHESTRATION_RUN_ENTRY } = await import(pathToFileURL(join(repo, "dist/test/fixtures/orchestration.js")).href);
 const { applySessionUndo } = await import(pathToFileURL(join(repo, "dist/src/core/session-undo.js")).href);
@@ -83,12 +84,12 @@ const QUESTION = { toolCallId: "call-1", params: { questions: [{ question: "Whic
 function reset(sessions) {
   world = {
     sessions, branches: new Map(), pending: new Map(), busy: new Set(), calls: [], opens: [], hold: undefined, fail: undefined, extraItems: [],
-    skills: [], noShortcuts: false, reads: [], usage: undefined, record: false, said: new Map(), prompts: new Map(), queued: new Map(), running: new Map(), modelError: undefined, bridges: new Map(),
+    skills: [], noShortcuts: false, reads: [], usage: undefined, record: false, said: new Map(), prompts: new Map(), spoken: new Set(), queued: new Map(), running: new Map(), modelError: undefined, bridges: new Map(),
     models: [
       { provider: "anthropic", id: "claude-opus-4-5", name: "Claude Opus 4.5", levels: ["off", "minimal", "low", "medium", "high", "xhigh"] },
       { provider: "anthropic", id: "claude-sonnet-5", levels: ["off", "low", "medium", "high"] },
       { provider: "openai", id: "gpt-plain", levels: ["off"] },
-    ], failEarlier: undefined, oldBridge: false, readDelayMs: 0, openReads: 0, maxOpenReads: 0, next: 0, undoable: false, forkNote: undefined, actionError: undefined,
+    ], failEarlier: undefined, oldBridge: false, readDelayMs: 0, openReads: 0, maxOpenReads: 0, toolsSoFar: new Map(), next: 0, undoable: false, forkNote: undefined, actionError: undefined,
     detailStatus: 0, detailHold: false, detailHeld: [], stateError: undefined, theme: undefined, imageInput: false, images: [], pushFail: undefined, pictures: [], tools: [], toolError: undefined, holdTool: undefined, pictureError: undefined, holdPicture: undefined, writing: new Map(),
   };
   rmSync(pushPath, { force: true });
@@ -155,9 +156,10 @@ web = createWebServer({
   sessions: () => world.sessions,
   async loadState(target) {
     if (world.stateError) throw new Error(world.stateError);
-    const live = liveText(world.branches.get(target.managedId) ?? [], world.writing.get(target.managedId), true);
-    return { answerChannel: "rpiv-events", questionProtocol: true, pending: world.pending.get(target.managedId) ?? [], messageDelivery: world.busy.has(target.managedId) ? "busy" : "idle", skills: world.skills, ...(world.imageInput ? { imageInput: true } : {}), ...(world.offer ? { returned: world.offer } : {}),
-      ...(live ? { lastMessage: live.text, writing: true } : world.said.has(target.managedId) ? { lastMessage: world.said.get(target.managedId) } : {}),
+    const live = liveText(world.branches.get(target.managedId) ?? [], world.writing.get(target.managedId));
+    return { answerChannel: "rpiv-events", questionProtocol: true, pending: world.pending.get(target.managedId) ?? [], messageDelivery: world.busy.has(target.managedId) ? "busy" : "idle", skills: world.skills, ...(world.writable?.has(target.managedId) ? { takesWrites: true } : {}), ...(world.piOnly?.has(target.managedId) ? { questionUnavailableReason: "This prompt can only be answered in Pi" } : {}), ...(world.imageInput ? { imageInput: true } : {}), ...(world.offer && (world.offerOf ?? target.managedId) === target.managedId ? { returned: world.offer } : {}),
+      // `world.spoken`: the words come from the branch, as a current bridge reads them; else set by hand, as an older one sends them.
+      ...(world.spoken.has(target.managedId) ? lastWords(world.branches.get(target.managedId) ?? [], world.branchId ?? "branch", 2_000, live) : live ? { lastMessage: live.text, writing: true } : world.said.has(target.managedId) ? { lastMessage: world.said.get(target.managedId) } : {}),
       ...(world.queued.has(target.managedId) ? { queued: structuredClone(world.queued.get(target.managedId)) } : {}),
       ...(world.held?.has(target.managedId) ? { queued: { messages: [...world.typed ?? [], ...world.held.get(target.managedId).list().map(({ id, text, delivery, images }) => ({ id, text: queuedLabel(text), delivery, ...(images.length ? { images: images.length } : {}) }))] } } : {}),
       ...(world.running.has(target.managedId) ? { call: world.running.get(target.managedId) } : {}),
@@ -170,7 +172,7 @@ web = createWebServer({
       if (world.readDelayMs) await new Promise((resolve) => setTimeout(resolve, world.readDelayMs));
       if (options.before && world.failEarlier) throw world.failEarlier;
       if (options.branchId !== undefined && options.branchId !== (world.branchId ?? "branch")) throw new Error("Conversation branch changed");
-      const read = readConversation(world.branches.get(target.managedId) ?? [], { branchId: world.branchId ?? "branch", before: options.before, limit: 20, forks: Boolean(world.forks), live: true, ...(world.oldBridge ? {} : { tools: true, cwd: "/repo" }) });
+      const read = readConversation(world.branches.get(target.managedId) ?? [], { branchId: world.branchId ?? "branch", before: options.before, limit: 20, forks: Boolean(world.forks), live: true, notice: conversationNotice(world.sessions.find((row) => row.id === target.managedId)?.turnEnd), ...(world.oldBridge ? {} : { tools: true, cwd: "/repo", toolSoFar: (id) => world.toolsSoFar.get(id) }) });
       if (world.oldTools) for (const item of read.items) if (item.tools) item.tools = item.tools.map(({ tool, detail }) => ({ tool, detail }));
       const page = options.before ? read : { ...read, items: [...read.items, ...world.extraItems] };
       // As the bridge does: the newest page the reader already holds comes back without items.
@@ -228,7 +230,7 @@ web = createWebServer({
     if (!done) throw new Error(store.why(message));
     return { accepted: true, ...(change.change === "delete" ? { text } : {}) };
   },
-  async stop(target) { world.calls.push(`stop:${target.managedId}`); if (world.hold === null) await held(); failing(); if (world.returned) { const { token, text, images } = world.returned; world.offer = { token, ...(text ? { movable: true } : {}), ...(images ? { images } : {}) }; } return { accepted: true, ...(world.returned ? { returned: world.returned } : {}) }; },
+  async stop(target) { world.calls.push(`stop:${target.managedId}`); if (world.hold === null) await held(); failing(); if (world.returned) { const { token, text, images } = world.returned; world.offerOf = target.managedId; world.offer = { token, ...(text ? { movable: true } : {}), ...(images ? { images } : {}) }; } return { accepted: true, ...(world.returned ? { returned: world.returned } : {}) }; },
   async takeBack(target, token, claim) {
     world.calls.push(`take-back:${target.managedId}:${token}`);
     if (world.taken && world.taken !== claim) throw new Error("Already moved to another reply box");
@@ -248,11 +250,12 @@ web = createWebServer({
   async identify(managedId) {
     world.calls.push(`identify:${managedId}`);
     if (!world.bridges.has(managedId)) throw new Error("Session interaction unavailable");
-    return { piSessionId: `pi-${managedId}`, instanceId: world.bridges.get(managedId) };
+    return { piSessionId: world.onePi ?? `pi-${managedId}`, instanceId: world.bridges.get(managedId) };
   },
   keepHelperTask(id, task) { world.sessions = world.sessions.map((row) => row.id === id ? { ...row, task } : row); },
   async setModel(target, choice) {
     world.calls.push(`model:${target.managedId}:${choice.provider}/${choice.model}:${choice.thinking ?? ""}`);
+    if (world.hold === null) await held();
     if (world.modelError) throw new Error(world.modelError);
   },
   async acknowledge(id, requestId) {
@@ -322,10 +325,20 @@ web = createWebServer({
     failing();
     change(() => { world.sessions = world.sessions.filter((row) => row.id !== id && row.parentId !== id); });
   },
+  async removeHelpers(endings) {
+    world.calls.push(`remove:${endings.map(({ id }) => id).join()}`);
+    if (world.hold === null) await held();
+    failing();
+    const taken = (row) => endings.some(({ id, at }) => id === row.id && at === row.ended?.at);
+    world.removed = world.sessions.filter(taken);
+    change(() => { world.sessions = world.sessions.filter((row) => !taken(row)); });
+    return endings;
+  },
   async undo(take) {
     const undo = take();
     world.calls.push(`undo:${undo.label}`);
     failing();
+    if (undo.removed) { change(() => { world.sessions = [...world.sessions, ...world.removed]; }); return world.undoNote; }
     change(() => { world.sessions = applySessionUndo(world.sessions, undo, Date.now()); });
   },
   newSession: {
@@ -556,7 +569,8 @@ check("the session's form shows one question at a time and sends the same answer
   await form.getByText("Question 1 of 3").waitFor();
   assert.equal(await form.locator(".question").count(), 1, "one question at a time");
   assert.equal(await page.locator(".block-head, .ro-state").count(), 0);
-  assert.equal(await form.locator(".q-head").textContent(), "Question 1 of 3", "no header label, no tally");
+  assert.equal(await form.locator(".q-head .q-topic").textContent(), "Layout");
+  assert.equal(await form.locator(".q-count").textContent(), "3 unanswered");
   // Full option labels and descriptions; choosing does not move on.
   await form.getByText("Messenger style").waitFor();
   assert.equal(await form.getByRole("button", { name: "Back" }).count(), 0, "no Back on the first question");
@@ -597,6 +611,171 @@ check("the session's form shows one question at a time and sends the same answer
   assert.deepEqual(world.calls, ['answer:ask:call-3:[{"questionIndex":0,"kind":"option","optionIndex":1},{"questionIndex":1,"kind":"multi","optionIndices":[0,1],"notes":"both please"},{"questionIndex":2,"kind":"custom","text":"Ship it today"}]', "ack:ask:r1"]);
 });
 
+check("a wide questionnaire shares the header, rule and dock edges on every page in overview and conversation", async (page) => {
+  const first = { ...THREE[0], options: THREE[0].options.map((o) => ({ ...o, preview: o.label })) };
+  reset([session("ask", { status: "waiting", ...attention("question", "r1", first.question) })]);
+  world.pending.set("ask", [{ toolCallId: "call", params: { questions: [first, THREE[1]] } }]);
+  world.prompts.set("ask", "Please show me the choices");
+  say("ask", "user", "Please show me the choices");
+  say("ask", "assistant", "Here they are.");
+  await page.setViewportSize({ width: 1440, height: 960 });
+  for (const view of ["preview", "s"]) {
+    await open(page, `/#/${view}/ask`);
+    const form = page.locator("#app .qform");
+    await form.locator(".q-preview").waitFor();
+    await hubFonts(page);
+    const edges = async () => {
+      const bounds = await page.locator("#app").evaluate((app) => {
+        const selectors = [".band-row", ".block", ".dock-form", app.querySelector(".q-preview") ? ".qform" : ".question"];
+        if (app.querySelector(".preview-body")) selectors.push(".preview-asked", ".preview-folds");
+        const band = app.querySelector(".band"), rect = band.getBoundingClientRect(), css = getComputedStyle(band);
+        return [[rect.left + parseFloat(css.paddingLeft), rect.right - parseFloat(css.paddingRight)], ...selectors.map((selector) => {
+          const { left, right } = app.querySelector(selector).getBoundingClientRect();
+          return [left, right];
+        })];
+      });
+      for (const pair of bounds) assert.deepEqual(pair, bounds[0], `${view}: ${JSON.stringify(bounds)}`);
+      assert.ok(bounds[0][1] - bounds[0][0] > 900);
+      return bounds[0];
+    };
+    const start = await edges();
+    await form.getByRole("radio").last().check();
+    assert.deepEqual(await edges(), start);
+    await page.getByRole("button", { name: "Next question" }).click();
+    await form.getByText("Question 2 of 2").waitFor();
+    assert.equal(await form.locator(".q-preview").count(), 0);
+    assert.deepEqual(await edges(), start);
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    assert.deepEqual(await edges(), start);
+  }
+});
+
+for (const width of [390, 820, 1440]) check(`question previews at ${width}: read, choose and compare without sending`, async (page) => {
+  const example = (text) => [text, "x".repeat(60), ...Array.from({ length: 28 }, (_, i) => `  Step ${i + 1}`)].join("\n");
+  const options = ["Open now", "Wait (Recommended)", "Ask later"].map((label) => ({ label, description: "Keep the draft open until every check passes.", preview: example(label) }));
+  const timing = { question: "When should I open the pull request?", header: "Timing", options: [...options, { label: "Other", description: "" }] };
+  reset([session("ask", { status: "waiting", ...attention("question", "r1", timing.question) })]);
+  world.pending.set("ask", [{ toolCallId: "call", params: { questions: [timing, THREE[0]] } }]);
+  await page.setViewportSize({ width, height: 900 });
+  await open(page, "/#/preview/ask");
+  const form = page.locator("#app .qform");
+  await form.locator(".ask").waitFor();
+  await hubFonts(page);
+  const preview = form.locator(".q-preview pre");
+  const rows = form.locator(".option");
+  assert.equal(await form.locator(".q-preview strong").textContent(), "Wait");
+  assert.equal(await form.locator(":checked").count(), 0);
+  const [a, b] = await Promise.all([rows.first().boundingBox(), preview.boundingBox()]);
+  assert.ok(b.y < 800 && (width === 1440 ? b.x >= a.x + a.width : b.y >= a.y + a.height), JSON.stringify([a, b]));
+  if (width === 1440) assert.ok(await preview.evaluate((el) => el.scrollWidth <= el.clientWidth), "60 columns fit");
+  else {
+    const visibleLines = await preview.evaluate((el) => Math.round(el.clientHeight / parseFloat(getComputedStyle(el).lineHeight)));
+    assert.equal(visibleLines, width === 390 ? 4 : 7);
+    if (width === 390) await form.getByText("Scroll sideways").waitFor();
+    await form.getByRole("button", { name: "Show all 30 lines" }).click();
+    assert.ok((await preview.boundingBox()).height > b.height);
+    await form.getByRole("button", { name: "Show less" }).click();
+  }
+  await rows.first().hover();
+  assert.equal(await preview.textContent(), options[1].preview, "hover is not a choice");
+  const y = (await rows.first().boundingBox()).y;
+  await rows.first().click();
+  assert.equal(await preview.textContent(), options[0].preview);
+  assert.equal((await rows.first().boundingBox()).y, y);
+  await form.getByRole("button", { name: "Compare", exact: true }).click();
+  const compare = form.locator(".q-compare");
+  if (width === 390) await compare.getByRole("button", { name: "Ask later" }).click();
+  assert.equal(await compare.locator("pre:visible").count(), width === 390 ? 1 : 3);
+  assert.equal(await compare.locator("pre:visible").last().textContent(), options[2].preview);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await compare.getByRole("button", { name: "Back to choices" }).first().click();
+  assert.ok(await form.getByRole("radio").first().isChecked());
+  const before = (await rows.last().boundingBox()).y;
+  await rows.last().click();
+  assert.equal((await rows.last().boundingBox()).y, before, "no jump to a shorter preview");
+  assert.equal(await preview.count(), 0, "no borrowed preview");
+  await page.getByRole("button", { name: "Next question" }).click();
+  assert.equal(await form.locator(".q-preview").count(), 0);
+  assert.ok((await rows.first().boundingBox()).width >= (await form.locator(".question").boundingBox()).width - 1);
+  assert.deepEqual(world.calls, []);
+});
+
+check("preview controls page from the current question and return keyboard focus to the choices", async (page) => {
+  await desktop(page, async (wide) => {
+    await wide.setViewportSize({ width: 1440, height: 900 });
+    const options = THREE[0].options.map((o, i) => ({ ...o, preview: i ? o.label : `${o.label}\n`.repeat(160) }));
+    reset([session("ask", { status: "waiting", ...attention("question", "r1", "Three questions") })]);
+    world.pending.set("ask", [{ toolCallId: "call", params: { questions: [THREE[0], { ...THREE[1], options }, THREE[2]] } }]);
+    await open(wide, "/#/s/ask");
+    const form = wide.locator(".qform");
+    await form.getByRole("button", { name: "Next question" }).click();
+    const compare = form.getByRole("button", { name: "Compare", exact: true });
+    await compare.press("Enter");
+    await form.getByRole("button", { name: "Back to choices" }).first().press("Enter");
+    assert.ok(await form.getByRole("checkbox").first().evaluate((el) => document.activeElement === el));
+    await wide.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await wide.keyboard.press("2");
+    const picked = form.getByRole("checkbox").last();
+    assert.ok(await picked.isChecked());
+    assert.ok((await picked.boundingBox()).y >= (await wide.locator("#app .band").boundingBox()).height, "the selected option is visible again");
+    assert.ok((await form.boundingBox()).height < wide.viewportSize().height, "no placeholder for the entire example");
+    await compare.press("ArrowRight");
+    assert.equal(await form.locator(".q-head > span").first().textContent(), "Question 3 of 3");
+    assert.deepEqual(world.calls, []);
+  });
+});
+
+check("a long preview keeps choices in place without leaving empty screens; phone comparison never covers the examples", async (page) => {
+  const options = ["First", "Second", "Third"].map((label, index) => ({
+    label: `${label} ${"a long explanation ".repeat(25)}`, description: label, preview: index ? `Example ${index}` : "Line\n".repeat(150),
+  }));
+  reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") })]);
+  world.pending.set("ask", [{ toolCallId: "call", params: { questions: [{ ...THREE[0], options }] } }]);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page, "/#/s/ask");
+  const form = page.locator(".qform");
+  const last = form.locator(".option").last();
+  await last.waitFor();
+  await hubFonts(page);
+  await last.evaluate((el) => window.scrollBy(0, el.getBoundingClientRect().top - 110));
+  const top = (await last.boundingBox()).y;
+  await last.click();
+  assert.ok(Math.abs((await last.boundingBox()).y - top) < 1, "the reader's choice stayed under the pointer");
+  assert.ok(await form.evaluate((el) => el.getBoundingClientRect().bottom - el.querySelector(".q-foot").getBoundingClientRect().bottom < innerHeight));
+  await page.setViewportSize(VIEWPORT);
+  await form.getByRole("button", { name: "Compare", exact: true }).click();
+  const tabs = form.locator(".q-tabs");
+  assert.ok((await tabs.boundingBox()).height < VIEWPORT.height / 2);
+  await tabs.getByRole("button", { name: /^Second/u }).click();
+  assert.equal(await form.locator(".q-examples pre:visible").textContent(), "Example 1");
+  assert.equal(await last.locator("input").isChecked(), true);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+});
+
+check("a poll keeps the selected preview, note focus, text selection and reading position", async (page) => {
+  const options = ["Draft", "Ready"].map((label) => ({ label, description: "When all checks pass", preview: `${label}\n${"Details\n".repeat(50)}` }));
+  reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") })]);
+  world.pending.set("ask", [{ toolCallId: "call", params: { questions: [{ ...THREE[0], options }] } }]);
+  await open(page, "/#/s/ask");
+  const form = page.locator(".qform");
+  await form.getByRole("radio").last().check();
+  await form.getByRole("button", { name: "Add a note" }).click();
+  const note = form.getByLabel("Note");
+  await note.fill("Check the code and the notes.");
+  await form.locator(".q-expand").click();
+  await note.focus();
+  await note.evaluate((el) => { el.setSelectionRange(10, 14); window.scrollTo(0, 80); });
+  const read = () => note.evaluate((el) => [el.value, el.selectionStart, el.selectionEnd, el === document.activeElement, window.scrollY]);
+  const before = await read();
+  assert.ok(before[3] && before[4] > 0, JSON.stringify(before));
+  change(() => { world.sessions = [{ ...world.sessions[0], title: "New title" }]; });
+  await page.locator(".band-name", { hasText: "New title" }).waitFor();
+  assert.deepEqual(await read(), before);
+  assert.ok(await form.getByRole("radio").last().isChecked());
+  assert.equal(await form.locator(".q-preview strong").textContent(), "Ready");
+  assert.equal(await form.locator(".q-expand").getAttribute("aria-expanded"), "true");
+});
+
 check("a single question has no pager, only Send answer, which needs a choice first", async (page) => {
   reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") })]);
   world.pending.set("ask", [QUESTION]);
@@ -624,10 +803,10 @@ check("the form shows conditions; several pending questionnaires keep one open a
   await open(page, "/#/s/two");
   await page.locator(".qform").getByText(/delete every backup/u).waitFor();
   assert.equal(await page.locator(".qform").count(), 1, "one form open");
-  const other = page.getByRole("button", { name: "Another questionnaire · 2 questions" });
+  const other = page.getByRole("button", { name: /Also open \(2\): Can I proceed/u });
   await other.click();
   await page.locator(".qform").getByText("Question 1 of 2").waitFor();
-  await page.getByRole("button", { name: "Another questionnaire · 1 question" }).waitFor();
+  await page.getByRole("button", { name: /Also open \(1\): Can I proceed/u }).waitFor();
 });
 
 check("a reply posts once, shows Accepted and clears the draft", async (page) => {
@@ -668,7 +847,7 @@ check("Mark read sends the request shown after it changed", async (page) => {
 
 check("the request card is the turn's footer: head, Recommends, Evidence and its keys, without repeating the reply", async (page) => {
   const ready = (text) => session("a", { status: "waiting", context: { version: 1, updatedAt: 10, attention: { requestId: "r1", kind: "ready", text,
-    recommendation: "Press q in the dashboard, run pi-hub, then /reload.", artifact: "/Users/me/.local/share/agent-worktrees/x/hub/agent-work/workflow-display-install.md" } } });
+    recommendation: "Press q in the dashboard, run pi-hub, then /reload.", reply: "Yes, install it and reload.", artifact: "/Users/me/.local/share/agent-worktrees/x/hub/agent-work/workflow-display-install.md" } } });
   reset([ready("Hub and Rules are installed from the branch.")]);
   say("a", "user", "install it so I can test");
   say("a", "assistant", "**Hub and Rules** are installed from the branch.\n\nTo test, press q.");
@@ -691,8 +870,16 @@ check("the request card is the turn's footer: head, Recommends, Evidence and its
   assert.deepEqual(acts, ["Use as reply", "Mark read", "Later…"]);
   const tops = await block.locator(".block-acts button").evaluateAll((all) => all.map((el) => Math.round(el.getBoundingClientRect().top)));
   assert.equal(new Set(tops).size, 1, "one row");
+  assert.equal(await block.locator(".suggested").textContent(), "Reply: “Yes, install it and reload.”");
   await block.getByRole("button", { name: "Use as reply" }).click();
-  assert.equal(await reply(page).inputValue(), "Press q in the dashboard, run pi-hub, then /reload.");
+  assert.equal(await reply(page).inputValue(), "Yes, install it and reload.");
+  assert.deepEqual(sends(), [], "nothing is sent");
+  // The same request with other words: the card and its key follow.
+  change(() => { const row = ready("Hub and Rules are installed from the branch."); row.context.attention.reply = "Not yet."; world.sessions = [row]; });
+  await block.getByText("Reply: “Not yet.”").waitFor();
+  await blurReply(page);
+  await block.getByRole("button", { name: "Use as reply" }).click();
+  assert.equal(await reply(page).inputValue(), "Not yet.");
   // Different words: the card shows them, also when the reply holds them only inside a longer sentence.
   change(() => { world.sessions = [ready("Something the reply never said.")]; });
   await block.getByText("Something the reply never said.").waitFor();
@@ -702,6 +889,9 @@ check("the request card is the turn's footer: head, Recommends, Evidence and its
   change(() => { world.sessions = [{ ...ready("x"), context: { version: 1, updatedAt: 11, attention: { requestId: "r2", kind: "ready", text: "x", artifact: "https://example.com/runs/42/report" } } }]; });
   await block.locator(".ev .path", { hasText: "https://example.com/runs/42/report" }).waitFor();
   assert.equal(await block.locator(".ev a").count(), 0);
+  // No suggested reply, no key.
+  assert.equal(await block.locator(".suggested").count(), 0);
+  assert.deepEqual(await block.locator(".block-acts button").allTextContents(), ["Mark read", "Later…"]);
 });
 
 check("Mark read on the card sends the same write as before and shows Undo; an unread session without a request gets a Mark read footer", async (page) => {
@@ -982,7 +1172,7 @@ check("workspace preview shows last resting outcome and recorded closure without
   reset([session("r", { dismissedRequestId: "old", ...attention("ready", "old", "Earlier handoff") }),
     session("b", { bucket: "archived", bucketChangedAt: 5, closure: "abandoned" })]);
   await open(page, "/#/preview/r");
-  await page.locator(".preview-headline", { hasText: "Earlier handoff" }).waitFor();
+  await factOf(page, "Outcome").getByText("Earlier handoff").waitFor();
   assert.equal(await page.locator(".preview-body .block, .preview-body .card-quiet").count(), 0);
   await page.goto(`${new URL(page.url()).origin}/#/preview/b`);
   await page.locator(".preview-body .card-lifecycle", { hasText: "Archived · Abandoned" }).waitFor();
@@ -992,7 +1182,7 @@ check("workspace preview shows last resting outcome and recorded closure without
 
 const handoffSession = (artifact, overrides) => session("a", { status: "waiting", title: "Price Engine Workflow", group: "records",
   context: { version: 1, updatedAt: 10, attention: { requestId: "ra", kind: "ready", title: "Owned chart now matches wanted chart",
-    text: "Owned charts show current asks.", recommendation: "Open Tainy – Data and try show all pressings.", artifact } }, ...overrides });
+    text: "Owned charts show current asks.", recommendation: "Open Tainy – Data and try show all pressings.", reply: "Show me all pressings.", artifact } }, ...overrides });
 
 check("handoff evidence: real separate tab from passive split, phone and chat; stale and unsafe destinations", async (page) => {
   const site = `http://127.0.0.1:${serverPort}/records?chart=owned`;
@@ -1149,7 +1339,7 @@ check("desktop handoff keeps its actions with the request, folds a finished list
     items: ["Keep ticket names", "Preserve progress", "Show the latest reply", "Check the result"].map((text) => ({ state: "done", text })) };
   reset([session("a", { status: "waiting", title: "Rules Hub Review", group: "hub",
     context: { version: 1, updatedAt: 1, attention: { requestId: "ready-a", kind: "ready", title: "Review complete: all four findings fixed",
-      text: "The final review found no remaining issues.", recommendation: "Run /reflect to update the docs.", artifact: "https://example.org/review" } },
+      text: "The final review found no remaining issues.", recommendation: "Run /reflect to update the docs.", reply: "Yes, update the docs.", artifact: "https://example.org/review" } },
     workflow: { steps: [{ id: "review", short: "RV" }, { id: "reflect", short: "RF" }], activeIndex: 0, currentStepComplete: true, updatedAt: 1, lens: { list } } })]);
   world.skills = [{ name: "reflect", description: "" }];
   await page.setViewportSize(WIDE_1200);
@@ -1214,8 +1404,10 @@ check("preview desktop holds the selected request, shows bounded context and nev
   assert.equal(await pane.getByLabel("Reply").inputValue(), "checking");
   assert.deepEqual(world.reads, [], "bounded refresh never loads history");
   await pane.getByRole("button", { name: "Send", exact: true }).click();
-  await pane.locator(".band-name", { hasText: "Other handoff" }).waitFor();
-  await pane.locator(".receipt", { hasText: "Price Engine Workflow · Accepted" }).waitFor();
+  // A reply never moves the reader.
+  await pane.locator(".receipt", { hasText: /^Accepted/u }).waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await pane.locator(".band-name").textContent(), "Price Engine Workflow");
   assert.deepEqual(sends(), ["send:a:send:checking"]);
   assert.deepEqual(world.opens, []);
 });
@@ -1343,6 +1535,108 @@ check("preview tickets mark a stalled step and a waiting runner, and fit a phone
   }
 });
 
+check("ticket map keeps the parent's request, ticket identity and exact runner across refresh and Back", async (page) => {
+  for (const width of [340, 1440]) {
+    const ago = (minutes) => Date.now() - minutes * 60_000;
+    const tickets = [
+      { id: "map-001", title: "Base map", state: "committed", commit: "a112fee", since: ago(80) },
+      { id: "map-002", title: "Place labels", state: "running", step: "RV", since: ago(51) },
+      { id: "map-003", title: "Import shoreline", state: "parked", blocker: "Missing survey", step: "EX", since: ago(15) },
+      { id: "map-004", title: "Publish tiles", state: "running", step: "QA", since: ago(8) },
+      { id: "map-005", title: "Road colours", state: "running", step: "EX", since: ago(2) },
+      { id: "map-006", title: "Release notes", state: "queued", since: ago(60) },
+    ];
+    const run = { label: "RUN", tickets, stepOrder: ["PL", "EX", "RV", "CM"], nodes: [], pr: { label: "#82", state: "checks-failed" } };
+    const runner = (id, ticketId, status) => session(id, { parentId: "atlas", kind: "subagent", status, agentName: "ticket-runner",
+      workflow: { steps: [{ id: "execute", short: "EX", label: "Execute" }], activeIndex: 0, updatedAt: ago(20), ticketId, lens: { doing: "Checking contrast" } } });
+    reset([session("atlas", { title: "Atlas", ...attention("blocked", "r1", "Choose a survey"), status: "waiting",
+      orchestration: { ticketIds: tickets.map(t => t.id) }, lens: { run } }), runner("broken", "map-004", "error"), runner("roads", "map-005", "running")]);
+    world.bridges.set("roads", "inst-roads");
+    say("roads", "assistant", "Roads have enough contrast.");
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, width > 340 ? "/" : "/#/preview/atlas");
+    const preview = page.locator(".preview-run");
+    await preview.waitFor();
+    assert.match(await page.locator(".preview-body").innerText(), /Choose a survey[\s\S]*1\/6 committed/);
+    assert.match(await preview.innerText(), /EX 1.*RV 1/);
+    assert.match(await preview.innerText(), /Problems[\s\S]*Missing survey[\s\S]*Failed[\s\S]*Slow[\s\S]*Place labels/);
+    assert.doesNotMatch(await preview.innerText(), /Road colours|Release notes/);
+    if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}-summary-${width}.png` });
+    await preview.getByText("View ticket map").click();
+    const rows = preview.locator(".ticket-row");
+    const selected = preview.locator('.ticket-row[aria-expanded="true"]');
+    assert.deepEqual(await rows.evaluateAll(nodes => nodes.map(el => el.dataset.ticket)), ["map-002", "map-003", "map-004", "map-005"]);
+    assert.equal(await preview.locator(".ticket-steps").first().isVisible(), width > 340);
+    assert.match(await rows.nth(2).innerText(), /QA/);
+    if (width > 340) assert.deepEqual(await rows.first().locator(".ticket-steps > span").allTextContents(), ["", "", nerd.activeStep, ""]);
+    else assert.match(await rows.first().innerText(), /RV/);
+    await rows.first().click();
+    await page.keyboard.press("j");
+    assert.equal(await selected.getAttribute("data-ticket"), "map-003");
+    await page.keyboard.press("n");
+    assert.equal(await selected.getAttribute("data-ticket"), "map-004");
+    await page.keyboard.press("j");
+    assert.match(await preview.locator(".ticket-info").innerText(), /Checking contrast/);
+    if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}-map-${width}.png` });
+    await preview.getByRole("button", { name: /Committed/ }).click();
+    await preview.getByRole("button", { name: /Queued/ }).click();
+    await rows.first().click();
+    assert.match(await preview.locator(".ticket-info").innerText(), /a112fee/);
+    await rows.nth(4).click();
+    change(() => { tickets[4].title = "Street colours"; tickets.reverse(); world.sessions[0].updatedAt++; });
+    await selected.getByText("Street colours").waitFor();
+    assert.equal(await selected.getAttribute("data-ticket"), "map-005");
+    assert.equal(await preview.evaluate(el => el.scrollWidth > el.clientWidth), false);
+    await preview.getByText("Open runner").click();
+    await page.waitForURL("**/#/s/atlas/a/roads");
+    await page.getByRole("article").getByText("Roads have enough contrast.").waitFor();
+    assert.equal(await page.getByLabel("Reply").count(), 0);
+    if (width > 340) change(() => world.sessions.unshift(session("other", { status: "waiting", lastActivityAt: Date.now(), ...attention("question", "new", "Another request") })));
+    await page.locator(".back.up").click();
+    await selected.getByText("Street colours").waitFor();
+    assert.equal(await rows.count(), 6);
+    assert.ok(await selected.evaluate(el => el === document.activeElement));
+    await page.keyboard.press("Escape");
+    await preview.getByText("View ticket map").waitFor();
+    await page.getByLabel("Reply").fill("Use the latest survey");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await assertSoon(() => assert.deepEqual(sends(), ["send:atlas:send:Use the latest survey"]));
+    assert.deepEqual(world.opens, []);
+  }
+});
+
+check("ticket map scrolls between the band and dock and follows a ticket into Committed", async (page) => {
+  const tickets = Array.from({ length: 24 }, (_, i) => ({ id: `big-${i}`, title: `Zone ${i}`, state: "running", step: i % 2 ? "EX" : "RV", since: Date.now() }));
+  reset([session("a", { status: "waiting", ...attention("question", "r1", "Which layout?"), orchestration: { ticketIds: tickets.map(t => t.id) },
+    lens: { run: { label: "RUN", tickets, stepOrder: ["EX", "RV"], nodes: [] } } }), session("old", { parentId: "a", kind: "subagent", status: "stopped",
+    workflow: { ...FLOW(1), ticketId: "big-21" } })]);
+  world.pending.set("a", [QUESTION]);
+  await page.setViewportSize({ width: 340, height: 700 });
+  await open(page, "/#/preview/a");
+  const preview = page.locator(".preview-run");
+  const answer = page.getByRole("radio", { name: /Bubbles/ });
+  await answer.check();
+  assert.match(await preview.innerText(), /EX 12.*RV 12/);
+  await preview.getByText("View ticket map").click();
+  await preview.locator(".ticket-row").first().click();
+  const selected = preview.locator('.ticket-row[aria-expanded="true"]');
+  for (const [key, n] of [["j", 21], ["k", 20]]) {
+    for (let i = 0; i < n; i++) await page.keyboard.press(key);
+    assert.equal(await selected.evaluate(el => el === document.activeElement && el.getBoundingClientRect().top >= document.querySelector(".preview-band").getBoundingClientRect().bottom
+      && el.getBoundingClientRect().bottom <= document.querySelector(".preview-dock").getBoundingClientRect().top), true, key);
+    if (key === "j") {
+      assert.match(await preview.locator(".ticket-info").innerText(), /Runner stopped/);
+      assert.equal(await preview.getByText("Open runner").count(), 0);
+    }
+  }
+  change(() => { Object.assign(tickets[1], { state: "committed", commit: "df234ac" }); world.sessions[0].updatedAt++; });
+  await preview.locator(".ticket-info").getByText(/df234ac/).waitFor();
+  assert.equal(await selected.getAttribute("data-ticket"), "big-1");
+  await preview.getByRole("button", { name: /^Committed \(1\)/ }).click();
+  assert.equal(await preview.locator(".ticket-row").count(), 23);
+  assert.equal(await answer.isChecked(), true);
+});
+
 check("preview keeps an answer, highlights planning and prioritizes a blocker", async (page) => {
   const progress = { goal: "Explain the view", done: "Compared screenshots", next: "Try closing the legend", updatedAt: 1 };
   reset([session("a", { context: { version: 1, updatedAt: 1, progress } })]);
@@ -1354,7 +1648,7 @@ check("preview keeps an answer, highlights planning and prioritizes a blocker", 
   change(() => { Object.assign(world.sessions[0], { status: "running", workflow: { ...FLOW(0), lens: { doing: "Writing plan",
     stages: [{ label: "inspect", state: "done" }, { label: "draft", state: "active" }] } } }); });
   await factOf(page, "Doing").getByText("Writing plan").waitFor();
-  assert.match(await factOf(page, "Step").innerText(), /^1 of /);
+  assert.match(await factOf(page, "Now").innerText(), /Step 1 of /);
   assert.match(await body.innerText(), /covers the pier/, "a working agent's own words stay open");
   assert.doesNotMatch(await body.innerText(), /inspect/);
   change(() => { world.sessions[0] = session("a", { status: "waiting", ...attention("blocked", "r1", "Missing phone view") }); });
@@ -1384,17 +1678,22 @@ check("preview phone keeps the reading position through a failed bridge poll and
   assert.equal(await page.evaluate(() => window.scrollY), y);
 });
 
-check("preview phone Back and Conversation are distinct and the composer advances without opening the destination", async (page) => {
+check("preview phone Back and Conversation are distinct and a reply stays without opening the session", async (page) => {
   reset([session("a", { title: "First", status: "waiting", lastActivityAt: 20, ...attention("ready", "ra", "First done") }),
     session("b", { title: "Second", status: "waiting", lastActivityAt: 10, ...attention("ready", "rb", "Second done") })]);
   await open(page);
-  // Next request enters the queue: an accepted reply there advances.
+  // Also when Next request led here, an accepted reply stays; Mark read moves on.
   await page.getByRole("button", { name: /^Next request/u }).click();
   await assertSoon(async () => assert.equal(await hashOf(page), "#/preview/a"));
   await page.getByRole("button", { name: "Conversation" }).waitFor();
   assert.deepEqual(world.opens, [], "preview is not an open");
   await page.getByLabel("Reply").fill("looks good");
   await page.getByRole("button", { name: "Send", exact: true }).click();
+  await page.getByText(/^Accepted/u).waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await hashOf(page), "#/preview/a");
+  await blurReply(page);
+  await markReadKey(page).click();
   await assertSoon(async () => assert.equal(await hashOf(page), "#/preview/b"));
   assert.deepEqual(sends(), ["send:a:send:looks good"]);
   assert.deepEqual(world.opens, [], "advance selects a preview");
@@ -1529,7 +1828,7 @@ check("after Mark read the next request opens, with the receipt and Undo bound t
   assert.equal(await hashOf(page), "#/preview/b");
 });
 
-check("after Send answers or an accepted reply the next request opens, also when the snapshot is late", async (page) => {
+check("after Send answers the next request opens, also when the snapshot is late; an accepted reply stays", async (page) => {
   // The request stays in the snapshot after the answer: the page must not reopen it, nor lose the receipt.
   reset([ASK("q", "Asker"), session("r", { status: "waiting", ...attention("ready", "rr", "Plan is ready") })]);
   world.pending.set("q", [QUESTION]);
@@ -1542,12 +1841,13 @@ check("after Send answers or an accepted reply the next request opens, also when
   change(() => { world.sessions = world.sessions.map((row) => row.id === "q" ? { ...row, context: undefined } : row); });
   await rowOf(page, "Asker").waitFor({ state: "detached" }).catch(() => {});
   await page.locator(".dock .receipt", { hasText: "Asker · Accepted · Transcript" }).waitFor();
-  // A reply to a session with a request: back to the first one, which asks again.
+  // A reply to a session with a request stays there, though another asks again.
   change(() => { world.sessions = [ASK("q", "Asker", attention("question", "r-q2", "Again?")), ...world.sessions.filter((row) => row.id !== "q")]; });
   await reply(page).fill("go ahead");
   await page.getByRole("button", { name: "Send", exact: true }).click();
-  await page.waitForURL(/#\/preview\/q$/u);
-  await page.locator(".dock .receipt", { hasText: "Session r · Accepted" }).waitFor();
+  await page.locator(".dock .receipt", { hasText: /^Accepted/u }).waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await hashOf(page), "#/preview/r");
   assert.deepEqual(sends(), ["send:r:send:go ahead"]);
   // A reply to a session without a request stays put.
   reset([session("a"), session("r", { status: "waiting", ...attention("ready", "rr", "Plan is ready") })]);
@@ -1634,7 +1934,7 @@ check("a refused or unknown answer keeps the choices; a second questionnaire and
   // A new question in the same session, under a new request: it appears.
   change(() => { world.sessions = world.sessions.map((row) => row.id === "q" ? ASK("q", "Asker", attention("question", "r-q-new", "Again?")) : row); });
   world.pending.set("q", [ONE_Q("q2"), ONE_Q("q3", "Again")]);
-  await page.locator("#app").getByRole("button", { name: /Another questionnaire/u }).click();
+  await page.locator("#app").getByRole("button", { name: /Also open/u }).click();
   await form.getByText("Question for q3").waitFor();
   assert.equal(answers().length, 1);
 });
@@ -1765,7 +2065,7 @@ check("a preview that stays after an answer or Mark read keeps its content, neve
     await markReadKey(page).click();
     await page.locator("#app .receipt", { hasText: /^Marked read/u }).waitFor();
     await page.waitForTimeout(500);
-    assert.deepEqual((await frames()).filter((frame) => !frame.includes("preview-headline")), [], `${viewport.width} Mark read`);
+    assert.deepEqual((await frames()).filter((frame) => !/preview-headline|timeline/u.test(frame)), [], `${viewport.width} Mark read`);
     reset([ASK("q", "Asker", { lastActivityAt: 40 }), ...QUEUE()]);
     world.undoable = true;
     world.pending.set("q", [QUESTION]);
@@ -1908,11 +2208,16 @@ check("queue intent survives reload, Back and Conversation; picking the open ses
   await page.reload();
   await markReadKey(page).waitFor();
   assert.equal(await queuedNow(page), true, "reload keeps it");
-  // Conversation from the queue's preview keeps it: a reply there advances.
+  // Conversation from the queue's preview keeps it: a reply there stays, Mark read advances.
   await page.locator("#app").getByRole("button", { name: "Conversation" }).click();
   await page.waitForURL(/#\/s\/a$/u);
   await reply(page).fill("go on");
   await page.getByRole("button", { name: "Send", exact: true }).click();
+  await page.getByText(/^Accepted/u).waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await hashOf(page), "#/s/a");
+  await blurReply(page);
+  await page.locator(".block").getByRole("button", { name: "Mark read" }).click();
   await page.waitForURL(/#\/preview\/b$/u);
   // Conversation from a picked preview does not.
   await page.goto(`${base}/#/`);
@@ -3267,22 +3572,23 @@ check("an answered question is one block: the question once, your choice and not
   await block.waitFor();
   assert.equal(await page.locator(".turn.is-question, .turn.is-answer").count(), 0);
   assert.equal(await page.getByText("Which layout?").count(), 1);
-  const [first, parts, typed] = [0, 1, 2].map((at) => block.locator(".ex").nth(at));
+  const [first, parts, typed] = [0, 1, 2].map((at) => block.locator(".ex-more").nth(at));
   assert.deepEqual(await first.locator(".ex-picked .ex-label").allTextContents(), ["Bubbles"]);
-  await first.getByText("Messenger style").waitFor();
-  await first.getByText("Note: only on phones").waitFor();
+  assert.equal(await first.getByText("Messenger style").isVisible(), false, "chosen description folded too");
+  await first.getByText("only on phones", { exact: true }).waitFor();
   assert.equal(await first.getByText("Full width").isVisible(), false);
   const more = first.locator("summary");
-  assert.equal(await more.innerText().then((text) => text.replace(/[^\w ]/gu, "").trim()), "1 other option");
+  assert.match(await more.innerText(), /Bubbles/u);
   assert.ok((await more.boundingBox()).height >= 44);
   await more.click();
-  assert.deepEqual(await first.locator(".ex-options .ex-label").allTextContents(), ["Transcript"], "only what was not chosen");
+  assert.deepEqual(await first.locator(".ex-options .ex-label").allTextContents(), ["Transcript", "Bubbles"]);
+  await first.getByText("Messenger style").waitFor();
   await first.getByText("Full width").waitFor();
   // A poll keeps it open.
   await page.waitForTimeout(1_800);
   assert.equal(await first.getByText("Full width").isVisible(), true);
   assert.deepEqual(await parts.locator(".ex-picked .ex-label").allTextContents(), ["Transcript", "Bubbles"]);
-  assert.equal(await parts.locator("summary").count(), 0);
+  assert.equal(await parts.locator("summary").count(), 1, "descriptions available even when every option was chosen");
   assert.deepEqual(await typed.locator(".ex-picked .ex-label").allTextContents(), ["Keep *my* words"]);
   // The marker is read as a small mark, only among the opened options.
   asked("a", "call-2", [MARKED.params.questions[0]], { cancelled: false, answers: [{ questionIndex: 0, question: "Which approach?", kind: "option", answer: MARKED.params.questions[0].options[0].label }] });
@@ -3298,6 +3604,36 @@ check("an answered question is one block: the question once, your choice and not
   assert.ok(await block.evaluate((el) => el.scrollWidth <= el.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth));
 });
 
+check("an answer disclosure toggles by keyboard without stealing its question's link", async (page) => {
+  reset([session("a")]);
+  const question = "Use [the guide](https://example.com/guide)?";
+  asked("a", "links", [{ ...LAYOUT_Q, question }], chose({ question }));
+  await openChat(page);
+  const fold = page.locator(".ex-more"), summary = fold.locator("summary");
+  await summary.press("Space");
+  await fold.getByText("Full width").waitFor();
+  await summary.press("Enter");
+  assert.equal(await fold.getByText("Full width").isVisible(), false);
+  await page.keyboard.press("Tab");
+  const link = fold.getByRole("link", { name: "the guide" });
+  assert.ok(await link.evaluate((a) => document.activeElement === a));
+  await link.evaluate((a) => a.addEventListener("click", (event) => event.preventDefault(), { once: true }));
+  await link.press("Enter");
+  assert.equal(await fold.evaluate((el) => el.open), false);
+});
+
+check("a partial questionnaire distinguishes missing answers, typed additions and empty selections", async (page) => {
+  reset([session("a")]);
+  const parts = { ...LAYOUT_Q, multiSelect: true, question: "Which parts?" };
+  asked("a", "partial", [LAYOUT_Q, parts, { ...parts, question: "Other parts?" }], { cancelled: false, globalNote: "Before Friday", answers: [
+    { questionIndex: 1, question: parts.question, kind: "multi", selected: [], answer: null },
+    { questionIndex: 2, question: "Other parts?", kind: "multi", selected: ["Bubbles"], answer: "and *notes*" }] });
+  await openChat(page);
+  const record = page.locator(".is-exchange");
+  await record.waitFor();
+  assert.match(await record.innerText(), /2 of 3 answered.*Not answered.*No options selected.*Bubbles.*and \*notes\*.*Before Friday/su);
+});
+
 check("a cancelled question says so, and an older bridge keeps the question and the answer", async (page) => {
   reset([session("a")]);
   say("a", "user", "Start");
@@ -3305,11 +3641,17 @@ check("a cancelled question says so, and an older bridge keeps the question and 
   await openChat(page);
   await page.locator(".turn.is-exchange").getByText("Cancelled without an answer").waitFor();
   assert.equal(await page.locator(".ex-picked").count(), 0);
+  assert.equal(await page.getByText("Which layout?").isVisible(), false);
+  await page.locator(".is-exchange summary").click();
+  await page.getByText("Which layout?").waitFor();
   reset([session("a")]);
   world.extraItems = [{ id: "q", role: "question", text: "Which layout?\n1. Transcript — Full width", toolCallId: "call-1" }, { id: "r", role: "answer", text: "Which layout?\nBubbles" }];
   await page.reload();
   await page.locator(".turn.is-answer").waitFor();
   assert.equal(await page.locator(".turn.is-question").count(), 1);
+  assert.doesNotMatch(await page.locator(".is-question").innerText(), /Full width|restarted/u);
+  await page.locator(".is-question summary").click();
+  assert.match(await page.locator(".is-question").innerText(), /Full width/u);
 });
 
 check("a question answered in the terminal never shows as a form and a block at once", async (page) => {
@@ -3955,7 +4297,7 @@ for (const [where, viewport] of [["a phone", VIEWPORT], ["a desktop", { width: 1
       assert.ok(end <= dock + 1 && (Math.abs(top - was) <= 1 || top < was && Math.abs(end - dock) <= 1), `${text} opened: ${JSON.stringify({ end, dock, top, was })}`);
     });
   }
-  assert.match(await running.textContent(), /Still running/u);
+  assert.match(await running.textContent(), /No result yet/u);
   const read = callOf(p, "step 5").locator(".call-text");
   await read.evaluate((el) => { el.scrollTop = 200; const range = document.createRange(); range.selectNodeContents(el); getSelection().removeAllRanges(); getSelection().addRange(range); el.hubMark = true; });
   const chosen = await p.evaluate(() => getSelection().toString().length);
@@ -4052,7 +4394,7 @@ check("timeline: a branch that shares the turn, an answer that arrives while fol
   await openGroups(page);
   const press = async (text) => { const head = callOf(page, text).locator(".call-head"); await head.scrollIntoViewIfNeeded(); await head.click(); };
   await press("slow test");
-  await callOf(page, "slow test").getByText("Still running").waitFor();
+  await callOf(page, "slow test").getByText("No result yet").waitFor();
   await press("first test");
   const box = callOf(page, "first test").locator(".call-text");
   await callOf(page, "first test").getByRole("button", { name: "Show all of Output" }).click();
@@ -4131,6 +4473,9 @@ check("timeline: output with markup, long lines and binary text stays text insid
 check("timeline: with enlarged text nothing is cut off sideways, keys keep 44px on touch, and the keyboard opens a call", async (page) => {
   reset([session("a")]);
   timeline("a");
+  const { message } = work("a", "", [["a_tool_with_a_long_name", { query: "x" }, null]]);
+  world.toolsSoFar.set(message.content[0].id, { at: Date.now() - 4_320_000 });
+  change(() => { world.sessions = [session("a", { status: "running" })]; });
   for (const width of [390, 820, 1440]) await withPage(page, { viewport: { width, height: 900 }, hasTouch: width < 1000, isMobile: width < 1000 }, async (p) => {
     await open(p, "/#/s/a");
     await p.evaluate(() => { document.documentElement.style.fontSize = "150%"; });
@@ -4140,11 +4485,59 @@ check("timeline: with enlarged text nothing is cut off sideways, keys keep 44px 
     await p.keyboard.press("Enter");
     await callOf(p, "npm test -- fork").locator(".call-part").first().waitFor();
     assert.equal(await head.evaluate((el) => el === document.activeElement), true, "focus stays on the call");
-    const wide = await p.evaluate(() => [...document.querySelectorAll(".transcript :is(.call-head, .call-bar, .call-text, .call-result, .turn-line, .turn-all)")].filter((el) => { const box = el.getBoundingClientRect(); return box.right > innerWidth || el.matches(".call-text") && el.scrollWidth > el.clientWidth + 1; }).map((el) => el.className));
+    // A phone's own `innerWidth` grows with what is too wide.
+    const wide = await p.evaluate((screen) => [...document.querySelectorAll(".transcript :is(.call-head, .call-bar, .call-text, .call-result, .turn-chev, .turn-line, .turn-all)")].filter((el) => { const box = el.getBoundingClientRect(); return box.right > screen || el.matches(".call-text") && el.scrollWidth > el.clientWidth + 1; }).map((el) => el.className), width);
     assert.deepEqual(wide, [], `at ${width}`);
     if (width < 1000) for (const height of await p.locator(".turn-head, .call-head, .call-bar .link-btn:not([hidden]), .turn-all").evaluateAll((all) => all.map((el) => el.getBoundingClientRect().height))) assert.ok(height >= 44, `${height} at ${width}`);
     if (process.env.SHOTS) await p.screenshot({ path: join(process.env.SHOTS, `timeline-large-${width}.png`) });
   });
+});
+
+check("timeline: calls that run together each count their own time in place, for a session and a subagent", async (page) => {
+  for (const [id, path] of [["a", "/#/s/a"], ["kid", "/#/s/a/a/kid"]]) for (const viewport of [VIEWPORT, { width: 1440, height: 900 }]) {
+    const now = Date.now();
+    reset([session("a", { title: "Release checks", status: "running", activity: { current: { tool: "bash", detail: "npm run package:check", at: now - 4_000 }, calls: 3 } }),
+      ...id === "kid" ? [session("kid", { kind: "subagent", parentId: "a", agentName: "scout", taskPreview: "Run the checks", status: "running", piSessionId: undefined, interaction: undefined, activity: { current: { tool: "bash", detail: "npm run package:check", at: now - 4_000 } } })] : []]);
+    if (id === "kid") world.bridges.set("kid", "inst-kid");
+    say(id, "user", "Run the release checks", now - 80_000);
+    const long = `npm test -- ${"--only a-long-name-of-a-check ".repeat(8)}`;
+    const entry = work(id, "Both checks can run at once.", [["read", { path: "/repo/src/core/turn.ts" }, { text: "x" }], ["bash", { command: long }, null], ["bash", { command: "npm run package:check" }, null], ["bash", { command: "npm run lint" }, null]], now - 72_000);
+    const [, first, second] = entry.message.content.filter((block) => block.type === "toolCall").map((block) => block.id);
+    world.toolsSoFar.set(first, { at: now - 55_000 }).set(second, { at: now - 4_000 });
+    await withPage(page, { viewport }, async (p) => {
+      await open(p, path);
+      if (id === "kid") await openHelperChat(p);
+      await openGroups(p);
+      const result = (text) => callOf(p, text).locator(".call-result");
+      await result("npm test").waitFor();
+      assert.match(await result("npm test").textContent(), /^Running \d+s$/u);
+      assert.match(await result("package:check").textContent(), /^Running \d+s$/u);
+      assert.equal(await result("lint").textContent(), "Running", "an unknown start has no time");
+      // Open, the command wraps: a wider time must not wrap it anew.
+      await callOf(p, "npm test").locator(".call-head").click();
+      await callOf(p, "npm test").locator(".call-note:not([role])").waitFor();
+      const node = await result("npm test").elementHandle();
+      const places = () => p.evaluate(() => [...document.querySelectorAll(".call :is(.tool-name, .tool-detail, .turn-chev)")].map((el) => { const box = el.getBoundingClientRect(); return [box.x, box.y + scrollY, box.width, box.height].map(Math.round); }));
+      const [before, reads] = [await places(), world.reads.length];
+      await p.waitForFunction(() => /^Running 1m \ds$/u.test(document.querySelectorAll(".call-result.running")[0].textContent) && /^Running 1\ds$/u.test(document.querySelectorAll(".call-result.running")[1].textContent), undefined, { timeout: 20_000 });
+      assert.deepEqual(await places(), before, "nothing else on the lines moves");
+      const later = world.reads.slice(reads);
+      assert.ok(later.length && later.every((read) => read.result.unchanged), "the page's clock moves it: every poll said unchanged");
+      assert.equal(await node.evaluate((el) => el.isConnected), true, "in place");
+      if (process.env.SHOTS && id === "a") { await callOf(p, "npm test").locator(".call-head").click(); await p.waitForTimeout(300); await p.screenshot({ path: join(process.env.SHOTS, `running-calls-${viewport.width}.png`) }); }
+      // It ended, but Pi records its result only when the last call beside it ends.
+      const row = await callOf(p, "npm test").elementHandle();
+      world.toolsSoFar.set(first, { ms: 61_000 });
+      await assertSoon(async () => assert.equal(await result("npm test").textContent(), "1m 1s"), 6_000);
+      assert.equal(await result("npm test").evaluate((el) => el.className), "call-result", "neither running nor a success yet");
+      ended(id, first, "bash", { text: "ok" });
+      await callOf(p, "npm test").locator(".call-result.done").waitFor({ timeout: 6_000 });
+      assert.equal(await row.evaluate((el) => el.isConnected), true, "the same line");
+      assert.match(await result("package:check").textContent(), /^Running \d+s$/u, "the other goes on");
+      change(() => { world.sessions = world.sessions.map((row) => ({ ...row, status: "idle", activity: undefined })); });
+      await assertSoon(async () => assert.equal(await result("package:check").textContent(), "No result"));
+    });
+  }
 });
 
 /** A run in the middle of a build session, as an agent works: notes with their calls, one failure, a call in flight. */
@@ -4512,7 +4905,7 @@ check("live text: the top of a helper's page shows its words as they are written
   work("kid", "Live line 1", [["bash", { command: "npm test" }, null]]).message.timestamp = 1;
   world.sessions = [session("a", { status: "running" }), kid({ activity: { current: { tool: "bash", detail: "npm test", at: 1 }, recent: [{ tool: "read", detail: "a.ts", at: 1 }], calls: 2 } })];
   await cursorGone(page);
-  await helperField(page, "Running").locator(".live", { hasText: "npm test" }).waitFor({ timeout: 4_000 });
+  await helperField(page, "Now").locator(".live", { hasText: "npm test" }).waitFor({ timeout: 4_000 });
   await said.getByText("Live line 1").waitFor();
   assert.equal(await page.evaluate(() => scrollY), 0);
 });
@@ -4810,7 +5203,7 @@ for (const [width, height] of [[390, 844], [820, 1180], [1440, 900]]) check(`a p
   work("a", "Waiting for its review.", [["tmux_subagent", { action: "wait" }, null]]);
   await open(p);
   const line = rowOf(p, "Checkout").locator(".status-line").first();
-  await line.getByText("Waiting critic · read src/cart.ts").waitFor();
+  await line.getByText("Waiting for critic · read src/cart.ts").waitFor();
   assert.equal(await line.locator(".request, .fault").count(), 0, "a state, not a request");
   await open(p, "/#/preview/a");
   const state = (word) => p.locator(".preview-readout .ro-state").filter({ hasText: new RegExp(`${word}$`, "u") });
@@ -4834,16 +5227,16 @@ for (const [width, height] of [[390, 844], [820, 1180], [1440, 900]]) check(`a p
   await p.locator(".readout .ro-state", { hasText: "Working" }).waitFor();
   show({ status: "idle" }, critic);
   await p.locator(".readout .ro-state", { hasText: "Waiting for subagent" }).waitFor();
-  // A workflow parent keeps its step's name on the row; the wait takes the place of the nodes.
+  // A wait reads the same with a workflow step: it takes the place of the step's name and nodes, and the title names the step.
   show({ status: "idle", workflow: { ...WORKFLOW, lens: { stages: [{ label: "Types", state: "active" }] } } }, critic);
   await open(p);
   const named = rowOf(p, "Checkout").locator(".status-line").first();
   await named.getByText("Waiting for critic").waitFor();
-  assert.deepEqual([await named.locator(".step-name").count(), await named.locator(".step-nodes").count()], [1, 0]);
+  assert.deepEqual([await named.locator(".step-name").count(), await named.locator(".step-nodes").count()], [0, 0]);
   // The producer's own label where it gives one; its short name only without.
-  assert.equal(await named.locator(".step-name").textContent(), "exe");
+  assert.equal(await rowOf(p, "Checkout").locator(".head .step").textContent(), "exe");
   show({ status: "idle", workflow: { steps: STEPS_PEX, activeIndex: 1, updatedAt: 1, lens: { stages: [{ label: "Types", state: "active" }] } } }, critic);
-  await named.locator(".step-name", { hasText: /^Execute$/u }).waitFor();
+  await rowOf(p, "Checkout").locator(".head .step", { hasText: /^Execute$/u }).waitFor();
 }));
 
 check("room held after a fold closes near the end never stops a scroll, and goes once the reader is above it", async (page) => {
@@ -4924,9 +5317,9 @@ check("live activity: the overview shows the call in flight, waiting for the mod
   reset([session("a", { status: "running", workflow: lens, activity })]);
   await open(page, "/#/preview/a");
   await factOf(page, "Doing").getByText("Writing checks").waitFor();
-  assert.match(await factOf(page, "Running").innerText(), /^npm test\s+\d+d$/);
+  assert.match(await factOf(page, "Now").innerText(), /^Running npm test\s+\d+d/);
   change(() => { world.sessions = [session("a", { status: "running", workflow: lens, activity: { ...activity, current: { tool: "read", detail: "a.ts", at: 2 } } })]; });
-  await factOf(page, "Running").getByText("read a.ts").waitFor({ timeout: 4_000 });
+  await factOf(page, "Now").getByText("read a.ts").waitFor({ timeout: 4_000 });
   change(() => { world.sessions = [session("a", { status: "running", workflow: lens, activity: { calls: 4 } })]; });
   await factOf(page, "Now").getByText("Waiting for the model", { exact: true }).waitFor({ timeout: 4_000 });
   world.pending.set("a", [QUESTION]);
@@ -4944,25 +5337,25 @@ check("overview: Commands holds the finished calls with their ages, stays open t
   reset([working("b.ts")]);
   await open(page, "/#/preview/a");
   const log = page.locator(".preview-commands .log-text");
-  await factOf(page, "Running").waitFor();
+  await factOf(page, "Now").waitFor();
   assert.equal(await log.count(), 0, "folded at rest");
   await unfoldIn(page, "Commands");
   assert.deepEqual(await log.allTextContents(), recent.map((call) => `${call.tool} ${call.detail}`));
   assert.match((await page.locator(".preview-commands .log-age").allTextContents()).join(" "), /^\ds \d+s 1\ds 2\ds 3\ds 4\ds$/);
   assert.equal(await page.locator(".preview-commands .live").count(), 0, "no finished call in the live tone");
   change(() => { world.sessions = [working("c.ts")]; });
-  await factOf(page, "Running").getByText("read c.ts").waitFor({ timeout: 4_000 });
+  await factOf(page, "Now").getByText("read c.ts").waitFor({ timeout: 4_000 });
   assert.equal(await log.count(), 6);
   change(() => { world.sessions = [session("a", { status: "waiting", workflow: lens, activity: { recent: recent.slice(0, 2) } })]; });
   await assertSoon(async () => assert.equal(await log.count(), 2));
-  assert.equal(await factOf(page, "Running").count(), 0);
+  assert.equal(await factOf(page, "Now").count(), 0);
   world.pending.set("a", [QUESTION]);
   change(() => { world.sessions = [session("a", { status: "waiting", workflow: lens, activity: { recent }, ...attention("question", "r1", "Which format?") })]; });
   await page.locator(".preview-body .qform").waitFor();
   await assertSoon(async () => assert.deepEqual(await foldKeys(page), ["Details"]));
 });
 
-check("overview: your last prompt is a fact while the agent works, four lines at most, comes before a question, and is left out when it repeats the page", async (page) => {
+check("overview: your last prompt is a fact while the agent works, four lines at most, comes after a question, and is left out when it repeats the page", async (page) => {
   const goal = { context: { version: 1, updatedAt: 10, ticket: { id: "shop-042", subtitle: "Guest checkout for mobile shoppers" } } };
   const long = "Add guest checkout. Validate the address before payment, and keep the cart if payment fails. ".repeat(3).trim().slice(0, 160) + "…";
   reset([session("a", { status: "running", ...goal, activity: { current: { tool: "bash", detail: "npm test", at: Date.now() } } })]);
@@ -4973,15 +5366,16 @@ check("overview: your last prompt is a fact while the agent works, four lines at
     const prompt = factOf(page, "You");
     await prompt.waitFor();
     assert.equal(await prompt.locator(".prompt-text").textContent(), long);
-    // After the goal and the running call; four lines at most.
+    // After the goal and before the running call; four lines at most.
     const box = await prompt.evaluate((el) => {
       const goalEl = document.querySelector(".preview-body .preview-goal");
       const run = document.querySelector(".run-line");
-      const lines = Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight));
-      return { lines, afterGoal: goalEl.getBoundingClientRect().bottom <= el.getBoundingClientRect().top, afterRun: run.getBoundingClientRect().bottom <= el.getBoundingClientRect().top };
+      const text = el.querySelector(".prompt-text");
+      const lines = Math.round(text.getBoundingClientRect().height / parseFloat(getComputedStyle(text).lineHeight));
+      return { lines, afterGoal: goalEl.getBoundingClientRect().bottom <= el.getBoundingClientRect().top, beforeRun: run.getBoundingClientRect().top >= el.getBoundingClientRect().bottom };
     });
     assert.ok(box.lines <= 4, `four lines at ${width}: ${JSON.stringify(box)}`);
-    assert.ok(box.afterGoal && box.afterRun, `order at ${width}: ${JSON.stringify(box)}`);
+    assert.ok(box.afterGoal && box.beforeRun, `order at ${width}: ${JSON.stringify(box)}`);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll at ${width}`);
   }
   // A repeat of the goal, ignoring case, spacing and closing punctuation, is hidden; added words are not a repeat.
@@ -4991,21 +5385,25 @@ check("overview: your last prompt is a fact while the agent works, four lines at
   world.prompts.set("a", "Guest checkout for mobile shoppers, and keep the cart");
   change(() => { world.sessions = [...world.sessions]; });
   await factOf(page, "You").getByText("keep the cart").waitFor({ timeout: 4_000 });
-  // With a question, what you asked for leads to it.
+  // The question leads; your previous prompt follows it with the same age as in the timeline.
+  world.spoken.add("a");
+  say("a", "user", world.prompts.get("a"), Date.now() - 3 * MIN - 5_000);
+  world.prompts.delete("a");
   world.pending.set("a", [QUESTION]);
   change(() => { world.sessions = [session("a", { status: "waiting", ...goal, ...attention("question", "r1", "Which format?") })]; });
   for (const width of [390, 820, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await page.locator(".preview-body .qform").waitFor();
-    await factOf(page, "You").waitFor();
+    await factOf(page, "You").getByText("3m ago", { exact: true }).waitFor();
     const order = await page.evaluate(() => {
       const request = document.querySelector(".preview-body .block").getBoundingClientRect();
       const prompt = document.querySelector(".preview-asked").getBoundingClientRect();
       return { request: request.top, prompt: prompt.top, visible: request.top < innerHeight / 2 };
     });
-    assert.ok(order.prompt < order.request && order.visible, `prompt first at ${width}: ${JSON.stringify(order)}`);
+    assert.ok(order.prompt > order.request && order.visible, `question first at ${width}: ${JSON.stringify(order)}`);
   }
   // A prompt that repeats the request is hidden; an older bridge sends none and nothing says so.
+  world.spoken.delete("a");
   world.prompts.set("a", "Which format?");
   change(() => { world.sessions = [...world.sessions]; });
   await assertSoon(async () => assert.equal(await factOf(page, "You").count(), 0));
@@ -5519,6 +5917,44 @@ check("the form answers by key: numbers choose without moving on, Enter moves on
     await wide.keyboard.press("Enter");
     await wide.locator("#app").getByText(/^Accepted/u).waitFor();
     assert.deepEqual(answers(), ['answer:ask:call-3:[{"questionIndex":0,"kind":"option","optionIndex":1},{"questionIndex":1,"kind":"multi","optionIndices":[1]},{"questionIndex":2,"kind":"custom","text":"Ship 2","notes":"keep it short"}]']);
+  });
+});
+
+check("answer fields keep the insertion point on multiline paste; Shift+Enter and composition do not commit", async (page) => {
+  reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") })]);
+  world.pending.set("ask", [QUESTION]);
+  await open(page, "/#/s/ask");
+  const form = page.locator(".qform");
+  await form.getByRole("button", { name: "Add a note" }).click();
+  for (const role of ["typed", "note"]) {
+    const field = form.locator(`[data-role=${role}]`);
+    await field.fill("Use please");
+    await field.evaluate((el) => el.setSelectionRange(4, 4));
+    await page.keyboard.insertText("one\ncolumn ");
+    await field.press("Shift+Enter");
+    await field.dispatchEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true });
+    await field.dispatchEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true, cancelable: true });
+    assert.deepEqual(await field.evaluate((el) => [el.value, el.selectionStart, document.activeElement === el]), ["Use one column please", 15, true]);
+  }
+  await page.keyboard.press("Enter");
+  assert.deepEqual(answers(), []);
+  await form.getByLabel("Type an answer").press("Enter");
+  await page.locator("#app .receipt", { hasText: /^Accepted/u }).waitFor();
+  assert.deepEqual(answers(), ['answer:ask:call-1:[{"questionIndex":0,"kind":"custom","text":"Use one column please","notes":"Use one column please"}]']);
+});
+
+check("Enter after leaving a complete form never submits the answer", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") })]);
+    world.pending.set("ask", [QUESTION]);
+    await open(wide, "/#/s/ask");
+    const choice = wide.locator(".qform").getByRole("radio").last();
+    await choice.check();
+    await choice.press("Escape");
+    await wide.keyboard.press("Enter");
+    await wide.waitForTimeout(150);
+    assert.deepEqual(answers(), []);
+    assert.ok(await choice.isChecked());
   });
 });
 
@@ -6875,6 +7311,11 @@ check("feedback: at rest the preview shows your last prompt, with a finished ans
   world.pending.set("a", [QUESTION]);
   await page.locator(".preview-body .qform").waitFor();
   await factOf(page, "You").waitFor();
+  await open(page, "/#/s/a");
+  await page.locator(".transcript .qform").waitFor();
+  assert.equal(await page.locator(".transcript .prompt-text, .transcript .preview-asked").count(), 0);
+  await open(page, "/#/preview/a");
+  await factOf(page, "You").waitFor();
   world.prompts.set("a", "which layout");
   await assertSoon(async () => assert.equal(await factOf(page, "You").count(), 0));
 });
@@ -6932,7 +7373,7 @@ check("the model panel shows the current model and four more, one effort strip, 
     assert.deepEqual(await panel(page).locator(".model-prov").allTextContents(), ["anthropic", "openai"]);
     assert.equal(await panel(page).getByRole("radio", { name: /claude-opus-4-5/u }).getAttribute("aria-checked"), "true", "the current one is marked");
     await panel(page).getByRole("button", { name: "All models…" }).waitFor();
-    assert.equal(await panel(page).getByLabel("Filter models").count(), 0, "no filter at rest");
+    assert.equal(await panel(page).getByLabel("Filter models").count(), 1, "the search is ready at rest");
     // One effort strip with the chosen model's levels; only Apply takes the accent fill.
     assert.deepEqual(await panel(page).locator(".level").evaluateAll((keys) => keys.map((key) => key.getAttribute("aria-label"))), ["off", "minimal", "low", "medium", "high", "xhigh"]);
     assert.equal(await panel(page).locator('.level[aria-pressed="true"]').getAttribute("aria-label"), "high");
@@ -6961,7 +7402,7 @@ check("the model panel shows the current model and four more, one effort strip, 
   assert.deepEqual(models(), [], "nothing sent without Apply");
 });
 
-check("All models… shows the filter and the full list, with provider headings when providers mix", async (page) => {
+check("All models… shows the full list, with provider headings when providers mix", async (page) => {
   reset([MODEL()]);
   world.models = [...SIX_MODELS(), ...Array.from({ length: 8 }, (_, index) => ({ provider: "openrouter", id: `vendor/model-${index}`, levels: ["off"] }))];
   await page.setViewportSize({ width: TABLET, height: 1000 });
@@ -6971,6 +7412,7 @@ check("All models… shows the filter and the full list, with provider headings 
   await panel(page).getByLabel("Filter models").waitFor();
   assert.equal((await modelRows(page)).length, 14);
   assert.deepEqual(await panel(page).locator(".model-prov").allTextContents(), ["anthropic", "openai", "openrouter"]);
+  assert.equal(await focusedIn(page), "claude-opus-4-5", "on touch All models… opens no keyboard");
   assert.equal(await panel(page).locator(".model-more").count(), 0, "a whole list says nothing");
   await panel(page).getByLabel("Filter models").fill("model-1");
   assert.deepEqual(await modelRows(page), ["vendor/model-1"]);
@@ -6982,12 +7424,95 @@ check("All models… shows the filter and the full list, with provider headings 
   // A list the bridge had to cut says so, also while the filter finds nothing.
   world.moreModels = 7;
   await page.locator(".ro-model").click();
-  await panel(page).getByRole("button", { name: "All models…" }).click();
   await panel(page).getByLabel("Filter models").fill("absent");
   await panel(page).getByText("7 more not listed. Use /model in Pi to reach them.").waitFor();
   if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/models-more.png` });
   await page.keyboard.press("Escape");
   assert.deepEqual(models(), []);
+});
+
+/** Messages per provider and model today, as a usage producer publishes them. */
+const usedModels = (rows) => ({ accounts: [], producers: ["p"], hiddenTimeZones: 0, histories: [{ generatedAt: Date.now(), source: "s", timeZone: "UTC", providers: [], hourly: [], projects: [],
+  daily: rows.map(([provider, model, messages]) => ({ day: new Date().toISOString().slice(0, 10), provider, model, messages, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, estimatedCost: 0 })) }] });
+/** What has the focus in the panel: "search", or a row's model. */
+const focusedIn = (page) => page.evaluate(() => document.activeElement.matches(".model-filter") ? "search" : document.activeElement.querySelector(".model-id")?.textContent);
+
+check("the model panel opens on the current model and the most used, and its search reaches every model at once", async (page) => desktop(page, async (page) => {
+  reset([MODEL()]);
+  world.models = [...SIX_MODELS(), { provider: "openrouter", id: "claude-sonnet-5", levels: ["off"] }];
+  world.usage = usedModels([["openai", "gpt-sixth", 40], ["openrouter", "claude-sonnet-5", 30], ["anthropic", "claude-sonnet-5", 5], ["anthropic", "claude-opus-4-5", 1]]);
+  world.moreModels = 7;
+  await open(page, "/#/s/a");
+  await page.locator(".ro-model").click();
+  const search = panel(page).getByLabel("Filter models");
+  await search.waitFor();
+  const row = () => panel(page).locator(".model-option[data-model]").evaluateAll((rows) => rows.map((el) => el.dataset.model));
+  const RANKED = ["anthropic/claude-opus-4-5", "openai/gpt-sixth", "openrouter/claude-sonnet-5", "anthropic/claude-sonnet-5", "openai/gpt-plain"];
+  assert.deepEqual(await row(), RANKED, "current, then by use for each provider, then Pi's order");
+  assert.deepEqual(await panel(page).locator(".model-by").allTextContents(), ["anthropic", "openai", "openrouter", "anthropic", "openai"]);
+  assert.equal(await panel(page).locator(".model-prov").count(), 0, "no headings through an order of use");
+  assert.equal(await panel(page).locator(".model-more").count(), 0);
+  if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, "models-1440.png") });
+  // The search has the focus, and its empty field leaves the arrows to the panel.
+  assert.equal(await focusedIn(page), "search");
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await panel(page).locator('.level[aria-pressed="true"]').getAttribute("aria-label"), "xhigh");
+  await search.evaluate((el) => { el.hubMark = true; });
+  await page.keyboard.type("fble");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.type("a");
+  assert.equal(await search.inputValue(), "fable", "the caret stays where it was put");
+  assert.equal(await search.evaluate((el) => el.hubMark), true, "one field throughout");
+  assert.deepEqual(await row(), ["anthropic/claude-fable-5"], "a model the short list leaves out");
+  assert.equal(await panel(page).getByRole("button", { name: "All models…" }).count(), 0);
+  await panel(page).getByText("7 more not listed. Use /model in Pi to reach them.").waitFor();
+  const apply = panel(page).getByRole("button", { name: "Apply" });
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await focusedIn(page), "claude-fable-5");
+  assert.equal(await apply.isDisabled(), false);
+  // A letter on a row goes on with the search; clearing it returns the short list, where the choice is out of sight.
+  await page.keyboard.type("x");
+  assert.equal(await focusedIn(page), "search");
+  assert.equal(await search.inputValue(), "faxble", "at the caret it had");
+  assert.deepEqual(await row(), []);
+  await search.fill("");
+  assert.deepEqual(await row(), RANKED);
+  assert.equal(await apply.isDisabled(), true, "the choice is not shown");
+  await page.keyboard.press("Enter");
+  // After All models… too, a cleared filter is the short list.
+  await panel(page).getByRole("button", { name: "All models…" }).click();
+  assert.equal((await row()).length, 7);
+  assert.equal(await focusedIn(page), "search");
+  await page.keyboard.type("g");
+  await page.keyboard.press("Backspace");
+  assert.deepEqual(await row(), RANKED);
+  assert.deepEqual(models(), []);
+  await page.keyboard.type("sixth");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await assertSoon(() => assert.deepEqual(models(), ["model:a:openai/gpt-sixth:off"]));
+}));
+
+check("on a phone the model panel opens without the keyboard, and a hardware keyboard's arrows, Enter and letters work", async (page) => {
+  reset([MODEL()]);
+  world.models = SIX_MODELS();
+  world.usage = usedModels([["anthropic", "claude-haiku-5", 3], ["anthropic", "claude-fable-5", 2], ["anthropic", "claude-sonnet-5", 1]]);
+  await open(page, "/#/s/a");
+  await page.locator(".ro-model").click();
+  await panel(page).getByLabel("Filter models").waitFor();
+  assert.equal(await focusedIn(page), "claude-opus-4-5");
+  assert.deepEqual(await modelRows(page), ["claude-opus-4-5", "claude-haiku-5", "claude-fable-5", "claude-sonnet-5", "gpt-plain"]);
+  if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, "models-390.png") });
+  await panel(page).getByRole("button", { name: "All models…" }).click();
+  assert.equal(await focusedIn(page), "claude-opus-4-5");
+  await page.keyboard.type("haiku");
+  assert.equal(await panel(page).getByLabel("Filter models").inputValue(), "haiku");
+  assert.deepEqual(await modelRows(page), ["claude-haiku-5"]);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await assertSoon(() => assert.deepEqual(models(), ["model:a:anthropic/claude-haiku-5:low"]));
 });
 
 check("the model panel never applies a model the filter hides, holds page keys while open, follows the key on resize and returns focus", async (page) => {
@@ -7271,7 +7796,7 @@ check("↳N opens the subagent list; a child opens read only with its readout an
   await subs(page).getByText("critic").click();
   await page.waitForURL(/#\/s\/a\/a\/k1$/u);
   await page.getByText("Two findings so far.").waitFor();
-  assert.match(await page.locator(".band").textContent(), /Session a.*\/.*critic/u);
+  assert.match(await page.locator(".band").textContent(), /critic.*Subagent of Session a/u);
   await page.locator(".readout").getByText("Working").waitFor();
   await page.locator(".readonly").waitFor();
   assert.equal(await reply(page).count(), 0, "no composer");
@@ -7326,7 +7851,7 @@ check("a working helper's page says what it was asked, by which agent, for how l
   for (const width of [340, 390, 1440]) {
     await page.setViewportSize({ width, height: 844 });
     await open(page, "/#/s/a/a/h1");
-    await helperField(page, "Running").waitFor();
+    await helperField(page, "Now").getByText("Running").waitFor();
     // In reading order: what it was asked, its latest words, what it does now; the rest is folded.
     const tops = await page.evaluate(() => [".task-text", ".preview-said", ".run-line", ".fold-key"].map((name) => document.querySelector(`.helper-page ${name}`).getBoundingClientRect().top));
     assert.deepEqual(tops, tops.toSorted((a, b) => a - b), `order at ${width}`);
@@ -7334,7 +7859,7 @@ check("a working helper's page says what it was asked, by which agent, for how l
     assert.equal(await page.locator(".transcript > :is(.turn, .turn-line)").count(), 0, "the conversation is folded");
     assert.deepEqual([await reply(page).count(), await page.locator(".conversation-key.btn").count()], [0, 0], "read only, on one page");
     await page.locator(".helper-page .preview-said", { hasText: "Checked file 7" }).waitFor();
-    assert.match(await helperField(page, "Running").innerText(), /read src\/checkout\/address\.ts/u);
+    assert.match(await helperField(page, "Now").innerText(), /read src\/checkout\/address\.ts/u);
     await helperFold(page, "Details").click();
     await helperField(page, "Agent").getByText("code-critic").waitFor();
     assert.match(await helperField(page, "Time").innerText(), /^Started .*, running for 4m/u);
@@ -7386,10 +7911,391 @@ check("a helper that ended shows its answer as text that acts on nothing; next a
   assert.equal(await page.getByRole("button", { name: "Previous subagent", exact: true }).isDisabled(), true);
   for (const id of ["h3", "h2", "h4"]) { await page.getByRole("button", { name: /^Next subagent: /u }).click(); await page.waitForURL(new RegExp(`a/${id}$`, "u")); }
   await page.getByText("No answer was saved").waitFor();
-  await page.locator(".readonly .count", { hasText: "4/4" }).waitFor();
+  await page.locator(".chat-band .helper-step .count", { hasText: "4/4" }).waitFor();
   await page.goBack();
   await page.waitForURL(/#\/s\/a$/u);
   assert.deepEqual(world.calls.filter((call) => !call.startsWith("identify:") && !call.startsWith("models:")), [], "nothing is written");
+});
+
+/** A parent with two working subagents whose bridges take writes; `more` overrides the first one. */
+function writableKids(more = {}) {
+  const kid = (id, agentName, extra) => session(id, { kind: "subagent", parentId: "a", agentName, title: agentName, status: "running", piSessionId: undefined, interaction: undefined, ...extra });
+  reset([session("a", { title: "Queue fix", group: "storefront", status: "running" }), kid("k1", "scout-api", { createdAt: 1, taskPreview: "Find where the queue is cut", lastRun: { since: Date.now() - 60_000 }, ...more }), kid("k2", "scout-web", { createdAt: 2 })]);
+  world.writable = new Set(["k1", "k2"]);
+  for (const id of ["k1", "k2"]) { world.bridges.set(id, `inst-${id}`); world.spoken.add(id); say(id, "user", "Find where the queue is cut"); say(id, "assistant", `I look in ${id}.`); }
+  say("a", "user", "Fix the queue");
+}
+const kidChange = (id, fields) => change(() => { world.sessions = world.sessions.map((row) => row.id === id ? { ...row, ...fields } : row); });
+const kidEnds = (id, how = "finished", text = "It is cut in queue.ts.") => { world.bridges.delete(id); kidChange(id, { status: "stopped", activity: undefined, lastRun: { since: Date.now() - 60_000, until: Date.now() }, ended: { how, at: Date.now() }, resultPath: saveAnswer(id, text) }); };
+/** Every write that reached a bridge, without the reads. */
+const writesMade = () => world.calls.filter((call) => !/^(?:identify|models):/u.test(call));
+const dockKey = (page, name) => page.locator(".dock").getByRole("button", { name, exact: true });
+
+for (const width of [390, 1440]) check(`parent, subagent and sibling at ${width}: three drafts stay apart, and a write on its way lands only where it was made`, async (page) => withPage(page, { viewport: { width, height: 900 } }, async (p) => {
+  writableKids();
+  for (const id of ["a", "k1", "k2"]) world.busy.add(id);
+  const go = async (path) => { await p.evaluate((hash) => { location.hash = hash; }, path); await reply(p).waitFor(); };
+  await open(p, "/#/s/a");
+  await reply(p).fill("for the parent");
+  await go("#/s/a/a/k1");
+  assert.equal(await reply(p).inputValue(), "");
+  await reply(p).fill("for scout-api");
+  await go("#/s/a/a/k2");
+  assert.equal(await reply(p).inputValue(), "");
+  await reply(p).fill("for scout-web");
+  for (const [path, text] of [["#/s/a", "for the parent"], ["#/s/a/a/k1", "for scout-api"], ["#/s/a/a/k2", "for scout-web"]]) { await go(path); assert.equal(await reply(p).inputValue(), text, path); }
+  assert.deepEqual(writesMade(), []);
+  // The reader moves on, by the sibling's and then the parent's page, while each write is out.
+  await go("#/s/a/a/k1");
+  world.hold = null;
+  await dockKey(p, "Steer").click();
+  await assertSoon(async () => assert.equal(typeof world.hold, "function"));
+  await go("#/s/a/a/k2");
+  assert.equal(await reply(p).inputValue(), "for scout-web");
+  assert.equal(await dockKey(p, "Steer").isDisabled(), false, "a write to one holds no key of another");
+  let release = world.hold;
+  world.hold = undefined;
+  release();
+  await p.waitForTimeout(300);
+  assert.equal(await reply(p).inputValue(), "for scout-web", "its receipt spends no other draft");
+  assert.equal(await p.locator(".dock .receipt").count(), 0, "nor shows here");
+  await reply(p).fill("");
+  world.hold = null;
+  world.returned = { token: "7c9e6679-7425-40de-944b-e07fc1f90ae7", text: "held in scout-web" };
+  await dockKey(p, "Stop").click();
+  await assertSoon(async () => assert.equal(typeof world.hold, "function"));
+  await go("#/s/a");
+  release = world.hold;
+  world.hold = undefined;
+  release();
+  await p.waitForTimeout(300);
+  assert.equal(await reply(p).inputValue(), "for the parent");
+  await dockKey(p, "Queue").click();
+  await p.locator(".dock .receipt", { hasText: "Queued" }).waitFor();
+  assert.deepEqual(writesMade(), ["send:k1:steer:for scout-api", "stop:k2", "send:a:followUp:for the parent"]);
+  await go("#/s/a/a/k1");
+  assert.equal(await reply(p).inputValue(), "", "sent, and only there");
+}));
+
+for (const width of [390, 1440]) check(`a subagent's page at ${width} works as a session's: it says what it is, steers, changes what waits, stops, and changes the model`, async (page) => withPage(page, { viewport: { width, height: 900 } }, async (p) => {
+  writableKids({ model: { provider: "anthropic", id: "claude-opus-4-5", thinking: "high" } });
+  const { texts } = holds("k1", ["also check the phone", "followUp"]);
+  await open(p, "/#/s/a/a/k1");
+  const band = p.locator(".chat-band");
+  await band.getByText("Subagent of").waitFor();
+  assert.equal(await band.locator(".band-name").textContent(), "scout-api");
+  await helperField(p, "Agent").getByText("I look in k1.").waitFor();
+  assert.match(await helperField(p, "Agent").innerText(), /ago|just now/u);
+  await helperField(p, "Queued").getByText("also check the phone").waitFor();
+  for (const name of [/^Rename/u, /^Archive/u, /^Restart/u, /^Fork/u, /^Delete/u, "Image", "Resume"]) assert.equal(await p.locator("#app").getByRole("button", { name }).count(), 0, String(name));
+  // It ends while the box is being typed in? Not yet: the draft survives polls, and the box keeps focus.
+  await reply(p).click();
+  await p.keyboard.type("now the ");
+  await p.waitForTimeout(1_700);
+  await p.keyboard.type("tests");
+  await dockKey(p, "Queue").click();
+  await p.locator(".dock .receipt", { hasText: "Queued" }).waitFor();
+  await helperField(p, "Queued").getByText("now the tests").waitFor();
+  assert.equal(await reply(p).inputValue(), "");
+  await waitMenu(p, "also check the phone", "Edit");
+  await waitBox(p).fill("also check the tablet");
+  await p.getByRole("button", { name: "Save", exact: true }).click();
+  await helperField(p, "Queued").getByText("also check the tablet").waitFor();
+  await waitMenu(p, "now the tests", "Delete");
+  await p.locator(".dock .receipt", { hasText: "Message deleted" }).waitFor();
+  assert.deepEqual(texts(), [["also check the tablet", "followUp"]]);
+  await p.locator(".dock").getByRole("button", { name: "Undo" }).click();
+  await assertSoon(async () => assert.equal(texts().length, 2));
+  // The same messages wait in the conversation once that is open, and in one place only.
+  await openHelperChat(p);
+  await p.locator(".turn.local", { hasText: "also check the tablet" }).waitFor();
+  assert.equal(await waitKeys(p).count(), 2);
+  await helperFold(p, "Conversation").click();
+  await p.locator(".readout .ro-model").click();
+  await p.locator('.model-panel [data-model="anthropic/claude-sonnet-5"]').click();
+  await p.locator(".model-panel .model-apply").click();
+  await p.locator(".dock .receipt", { hasText: "claude-sonnet-5" }).waitFor();
+  world.returned = { token: "7c9e6679-7425-40de-944b-e07fc1f90ae7", text: "also check the tablet" };
+  await dockKey(p, "Stop").click();
+  await p.locator(".dock").getByRole("button", { name: "Put in reply box" }).click();
+  await assertSoon(async () => assert.equal(await reply(p).inputValue(), "also check the tablet"));
+  world.busy.delete("k1");
+  world.held.delete("k1");
+  kidChange("k1", { status: "waiting" });
+  await dockKey(p, "Send").click();
+  await assertSoon(async () => assert.ok(writesMade().includes("send:k1:send:also check the tablet"), JSON.stringify(writesMade())));
+  assert.ok(writesMade().every((call) => !/:(?:a|k2)(?::|$)/u.test(call)), JSON.stringify(writesMade()));
+  // Up brings back what was asked before, from its own conversation.
+  if (width === 1440) { await p.waitForTimeout(300); await reply(p).press("ArrowUp"); await assertSoon(async () => assert.equal(await reply(p).inputValue(), "Find where the queue is cut")); await reply(p).press("ArrowDown"); }
+  // The commands it completes hold no reload.
+  await reply(p).fill("/");
+  await p.getByRole("option", { name: /compact/u }).waitFor();
+  assert.equal(await p.getByRole("option", { name: /reload/u }).count(), 0);
+  assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await band.getByRole("link", { name: "Queue fix", exact: true }).click();
+  await p.waitForURL(/#\/s\/a$/u);
+}));
+
+check("a subagent's question is answered on its page, its fleet request is not spent, and one Hub cannot answer says to use Pi", async (page) => {
+  writableKids();
+  world.busy.add("k1");
+  world.pending.set("k1", [QUESTION]);
+  await open(page, "/#/s/a/a/k1");
+  const form = page.locator(".qform");
+  await form.getByText("Which layout?").waitFor();
+  assert.equal(await page.getByRole("button", { name: "Mark read" }).count(), 0);
+  await form.getByRole("radio", { name: /Bubbles/u }).check();
+  // A late read that still lists the question never shows it again.
+  world.onAnswer = () => { world.pending.set("k1", [QUESTION]); };
+  await page.getByRole("button", { name: "Send answer" }).click();
+  await page.locator(".dock .receipt", { hasText: "Bubbles" }).waitFor();
+  assert.equal(await page.locator(".qform").count(), 0);
+  assert.match(page.url(), /a\/k1$/u);
+  assert.deepEqual(writesMade(), ['answer:k1:call-1:[{"questionIndex":0,"kind":"option","optionIndex":1}]']);
+  world.pending.delete("k1");
+  world.piOnly = new Set(["k1"]);
+  await page.getByText("This prompt can only be answered in Pi").waitFor();
+});
+
+check("a subagent that ends keeps the unsent text as text with Copy, and nothing sends it, also after a reload or once it is no longer listed", async (page) => {
+  writableKids();
+  world.busy.add("k1");
+  world.pending.set("k1", [QUESTION]);
+  holds("k1", ["also check the phone", "followUp"]);
+  await open(page, "/#/s/a/a/k1");
+  await page.locator(".qform").getByLabel("Type an answer").fill("Neither, use a list");
+  await waitMenu(page, "also check the phone", "Edit");
+  await waitBox(page).fill("also check the watch");
+  await page.getByRole("button", { name: "Reply instead" }).click();
+  await reply(page).fill("one more thing: the tablet");
+  world.pending.delete("k1");
+  kidEnds("k1");
+  const unsent = page.locator(".unsent");
+  await page.locator(".saved-answer", { hasText: "It is cut in queue.ts." }).waitFor();
+  for (const text of ["one more thing: the tablet", "Neither, use a list", "also check the watch"]) await unsent.getByText(text).waitFor();
+  assert.equal(await page.locator("#app textarea").count(), 0, "no reply box");
+  assert.equal(await unsent.getByRole("button", { name: /^Copy/u }).count(), 3);
+  await page.keyboard.press(`${process.platform === "darwin" ? "Meta" : "Control"}+Enter`);
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(1_700);
+  await page.reload();
+  await page.locator(".unsent").getByText("one more thing: the tablet").waitFor();
+  change(() => { world.sessions = world.sessions.filter((row) => row.id !== "k1"); });
+  await page.getByText("This subagent is no longer listed.").waitFor();
+  await page.locator(".unsent").getByText("one more thing: the tablet").waitFor();
+  assert.deepEqual(writesMade(), []);
+  // Its sibling and its parent never get it.
+  for (const path of ["#/s/a/a/k2", "#/s/a"]) { await page.evaluate((hash) => { location.hash = hash; }, path); await reply(page).waitFor(); assert.equal(await reply(page).inputValue(), ""); assert.equal(await page.locator(".unsent").count(), 0); }
+});
+
+check("a subagent replaced under the page: the draft for its old conversation is only text, and a stale send is refused", async (page) => {
+  writableKids();
+  await open(page, "/#/s/a/a/k1");
+  await reply(page).fill("for the old one");
+  world.bridges.set("k1", "inst-new");
+  await page.route("**/api/sessions/a/agents/k1", (route) => route.request().method() === "GET" ? route.abort() : route.continue());
+  await page.route("**/api/sessions/a/agents/k1?**", (route) => route.abort());
+  await dockKey(page, "Send").click();
+  await page.locator(".dock .receipt.rejected").waitFor();
+  assert.deepEqual(writesMade(), []);
+  assert.equal(await reply(page).inputValue(), "for the old one");
+});
+
+check("a subagent whose Pi runs an older extension stays read only and says to reload", async (page) => {
+  writableKids();
+  world.writable.delete("k1");
+  await open(page, "/#/s/a/a/k1");
+  await page.locator(".readonly", { hasText: "/reload in Pi" }).waitFor();
+  assert.equal(await reply(page).count(), 0);
+  assert.equal(await page.locator("button.ro-model").count(), 0);
+});
+
+check("a subagent's failed read keeps its page, its reply box and what is typed; earlier messages open from its own conversation", async (page) => {
+  writableKids();
+  await open(page, "/#/s/a/a/k1");
+  say("k1", "assistant", "And in list.ts.");
+  await page.locator(".helper-page").getByText("latest of 2").waitFor();
+  await page.locator(".helper-page .earlier-key").click();
+  await page.locator(".earlier-said", { hasText: "I look in k1." }).waitFor();
+  await reply(page).fill("half a thought");
+  world.bridges.delete("k1");
+  await page.getByText("Conversation unavailable").waitFor();
+  assert.equal(await reply(page).inputValue(), "half a thought");
+  await dockKey(page, "Send").click();
+  await page.locator(".dock .receipt.rejected").waitFor();
+  assert.deepEqual(writesMade(), []);
+  world.bridges.set("k1", "inst-k1");
+  await page.getByText("Conversation unavailable").waitFor({ state: "detached" });
+  await dockKey(page, "Send").click();
+  await assertSoon(async () => assert.deepEqual(writesMade(), ["send:k1:send:half a thought"]));
+});
+
+check("a send, Stop, model change or Undo begun on a subagent's page stays with it after the reader reaches another parent that shares its Pi conversation id", async (page) => {
+  writableKids({ model: { provider: "anthropic", id: "claude-opus-4-5", thinking: "high" } });
+  // By accident all of them name one Pi conversation.
+  world.sessions = [...world.sessions.map((row) => ({ ...row, piSessionId: "pi-one" })), session("b", { title: "Other work", status: "running", piSessionId: "pi-one" })];
+  world.onePi = "pi-one";
+  for (const id of ["a", "b", "k1", "k2"]) world.busy.add(id);
+  const { texts } = holds("k1", ["also check the phone", "followUp"]);
+  const go = async (path) => { await page.evaluate((hash) => { location.hash = hash; }, path); await reply(page).waitFor(); };
+  const others = ["#/s/a/a/k2", "#/s/b", "#/s/a"];
+  /** Begin `act` on k1, leave while it is out, and let it end on another page. */
+  const leaving = async (act, away) => {
+    await go("#/s/a/a/k1");
+    world.hold = null;
+    await act();
+    await assertSoon(async () => assert.equal(typeof world.hold, "function"));
+    await go(away);
+    const release = world.hold;
+    world.hold = undefined;
+    release();
+    await page.waitForTimeout(250);
+    assert.equal(await page.locator(".dock .receipt").count(), 0, `no receipt on ${away}`);
+    assert.equal(await page.locator(".turn.local").count(), 0, `no bubble on ${away}`);
+    assert.equal(await reply(page).inputValue(), "", `no text on ${away}`);
+  };
+  const mod = process.platform === "darwin" ? "Meta" : "Control";
+  await open(page, "/#/s/a/a/k1");
+  await leaving(async () => { await reply(page).fill("by keyboard"); await reply(page).press(`${mod}+Enter`); }, "#/s/b");
+  await page.waitForTimeout(1_100);
+  // The same keys on the next page have nothing to send.
+  await page.keyboard.press(`${mod}+Enter`);
+  for (const away of others) await leaving(async () => { await reply(page).fill(`queued, then ${away}`); await dockKey(page, "Queue").click(); }, away);
+  await go("#/s/a/a/k1");
+  await waitMenu(page, "also check the phone", "Delete");
+  await page.locator(".dock .receipt", { hasText: "Message deleted" }).waitFor();
+  await go("#/s/b");
+  // From another parent the palette says whose message Undo brings back.
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press(":");
+  await page.locator(".palette, .sheet").getByText("Undo: Message deleted").waitFor();
+  assert.match(await page.locator("[role=option]", { hasText: "Undo: Message deleted" }).innerText(), /scout-api/u);
+  await page.locator("[role=option]", { hasText: "Undo: Message deleted" }).click();
+  await assertSoon(async () => assert.ok(texts().some(([text]) => text === "also check the phone")));
+  await leaving(async () => {
+    await page.locator(".readout .ro-model").click();
+    await page.locator('.model-panel [data-model="anthropic/claude-sonnet-5"]').click();
+    await page.locator(".model-panel .model-apply").click();
+  }, "#/s/b");
+  world.returned = { token: "7c9e6679-7425-40de-944b-e07fc1f90ae7", text: "held in scout-api" };
+  await leaving(() => dockKey(page, "Stop").click(), "#/s/b");
+  const made = writesMade().filter((call) => !call.startsWith("queued:"));
+  assert.equal(made.length, 6, JSON.stringify(made));
+  assert.ok(made.every((call) => /^[a-z-]+:k1(?::|$)/u.test(call)), JSON.stringify(made));
+});
+
+check("a subagent's typed answer stays as text when its question closes elsewhere, a lost answer never says the message was not sent, and a failed read keeps no waiting message", async (page) => {
+  writableKids();
+  world.busy.add("k1");
+  world.pending.set("k1", [QUESTION]);
+  await open(page, "/#/s/a/a/k1");
+  await page.locator(".qform").getByLabel("Type an answer").fill("Neither, use a list");
+  assert.equal(await page.locator(".unsent").count(), 0, "it is in its field");
+  world.pending.delete("k1");
+  await page.locator(".unsent").getByText("Neither, use a list").waitFor();
+  holds("k1", ["also check the phone", "followUp"]);
+  await helperField(page, "Queued").getByText("also check the phone").waitFor();
+  const bridge = world.bridges.get("k1");
+  world.bridges.delete("k1");
+  await page.getByText("Conversation unavailable").waitFor();
+  await helperField(page, "Queued").waitFor({ state: "detached" });
+  world.bridges.set("k1", bridge);
+  await helperField(page, "Queued").getByText("also check the phone").waitFor();
+  world.fail = new Error(DELIVERY_UNCONFIRMED);
+  await reply(page).fill("one more thing");
+  await dockKey(page, "Queue").click();
+  await page.locator(".dock .receipt", { hasText: "Delivery unknown" }).waitFor();
+  assert.equal(await reply(page).inputValue(), "one more thing");
+  world.fail = undefined;
+  kidEnds("k1");
+  await page.locator(".unsent").getByText("one more thing").waitFor();
+  assert.doesNotMatch(await page.locator(".unsent").innerText(), /not sent/u);
+  // It runs again in the same conversation: the draft is back in its box.
+  world.bridges.set("k1", bridge);
+  kidChange("k1", { status: "running", ended: undefined, resultPath: undefined });
+  await reply(page).waitFor();
+  assert.equal(await reply(page).inputValue(), "one more thing");
+  assert.equal(await page.locator(".unsent").getByText("one more thing").count(), 0);
+});
+
+for (const width of [390, 1440]) check(`Remove at ${width} on the page of an ended subagent keeps the page while it holds unsent text, and Undo brings the subagent back with it`, async (page) => withPage(page, { viewport: { width, height: 844 } }, async (p) => {
+  writableKids();
+  await open(p, "/#/s/a/a/k1");
+  await reply(p).fill("One more thing: check the tablet too");
+  kidEnds("k1");
+  const text = p.locator(".unsent").getByText("One more thing: check the tablet too");
+  const remove = p.locator(".readonly").getByRole("button", { name: "Remove", exact: true });
+  await remove.waitFor();
+  await text.waitFor();
+  if (process.env.ENDED_SHOTS) { await hubFonts(p); await p.waitForTimeout(300); await p.screenshot({ path: join(process.env.ENDED_SHOTS, `ended-remove-unsent-${width}.png`) }); }
+  await remove.click();
+  await p.getByText("This subagent is no longer listed.").waitFor();
+  // Later reads find it gone too.
+  await p.waitForTimeout(1_700);
+  assert.match(p.url(), /#\/s\/a\/a\/k1$/u);
+  await text.waitFor();
+  assert.equal(await p.locator(".unsent").getByRole("button", { name: /^Copy/u }).count(), 1);
+  await p.getByRole("button", { name: "Open parent" }).click();
+  await p.waitForURL(/#\/s\/a$/u);
+  await reply(p).waitFor();
+  assert.equal(await reply(p).inputValue(), "");
+  await p.locator(".dock .receipt", { hasText: "Removed scout-api" }).getByRole("button", { name: "Undo" }).click();
+  await assertSoon(() => assert.ok(world.sessions.some((row) => row.id === "k1")));
+  await p.evaluate(() => { location.hash = "#/s/a/a/k1"; });
+  await remove.waitFor();
+  await text.waitFor();
+  assert.deepEqual(writesMade().filter((call) => !call.startsWith("undo")), ["remove:k1"]);
+}));
+
+check("Command+Enter twice after a recall on a subagent's page sends the recalled message once and leaves the draft", async (page) => {
+  await desktop(page, async (wide) => {
+    writableKids();
+    kidChange("k1", { status: "waiting" });
+    await open(wide, "/#/s/a/a/k1");
+    await startDraft(wide, "half a thought");
+    await recalls(wide, "ArrowUp", "Find where the queue is cut");
+    await wide.keyboard.press("Meta+Enter");
+    await wide.keyboard.press("Meta+Enter");
+    await assertSoon(async () => assert.equal(await reply(wide).inputValue(), "half a thought"));
+    await wide.keyboard.press("Meta+Enter");
+    await wide.waitForTimeout(300);
+    assert.equal(await reply(wide).inputValue(), "half a thought");
+    assert.deepEqual(writesMade(), ["send:k1:send:Find where the queue is cut"]);
+  });
+});
+
+check("Board waits for a subagent's write, as it does for a session's", async (page) => {
+  writableKids();
+  world.busy.add("k1");
+  await open(page, "/#/s/a/a/k1");
+  await reply(page).fill("steer it");
+  world.hold = null;
+  await dockKey(page, "Steer").click();
+  await assertSoon(async () => assert.equal(typeof world.hold, "function"));
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press("S");
+  await page.waitForTimeout(200);
+  assert.match(page.url(), /a\/k1$/u);
+  const release = world.hold;
+  world.hold = undefined;
+  release();
+  await page.locator(".dock .receipt.accepted").waitFor();
+});
+
+check("subagent page screenshots", async (page) => {
+  if (!process.env.SHOTS) return;
+  const model = { provider: "anthropic", id: "claude-opus-4-5", thinking: "high" };
+  const working = () => { writableKids({ model, task: "Find where the queue is cut, and say which file does it.", activity: { current: { tool: "bash", detail: "npm test", at: Date.now() - 14_000 }, recent: [] } }); say("k1", "assistant", "It is cut in queue.ts. I run the tests to be sure."); holds("k1", ["also check the phone", "followUp"]); };
+  const scenes = {
+    queued: [working, async (p) => { await waitKeys(p).first().waitFor(); }],
+    question: [() => { working(); world.held = undefined; world.pending.set("k1", [QUESTION]); }, async (p) => { await p.locator(".qform").waitFor(); }],
+    ended: [working, async (p) => { await reply(p).fill("One more thing: check the tablet too, the list can be cut there as well."); kidEnds("k1"); await p.locator(".unsent").waitFor(); }],
+  };
+  for (const [name, [build, show]] of Object.entries(scenes)) for (const [width, height] of [[390, 844], [1440, 900]]) for (const colorScheme of name === "queued" ? ["light", "dark"] : ["light"]) {
+    build();
+    await shoot(page, { viewport: { width, height }, deviceScaleFactor: 2, hasTouch: width < 1200, colorScheme }, "/#/s/a/a/k1", show, `subagent-${name}-${width}-${colorScheme}.png`);
+  }
 });
 
 check("a helper that ends while it is read keeps its conversation, and its answer joins it once", async (page) => {
@@ -7435,7 +8341,7 @@ check("a helper's live calls never move the words being read or drop the keyboar
     await open(page, "/#/s/a/a/h1");
     await openHelperChat(page);
     await turnWith(page, "Checked file 13").waitFor({ state: "attached" });
-    await helperField(page, "Running").locator(".live", { hasText: "one.ts" }).waitFor();
+    await helperField(page, "Now").locator(".live", { hasText: "one.ts" }).waitFor();
     const key = page.locator(".helper-page").getByRole("button", { name: "Show all" }).first();
     await key.focus();
     act({ recent });
@@ -7446,7 +8352,7 @@ check("a helper's live calls never move the words being read or drop the keyboar
     const top = () => turnWith(page, "Checked file 5").evaluate((el) => el.getBoundingClientRect().top);
     const before = await top();
     act({ current: { tool: "read", detail: "two.ts", at }, recent: recent.slice(0, 1) });
-    await helperField(page, "Running").locator(".live", { hasText: "two.ts" }).waitFor({ state: "attached" });
+    await helperField(page, "Now").locator(".live", { hasText: "two.ts" }).waitFor({ state: "attached" });
     assert.ok(Math.abs(await top() - before) <= 1, `the words stay at ${width}: ${before} ${await top()}`);
   }
   await page.getByRole("button", { name: /^Next subagent: /u }).focus();
@@ -7713,14 +8619,16 @@ check("a parent's gutter key unfolds its subagents; a micro row opens the child 
 });
 
 check("finished subagents fold under one line: a tap lists them, a failed one stays, a search shows its match", async (page) => {
-  const end = (id, how) => session(id, { kind: "subagent", parentId: "p", status: "stopped", agentName: id, taskPreview: `task of ${id}`, ended: { how, at: Date.now() - 60_000 } });
+  // One time for all: a clock read each would put them in an order of its own.
+  const at = Date.now() - 60_000;
+  const end = (id, how) => session(id, { kind: "subagent", parentId: "p", status: "stopped", agentName: id, taskPreview: `task of ${id}`, ended: { how, at } });
   reset([...LIST_KIDS(), ...Array.from({ length: 10 }, (_, index) => end(`done-${index}`, "finished")), end("broken", "failed")]);
   for (const width of [390, 1180]) {
     await page.setViewportSize({ width, height: 900 });
     await open(page);
     const names = () => microsOf(page, "Project Notes").locator(".micro-name").allTextContents();
     await press(page, page.getByRole("button", { name: "Project Notes: subagents" }));
-    const fold = page.getByRole("button", { name: "10 finished" });
+    const fold = page.getByRole("button", { name: "10 finished", exact: true });
     await fold.waitFor();
     assert.equal(await fold.getAttribute("aria-expanded"), "false");
     assert.deepEqual(await names(), ["helper-notes", "asker", "broken"]);
@@ -7741,6 +8649,75 @@ check("finished subagents fold under one line: a tap lists them, a failed one st
     assert.deepEqual(await names(), ["done-3"]);
     assert.equal(await fold.count(), 0);
     await removeChip(page, "Search: done-3");
+  }
+});
+
+check("Remove takes an ended subagent off the list and Remove all those the line counts, both with Undo; its open page goes to the parent", async (page) => {
+  const at = Date.now() - 60_000;
+  const end = (id, how) => session(id, { kind: "subagent", parentId: "p", status: "stopped", agentName: id, taskPreview: `task of ${id}`, piSessionId: undefined, interaction: undefined, ended: { how, at } });
+  const fleet = () => [...LIST_KIDS(), ...Array.from({ length: 10 }, (_, index) => end(`done-${index}`, "finished")), end("broken", "failed")];
+  const shot = async (name) => { if (process.env.SHOTS) { await hubFonts(page); await page.mouse.move(0, 0); await page.waitForTimeout(300); await page.screenshot({ path: join(process.env.SHOTS, name) }); } };
+  for (const width of [390, 1440]) {
+    reset(fleet());
+    await page.setViewportSize({ width, height: 900 });
+    await open(page);
+    const row = rowOf(page, "Project Notes");
+    const names = () => microsOf(page, "Project Notes").locator(".micro-name").allTextContents();
+    const undo = row.locator(".receipt").getByRole("button", { name: "Undo" });
+    await press(page, page.getByRole("button", { name: "Project Notes: subagents" }));
+    const fold = page.getByRole("button", { name: "10 finished", exact: true });
+    const all = page.getByRole("button", { name: "Remove all 10 finished" });
+    await all.waitFor();
+    for (const key of [fold, all, page.getByRole("button", { name: "Remove broken" })]) { const box = await key.boundingBox(); assert.ok(box.height >= 43.5 && box.width >= 43.5 && box.x + box.width <= width, JSON.stringify(box)); }
+    assert.equal(await page.getByRole("button", { name: "Remove helper-notes" }).count(), 0, "not one that works");
+    await shot(`fold-line-${width}.png`);
+    // All ten, though the list draws eight; the failed one stays.
+    await press(page, all);
+    await row.locator(".receipt", { hasText: "Removed 10 subagents" }).waitFor();
+    assert.deepEqual(await names(), ["helper-notes", "asker", "broken"]);
+    assert.equal(world.calls.at(-1), `remove:${Array.from({ length: 10 }, (_, index) => `done-${index}`).join()}`);
+    await shot(`receipt-undo-${width}.png`);
+    await press(page, undo);
+    await fold.waitFor();
+    await page.locator(".page-status", { hasText: "Project Notes · Subagents restored" }).waitFor();
+    assert.equal(await row.locator(".receipt").count(), 0, "the row's receipt goes with its Undo");
+    await press(page, page.getByRole("button", { name: "Remove broken" }));
+    await row.locator(".receipt", { hasText: "Removed broken" }).waitFor();
+    assert.deepEqual(await names(), ["helper-notes", "asker"]);
+    await page.locator('[data-focus="undo:p"]:focus').waitFor();
+    // What could not come back is said.
+    world.undoNote = "Restored 1 of 2; the others run again or are gone";
+    await page.keyboard.press("z");
+    await page.locator(".page-status", { hasText: "Restored 1 of 2" }).waitFor();
+    world.actionError = "No longer in the list";
+    await press(page, page.getByRole("button", { name: "Remove broken" }));
+    await page.locator(".page-status", { hasText: "No longer in the list" }).waitFor();
+    world.actionError = undefined;
+
+    // Its page: opened from the list, then from the parent, whose entry Back must not skip.
+    for (const from of ["list", "parent"]) {
+      if (from === "list") await press(page, page.locator(".micro", { hasText: "broken" }));
+      else { await open(page, "/#/s/p"); await page.getByRole("button", { name: "1 running subagents" }).click(); await subs(page).getByRole("button", { name: /Other/u }).click(); await subs(page).locator(".sub-row", { hasText: "broken" }).click(); }
+      await page.waitForURL(/#\/s\/p\/a\/broken$/u);
+      await press(page, page.locator(".readonly").getByRole("button", { name: "Remove", exact: true }));
+      await page.waitForURL(/#\/s\/p$/u);
+      await page.locator(".dock .receipt", { hasText: "Removed broken" }).waitFor();
+      await page.waitForTimeout(200);
+      assert.match(page.url(), /#\/s\/p$/u, "one step");
+      if (from === "list" && width === 390) { await page.goBack(); await page.getByRole("button", { name: "Project Notes: subagents" }).waitFor(); await page.goForward(); await page.waitForURL(/#\/s\/p$/u); await page.locator(".dock .receipt", { hasText: "Removed broken" }).waitFor(); }
+      // The refusal above shows for four seconds, over the dock.
+      await page.locator(".dock .receipt").getByRole("button", { name: "Undo" }).click();
+      await assertSoon(() => assert.ok(world.sessions.some((each) => each.id === "broken")));
+      await open(page);
+      await page.getByRole("button", { name: "Project Notes: subagents" }).click();
+      await page.locator(".micro", { hasText: "broken" }).waitFor();
+    }
+    // Removed elsewhere while its page is open.
+    await page.locator(".micro", { hasText: "broken" }).click();
+    await page.locator(".readonly").waitFor();
+    change(() => { world.sessions = world.sessions.filter((each) => each.id !== "broken"); });
+    await page.waitForURL(/#\/s\/p$/u);
+    await page.locator(".page-status", { hasText: "This subagent is no longer listed." }).waitFor();
   }
 });
 
@@ -9500,7 +10477,7 @@ check("rows keep new only outside the NEW heading; micro rows name runners and c
   await open(page);
   await hubHead(page).waitFor();
   // Under the NEW heading the heading says new; the first line holds the project, then its facts at the right.
-  assert.deepEqual(await hubHead(page).evaluate((head) => [...head.children].map((el) => el.className)), ["project", "fill", "live mono", "request", "step", "state-dot live"]);
+  assert.deepEqual(await hubHead(page).evaluate((head) => [...head.children].map((el) => el.className)), ["project", "fill", "live mono", "request", "state-dot live"], "an orchestrator's row leaves its own step out");
   assert.equal(await page.locator(".row", { hasText: "Check Pending" }).locator(".wt-mark").count(), 0, "the worktree check is the summary's");
   // Folded: both child requests are hidden.
   assert.equal(await hubHead(page).locator(".request").textContent(), "?2 subagent");
@@ -10433,8 +11410,8 @@ check("phone dock: a multi-question form docks only its controls, hides the comp
   await reply(page).waitFor();
 });
 
-check("phone dock: Use as reply, the palette's Reply and p reveal the hidden composer, and Answer instead returns to the same page", async (page) => {
-  reset([session("ask", { status: "waiting", context: { version: 1, updatedAt: 10, attention: { requestId: "r1", kind: "question", text: "Three questions", recommendation: "Pick bubbles." } } })]);
+check("phone dock: a question has no Use as reply; the palette's Reply and p reveal the hidden composer, and Answer instead returns to the same page", async (page) => {
+  reset([session("ask", { status: "waiting", context: { version: 1, updatedAt: 10, attention: { requestId: "r1", kind: "question", text: "Three questions", recommendation: "Pick bubbles.", reply: "Bubbles, please." } } })]);
   world.pending.set("ask", [{ toolCallId: "call-3", params: { questions: THREE } }]);
   await open(page, "/#/s/ask");
   const dock = page.locator(".dock");
@@ -10443,11 +11420,10 @@ check("phone dock: Use as reply, the palette's Reply and p reveal the hidden com
   await dock.getByRole("button", { name: "Next question" }).click();
   await page.locator(".qform").getByText("Question 2 of 3").waitFor();
   assert.equal(await reply(page).isVisible(), false, "the composer hides while the form is docked");
-  // Use as reply: the composer shows with the recommendation, focused.
-  await page.locator(".block").getByRole("button", { name: "Use as reply" }).click();
-  await reply(page).waitFor();
-  assert.equal(await reply(page).inputValue(), "Pick bubbles.");
-  assert.equal(await reply(page).evaluate((box) => box === document.activeElement), true, "the reply box has focus");
+  // The form answers it: no suggested reply and no key for one.
+  assert.equal(await page.getByRole("button", { name: "Use as reply" }).count() + await page.locator(".suggested").count(), 0);
+  await sessionBar(page).getByRole("button", { name: "Reply instead" }).click();
+  await reply(page).fill("Pick bubbles.");
   await blurReply(page);
   // Answer instead: the same page, the choice kept, and the draft kept.
   await sessionBar(page).getByRole("button", { name: "Answer instead" }).click();
@@ -11454,46 +12430,100 @@ check("step nodes: a board card shows its nodes from the card's edge, wrapped, n
   }
 });
 
-check("a declared run reads ORCH while its agent plans the next ticket, waits for a runner, or runs a command", async (page) => {
+check("a declared run reads ORCH while its agent plans the next ticket or runs a command, and waits as any session does", async (page) => {
   const planning = { orchestration: { ticketIds: ["reach-001", "reach-002"] }, workflow: { steps: STEPS_PEX, activeIndex: 0, updatedAt: 1 } };
   const runner = session("r1", { kind: "subagent", parentId: "o", status: "running", agentName: "ticket-runner", piSessionId: undefined, interaction: undefined });
-  const name = () => rowOf(page, "Reach epic").locator(".status-line .step-name");
-  for (const [over, words] of [[{ status: "idle" }, /ORCHWaiting for ticket-runner/u], [{ status: "running", activity: { current: { tool: "read", detail: "plan.md", at: Date.now() } } }, /ORCHDoing read plan.md/u], [{ status: "running" }, /ORCHThinking/u], [{ status: "running", workflow: { ...planning.workflow, lens: { stages: [{ label: "Types", state: "active" }] } } }, /^ORCH/u]]) {
-    reset([session("o", { title: "Reach epic", ...planning, ...over }), ...(words.source.includes("Thinking") ? [] : [runner])]);
+  const activity = { current: { tool: "read", detail: "plan.md", at: Date.now() } };
+  const executing = { ...planning.workflow, activeIndex: 1 };
+  // An older Rules sends the parent's own planning step: its nodes and words never reach the row.
+  const stages = { doing: "Writing plan", stages: [{ label: "Types", state: "active" }] };
+  for (const [over, words] of [[{ status: "idle" }, "Waiting for ticket-runner"], [{ status: "running", activity }, "ORCHPlanning"], [{ status: "running", workflow: { ...planning.workflow, lens: stages } }, "ORCHPlanning"],
+    [{ status: "running", workflow: executing, activity }, "ORCHDoing read plan.md"], [{ status: "running", workflow: executing }, "ORCHThinking"]]) {
+    reset([session("o", { title: "Reach epic", ...planning, ...over }), ...(words === "ORCHThinking" ? [] : [runner])]);
     await open(page);
-    await name().waitFor();
-    assert.equal(await name().textContent(), "ORCH");
-    assert.match((await rowOf(page, "Reach epic").locator(".status-line").first().textContent()).replace(/\s+/gu, " "), words);
+    const line = rowOf(page, "Reach epic").locator(".status-line").first();
+    await line.waitFor();
+    assert.equal((await line.textContent()).replace(/\s+/gu, " "), words);
+    assert.deepEqual([await line.locator(".step-nodes").count(), await rowOf(page, "Reach epic").locator(".head .step").count()], [0, 0]);
   }
 });
 
-check("step nodes: an orchestrator's run leads its row and its summary shows every ticket id, never clipped", async (page) => {
+check("an orchestrator's row ends with its count, uncut at every width, and its cards tell direct from nested subagents", async (page) => {
+  const ids = Array.from({ length: 7 }, (_, index) => `shop-00${index + 1}`);
+  const run = { label: "RUN", nodes: ids.map((id, index) => ({ label: id.slice(-3), state: index < 2 ? "done" : "pending" })), tickets: ids.map((id, index) => ({ id, state: index < 2 ? "committed" : "queued", since: 1 })), stepOrder: ["PL", "EX"] };
+  const lens = (doing) => ({ orchestration: { ticketIds: ids }, lens: { ...(doing ? { doing } : {}), progress: { completed: 2, total: 7, unit: "committed" }, run } });
+  const kid = (id, parentId = "o") => session(id, { kind: "subagent", parentId, status: "running", agentName: id, piSessionId: undefined, interaction: undefined });
+  const kids = [kid("a"), kid("b"), kid("c"), kid("n", "a")];
+  const long = "Checking the shop-003 review against every acceptance criterion of the plan and its critics";
+  for (const width of [340, 390, 900, 1440]) for (const [over, words] of [[{ status: "running", ...lens("Planning") }, "ORCHPlanning· 2 of 7 done"], [{ status: "running", ...lens(long) }, `ORCH${long}· 2 of 7 done`], [{ status: "idle", ...lens() }, "Waiting for 3 subagents· 2 of 7 done"],
+    [{ status: "running", ...lens(), orchestration: { ticketIds: ids, goal: "Ship the shop" }, activity: { recent: [{ tool: "read", detail: "a.ts", at: Date.now() }] } }, "ORCHShip the shop· 2 of 7 done"]]) {
+    reset([session("o", { title: "Shop epic", group: "web", ...over }), ...kids]);
+    await page.setViewportSize({ width, height: 800 });
+    await open(page);
+    const line = rowOf(page, "Shop epic").locator(".status-line").first();
+    await line.waitFor();
+    assert.equal(await line.textContent(), words);
+    assert.equal(await line.locator(".step-nodes, .row-tasks").count(), 0);
+    const cut = await line.evaluate((el) => { const edge = el.closest(".row-main").getBoundingClientRect().right + 0.5; const count = el.querySelector(".row-count"), name = el.querySelector(".step-name");
+      return [count.getBoundingClientRect().right > edge, count.scrollWidth > count.clientWidth + 1, Boolean(name) && name.scrollWidth > name.clientWidth + 1]; });
+    assert.deepEqual(cut, [false, false, false], `${width}: ${words}`);
+    if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `orch-${width}-${words.slice(0, 12).replace(/\W/gu, "")}.png`) });
+  }
+  await open(page, "/#/preview/o");
+  await page.getByText("3 direct, 1 nested running").first().waitFor();
+  assert.equal(await page.locator(".preview-run").count(), 1, "also beside the run");
+  await open(page, "/#/s/o");
+  await page.locator(".ro-summary").click();
+  await host(page).getByText("3 direct, 1 nested running").waitFor();
+  // The board keeps the run's nodes while the run waits.
+  await open(page, "/#/board");
+  await page.locator(".board .step-nodes").first().waitFor();
+});
+
+check("a run of one ticket shows its list while its agent plans", async (page) => {
+  // An older Rules sends the parent's own plan list: it names no ticket.
+  reset([session("o", { title: "Shop ticket", status: "running", orchestration: { ticketIds: ["shop-001"] }, workflow: { steps: STEPS_PEX, activeIndex: 0, updatedAt: 1, lens: { doing: "Writing plan", list: { label: "DRAFT", items: [{ state: "done", text: "plan written" }], before: 0, after: 0 } } } })]);
+  await open(page, "/#/preview/o");
+  await factOf(page, "Now").getByText(/^Step 1 of /u).waitFor();
+  assert.equal(await factOf(page, "Ticket").count(), 0);
+  reset([session("o", { title: "Shop ticket", status: "running", orchestration: { ticketIds: ["shop-001"] }, lens: { doing: "Planning", stages: [{ label: "PL", state: "pending" }], list: { label: "TIX", items: [{ state: "pending", text: "shop-001 queued" }], before: 0, after: 0 } } })]);
+  await open(page);
+  assert.equal(await rowOf(page, "Shop ticket").locator(".status-line").first().textContent(), "ORCHPlanning");
+  await open(page, "/#/preview/o");
+  assert.equal(await factOf(page, "Ticket").innerText(), "shop-001 queued");
+  // Once committed the ticket still shows; between calls the board keeps the last one, as its ticket line names the goal.
+  reset([session("o", { title: "Shop ticket", status: "running", orchestration: { ticketIds: ["shop-001"], goal: "Ship the shop" }, activity: { recent: [{ tool: "read", detail: "plan.md", at: Date.now() }] }, lens: { list: { label: "TIX", items: [{ state: "done", text: "shop-001 committed" }], before: 0, after: 0 } } })]);
+  await open(page, "/#/preview/o");
+  assert.equal(await factOf(page, "Ticket").innerText(), "shop-001 committed");
+  await open(page, "/#/board");
+  await page.locator(".board .board-line").getByText("Last read plan.md").waitFor();
+});
+
+check("step nodes: an orchestrator's board card draws its run and its summary shows every ticket id, never clipped", async (page) => {
   const lens = ORCHESTRATION_RUN_ENTRY.lens;
-  // A dense run keeps its gate in the narrowest row: a 340px phone and the 900px sidebar.
+  // A dense run keeps its gate on a board card, also on a 340px phone.
   const dense = { run: { label: "RUN", nodes: [...Array.from({ length: 22 }, (_, index) => ({ label: String(index + 1).padStart(3, "0"), state: "active" })),
     { label: "023", state: "attention" }, { label: "024", state: "pending" }, { label: "PR #41", state: "pending", gate: true }] } };
   for (const width of [340, 900]) {
-    // Enough rows to scroll, so a classic scrollbar takes its width too.
-    reset([session("dense", { title: "Dense run", group: "web", status: "running", lens: dense }), ...Array.from({ length: 30 }, (_, index) => session(`q${index}`, { title: `Quiet ${index}`, group: "web", status: "running" }))]);
+    reset([session("dense", { title: "Dense run", group: "web", status: "running", lens: dense })]);
     await page.setViewportSize({ width, height: 800 });
-    await open(page);
-    const nodes = page.locator(".row", { hasText: "Dense run" }).locator(".step-nodes");
+    await open(page, "/#/board");
+    const nodes = page.locator(".board .step-nodes");
     await nodes.waitFor();
     const cut = await nodes.evaluate((el) => [...el.querySelectorAll(".sp-node")].some((node) => node.getBoundingClientRect().right > el.getBoundingClientRect().right + 0.5));
     assert.equal(cut, false, `dense run at ${width}`);
-    assert.deepEqual(await nodes.locator(".sp-node").allTextContents(), [`${nerd.activeStep}22`, "!", "·", "◇"]);
+    assert.deepEqual(await nodes.locator(".sp-node").allTextContents(), [nerd.activeStep.repeat(22), "!", "·", "◇"]);
   }
   for (const viewport of [VIEWPORT, WIDE]) {
     reset([session("run", { title: "Web parity epic", group: "web", status: "running", lastActivityAt: Date.now() - 60_000, lens, orchestration: { ticketIds: ["web-parity-001"] } })]);
     await page.setViewportSize(viewport);
     await open(page);
     const row = page.locator(".row", { hasText: "Web parity epic" });
-    await row.locator(".step-nodes").waitFor();
-    assert.equal(await row.locator(".status-line .step-name").textContent(), "ORCH");
-    assert.deepEqual(await row.locator(".sp-node").allTextContents(), [`${nerd.ready}${nerd.ready}`, `${nerd.activeStep} 003`, `${nerd.activeStep} 004`, "! 005", "·", "◇"]);
-    const fit = await row.locator(".step-nodes").evaluate((nodes) => ({ cut: [...nodes.querySelectorAll(".sp-node")].some((node) => node.getBoundingClientRect().right > nodes.getBoundingClientRect().right + 0.5),
-      lines: new Set([...nodes.querySelectorAll(".sp-node")].map((node) => Math.round(node.getBoundingClientRect().top))).size }));
-    assert.deepEqual(fit, { cut: false, lines: 1 }, `row at ${viewport.width}`);
+    assert.equal(await row.locator(".status-line").first().textContent(), "ORCHWaiting on the web-parity-003 execute gate· 2 of 6 done");
+    await open(page, "/#/board");
+    const nodes = page.locator(".board .step-nodes");
+    await nodes.waitFor();
+    assert.deepEqual(await nodes.locator(".sp-node").allTextContents(), [`${nerd.ready}${nerd.ready}`, `${nerd.activeStep} 003 EX`, `${nerd.activeStep} 004 RV`, "! 005", "·", "◇ PR #41"]);
     await open(page, "/#/s/run");
     // A phone opens the summary as a sheet, a wider page as a drop-down.
     await page.locator(".ro-summary").click();
@@ -14349,7 +15379,7 @@ check("split preview: a deferred held handoff keeps only displayed copy and a co
     }
     assert.equal(await pane.getByText("+displayed line").count(), late ? 0 : 1);
     assert.equal(await pane.getByText("Reading changes…").count(), 0);
-    assert.equal(await pane.getByRole("button", { name: /Review diff|Use as reply|Later…/u }).count(), 0);
+    assert.equal(await pane.getByRole("button", { name: /Review diff|Use as reply|Later…/u }).count() + await pane.locator(".suggested").count(), 0);
     await pane.getByRole("button", { name: "Mark read" }).waitFor();
     if (late) {
       change(() => { world.sessions = [session("a", { status: "waiting", ...attention("ready", "rb", "Replacement") })]; });
@@ -16025,7 +17055,7 @@ const PREVIEW_STATES = () => {
     session("idle", { context: { version: 1, updatedAt: 1, progress: { goal: "Restyle the page", updatedAt: 1 } } }),
     session("busy", { status: "running", activity: { current: { tool: "bash", detail: "npm test", at: 1 } } }),
     session("ask", { status: "waiting", ...attention("question", "r-ask", "Three questions") }),
-    session("ready", { status: "waiting", context: { version: 1, updatedAt: 10, attention: { requestId: "r-ready", kind: "ready", title: "Review complete: all four findings are fixed", text: long, recommendation: "Run /commit to finish.", artifact: "https://example.org/review" } } }),
+    session("ready", { status: "waiting", context: { version: 1, updatedAt: 10, attention: { requestId: "r-ready", kind: "ready", title: "Review complete: all four findings are fixed", text: long, recommendation: "Run /commit to finish.", reply: "Yes, commit it, then open the pull request and tell me when every check has passed on both devices, and wait for my review before you merge it.", artifact: "https://example.org/review" } } }),
     session("plain", { status: "waiting", ...attention("ready", "r-plain", "Done") }),
     session("block", { status: "waiting", ...attention("blocked", "r-block", long) }),
     session("fault", { status: "error", error: "Pi exited with code 1" }),
@@ -16090,6 +17120,14 @@ check("clear actions: secondary actions have one outline in previews, conversati
         assert.deepEqual(await shapeless(view, keys), [], `${path} ${id} at ${width}`);
         assert.ok(await view.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${path} ${id} scrolls sideways at ${width}, ${size}%`);
         if (id === "ready") for (const name of ["Use as reply", "Mark read", "Later…"]) assert.ok((await view.locator("#app").getByRole("button", { name }).boundingBox()).height >= 44, name);
+        if (id === "ready" && path === "preview" && width === 360) {
+          const words = PREVIEW_STATES().find((row) => row.id === "ready").context.attention.reply;
+          assert.equal(await view.locator("#app .suggested").textContent(), `Reply: “${words}”`);
+          await view.locator("#app").getByRole("button", { name: "Use as reply" }).click();
+          assert.equal(await reply(view).inputValue(), words);
+          assert.deepEqual(sends(), []);
+          await reply(view).fill("");
+        }
       }
       await open(view, "/#/s/idle");
       await view.evaluate((percent) => { document.documentElement.style.fontSize = `${percent}%`; }, size);
@@ -17057,7 +18095,7 @@ check("All actions at rest has no filter and nothing disabled; typing brings bot
   });
 });
 
-check("the preview reads in two sizes under its headline: the goal and message, then every fact, with values in one column", async (page) => withPage(page, { viewport: { width: 1180, height: 820 } }, async (p) => {
+check("the preview reads in two sizes: the goal and what you and the agent said, then every fact, with values in one column", async (page) => withPage(page, { viewport: { width: 1180, height: 820 } }, async (p) => {
   reset([session("a", { title: "Guest checkout", status: "running", activity: { current: { tool: "bash", detail: "npm test", at: Date.now() } }, context: { version: 1, updatedAt: 1, ticket: { id: "shop-1", subtitle: "Ship the guest flow" } } })]);
   world.busy.add("a");
   world.prompts.set("a", "Add guest checkout");
@@ -17071,7 +18109,7 @@ check("the preview reads in two sizes under its headline: the goal and message, 
     const look = await p.evaluate(() => {
       const size = (selector) => getComputedStyle(document.querySelector(`.preview-body ${selector}`)).fontSize;
       const left = (selector) => Math.round(document.querySelector(`.preview-body ${selector}`).getBoundingClientRect().left);
-      return { read: [...new Set([".preview-goal", ".preview-said .preview-copy"].map(size))], facts: [...new Set([".prompt-text", ".queued-text", ".card-label", ".run-words .live", ".fold-key"].map(size))],
+      return { read: [...new Set([".preview-goal", ".prompt-text", ".preview-said .preview-copy"].map(size))], facts: [...new Set([".queued-text", ".card-label", ".run-words .live", ".fold-key"].map(size))],
         columns: [...new Set([".prompt-text", ".preview-queued", ".card-value"].map(left))] };
     });
     assert.deepEqual([look.read.length, look.facts, look.columns.length], [1, ["13px"], 1], `${width}: ${JSON.stringify(look)}`);
@@ -17109,7 +18147,14 @@ for (const width of [390, 1440]) check(`waiting messages: the overview lists wha
   waits("a", ["Use the new token name", "steer"], ["x".repeat(160), "followUp"], ["Third", "followUp"]);
   await assertSoon(async () => assert.equal((await lines()).at(-1), "1 more"));
   assert.equal((await lines()).length, 3);
+  const more = list.getByRole("button", { name: "1 more" });
+  await more.click();
+  assert.deepEqual(await list.locator(".queued-text").allTextContents(), ["Use the new token name", "x".repeat(160), "Third"]);
+  world.queued.get("a").more = 2;
+  await list.getByText("2 more not shown by Pi").waitFor();
   assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no sideways scroll");
+  await list.getByRole("button", { name: "Show fewer" }).click();
+  assert.equal(await list.locator(".queued-text").count(), 2);
   // Taken: it becomes your latest prompt and leaves the list, never both. The typed draft stays.
   await reply(p).click();
   await p.keyboard.type("half a ");
@@ -17206,6 +18251,19 @@ for (const [width, path] of [[390, "s"], [820, "s"], [1440, "s"], [390, "preview
   await waitKeys(p).first().waitFor();
   if (path === "s") assert.deepEqual(await p.locator(".turn.local .turn-state").allTextContents().then((all) => all.map((text) => text.replace("\u22EF", "").trim())), ["Sent", "Sent after the current step · 1 image", "Sent when the agent finishes"]);
   assert.equal(await waitKeys(p).count(), path === "s" ? 2 : 1, "none on the one typed in Pi; the overview shows two lines");
+  if (path === "preview") {
+    const toggle = p.locator(".preview-queued button[aria-expanded]");
+    assert.equal(await toggle.count(), 1);
+    await toggle.click();
+    assert.equal(await waitKeys(p).count(), 2);
+    await waitKeys(p).last().click();
+    await p.locator(".wait-panel .model-option", { hasText: "Edit" }).click();
+    await waitBox(p).waitFor();
+    assert.equal(await waitBox(p).inputValue(), "Then the docs\nand the changelog");
+    await p.keyboard.press("Escape");
+    await toggle.click();
+    assert.equal(await waitKeys(p).count(), 1);
+  }
   const box = await waitKeys(p).first().boundingBox();
   assert.ok(box.width >= 44 && box.height >= 44, JSON.stringify(box));
   await reply(p).fill("half a thought");
@@ -17428,7 +18486,7 @@ const PREVIEW_WIDTHS = [[390, 844], [820, 1180], [1440, 900]];
 const PREVIEW_GOAL = (goal) => ({ version: 1, updatedAt: 1, progress: { goal, updatedAt: 1 } });
 /** What a reader meets from the top of the preview's body, in order: labels, words and folds. */
 const previewOrder = (page) => page.locator(".preview-body").evaluate((body) => [...body.querySelectorAll(".preview-goal, .preview-headline, .preview-copy:not(.preview-goal), .ask, .preview-fault, .resume-key, .card-label, .block-acts, .fold-key")]
-  .filter((el) => el.matches(".block-acts") || el.getClientRects().length).map((el) => ({ el, box: (el.matches(".block-acts") ? el.firstElementChild : el).getBoundingClientRect() })).map(({ el, box }) => ({ el, top: box.top, left: box.left })).sort((a, b) => Math.abs(a.top - b.top) > 12 ? a.top - b.top : a.left - b.left)
+  .filter((el) => el.matches(".block-acts") || el.getClientRects().length).map((el) => ({ el, box: (el.matches(".block-acts") ? el.firstElementChild : el).getBoundingClientRect() })).map(({ el, box }) => ({ el, top: box.top, left: box.left })).sort((a, b) => Math.abs(a.top - b.top) > 8 ? a.top - b.top : a.left - b.left)
   .map(({ el }) => el.matches(".block-acts") ? [...el.querySelectorAll("button")].map((key) => key.textContent).join("|") : el.innerText.trim().split("\n")[0]));
 const STATE_LINE = (page) => page.locator(".preview-readout").evaluate((el) => el.innerText.replace(/\s+/gu, " ").replace(/[\u{E000}-\u{F8FF}]/gu, "").replace(" ,", ",").trim());
 
@@ -17444,7 +18502,7 @@ check("preview: each state has its own order and words at 390, 820 and 1440", as
       ...[1, 2, 3].map((n) => session(`kid${n}`, { kind: "subagent", parentId: "work", status: "running", agentName: `critic-${n}`, taskPreview: `Check part ${n}`, createdAt: n, piSessionId: undefined, interaction: undefined })),
       session("silent", { title: "Game feel", group: "moonland", cwd: "/src/moonland", status: "running", model, context: PREVIEW_GOAL("Audit the game"), activity: { eventAt: ago(3 * 3600) } }),
       session("ask", { title: "Docs refresh", group: "data", cwd: "/src/data", status: "waiting", ...attention("question", "r-ask", "Which layout?") }),
-      session("ready", { title: "Security", group: "homepage", cwd: "/src/homepage", status: "waiting", context: { ...PREVIEW_GOAL("Audit the site"), attention: { requestId: "r-ready", kind: "ready", title: "PRs merged", text: "Both are live.", recommendation: "Sign in once.", artifact: "https://github.com/a/b/pull/42" } } }),
+      session("ready", { title: "Security", group: "homepage", cwd: "/src/homepage", status: "waiting", context: { ...PREVIEW_GOAL("Audit the site"), attention: { requestId: "r-ready", kind: "ready", title: "PRs merged", text: "Both are live.", recommendation: "Sign in once.", reply: "I signed in, go on.", artifact: "https://github.com/a/b/pull/42" } } }),
       session("fault", { title: "Test hunt", group: "core", cwd: "/src/core", status: "error", error: "provider returned 529", lastActivityAt: ago(240), context: PREVIEW_GOAL("Find the flaky test") }),
       session("done", { title: "Loom", group: "sentiment", cwd: "/src/sentiment", dismissedRequestId: "old", context: { ...PREVIEW_GOAL("Weave the timeline"), attention: { requestId: "old", kind: "ready", text: "The loom works" } }, activity: { recent: [{ tool: "read", detail: "a.ts", at: ago(40) }] } }),
     ]);
@@ -17455,12 +18513,12 @@ check("preview: each state has its own order and words at 390, 820 and 1440", as
     const activity = (age) => width < 760 ? ` Last activity ${age} ago` : `, last activity ${age} ago`;
     const line = (state, age) => width < 760 ? `${state}${age ? activity(age) : ""}` : `${state}${age ? activity(age) : ""}`;
     for (const [id, state, project, order] of [
-      ["work", line("Working", "20s"), "storefront", ["Guest checkout for shoppers", "Words of work.", "Running", "Tasks", "Subagents", "Step", "You", "Queued", "All tasks", "Commands", "Details"]],
-      ["silent", line("Working", "3h"), "moonland", ["Audit the game", "Words of silent.", "Now", "You", "Details"]],
-      ["ask", "Asks you", "data", ["You", "Which layout?", "Mark read|Later…", "Latest message", "Details"]],
+      ["work", line("Working", "20s"), "storefront", ["Goal", "Guest checkout for shoppers", "You", "Agent", "Words of work.", "Now", "Tasks", "Subagents", "Queued", "All tasks", "Commands", "Details"]],
+      ["silent", line("Working", "3h"), "moonland", ["Goal", "Audit the game", "You", "Agent", "Words of silent.", "Now", "Details"]],
+      ["ask", "Asks you", "data", ["Which layout?", "Mark read|Later…", "You", "Latest message", "Details"]],
       ["ready", "Ready", "homepage", ["PRs merged", "Both are live.", "Sign in once.", "Use as reply|Mark read|Later…", "Evidence", "Goal", "You", "Latest message", "Details"]],
       ["fault", "Error 4m ago", "core", ["Find the flaky test", "provider returned 529", "Resume", "Details"]],
-      ["done", "Idle", "sentiment", ["The loom works", "Words of done.", "Goal", "You", "Commands", "Details"]],
+      ["done", "Idle", "sentiment", ["Goal", "Weave the timeline", "You", "Agent", "Words of done.", "Outcome", "Commands", "Details"]],
     ]) {
       await open(page, `/#/preview/${id}`);
       await page.locator(".preview-folds").waitFor();
@@ -17475,15 +18533,14 @@ check("preview: each state has its own order and words at 390, 820 and 1440", as
       assert.equal(new Set(await page.locator(".preview-folds .fold-key").evaluateAll((keys) => keys.map((key) => Math.round(key.getBoundingClientRect().top)))).size, 1, "the folds share a line");
     }
     await open(page, "/#/preview/work");
-    assert.match(await factOf(page, "Running").innerText(), /^npm run test -- payment\s+2\ds$/u);
+    assert.match(await factOf(page, "Now").innerText(), /^Running npm run test -- payment\s+2\ds\s+Step 2 of 3: Execute$/u);
     assert.match(await factOf(page, "Tasks").innerText(), /6\/15\s+Wire the form$/u);
     assert.equal(await factOf(page, "Doing").count(), 0, "the current item is said once");
     assert.equal((await factOf(page, "Subagents").innerText()).replace(/\s+/gu, " "), "critic-1 Check part 1 critic-2 Check part 2 1 more");
-    assert.equal(await factOf(page, "Step").innerText(), "2 of 3: Execute");
     assert.deepEqual((await factOf(page, "Queued").locator("li").allInnerTexts()).map((text) => text.replace(/\s+/gu, " ")), ["Use the sandbox key Sent after the current step", "Then the changelog Sent when the agent finishes", "1 more"]);
     // From the tablet step what you read is smaller; a field you type in never is.
     const size = (selector) => page.locator(selector).first().evaluate((el) => getComputedStyle(el).fontSize);
-    assert.deepEqual([await size(".preview-goal"), await size(".preview-said p"), await size(".preview-facts .card-value"), await size(".dock textarea")], width < 760 ? ["15px", "15px", "13px", "16px"] : ["14px", "14px", "13px", "16px"]);
+    assert.deepEqual([await size(".preview-goal"), await size(".preview-said p"), await size(".run-words"), await size(".dock textarea")], width < 760 ? ["15px", "15px", "13px", "16px"] : ["14px", "14px", "13px", "16px"]);
     await open(page, "/#/preview/silent");
     assert.equal(await factOf(page, "Now").innerText(), "Waiting for the model");
     assert.equal(await page.locator(".ro-activity").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--muted"), "silence is not a warning");
@@ -17508,9 +18565,9 @@ check("preview: a running call reads at a glance, and its key opens the whole te
   for (const [width, height] of PREVIEW_WIDTHS) {
     await page.setViewportSize({ width, height });
     await open(page, "/#/preview/a");
-    const run = factOf(page, "Running");
+    const run = factOf(page, "Now");
     await run.waitFor();
-    assert.match(await run.locator(".run-words").innerText(), /^Shell command \d+d$/u);
+    assert.match(await run.locator(".run-words").innerText(), /^Running Shell command \d+d$/u);
     const key = page.getByRole("button", { name: "Show the whole call" });
     assert.equal(await key.getAttribute("aria-expanded"), "false");
     const box = await key.boundingBox();
@@ -17533,6 +18590,438 @@ check("preview: a running call reads at a glance, and its key opens the whole te
     change(() => { world.sessions = [row()]; });
   }
   assert.equal(JSON.stringify(await page.evaluate(() => ({ ...localStorage, ...sessionStorage }))).includes("wc -l"), false, "never stored");
+});
+
+/** The ordinary overview's labels, top to bottom. */
+const factLabels = (page) => page.locator(".preview-facts > .card-field > .card-label").allInnerTexts();
+const agentOf = (page) => page.locator(".agent-said");
+const metaOf = (page) => page.locator(".agent-said > .said-meta").allInnerTexts();
+const earlierKey = (page) => page.locator(".earlier-key");
+const earlierTexts = (page) => page.locator(".earlier-said .preview-said .md").allInnerTexts().then((all) => all.map((text) => text.trim()));
+const MIN = 60_000;
+/** A working agent that said four things since your prompt, with a branch the page can read back. */
+function talk(count = 4, extra = {}) {
+  const now = Date.now();
+  reset([session("a", { title: "Queue fix", group: "storefront", status: "running", context: PREVIEW_GOAL("Ship the feedback fixes as one pull request"), activity: { eventAt: now, current: { tool: "bash", detail: "npm test", at: now - 14_000 } },
+    workflow: { steps: STEPS_PEX, activeIndex: 1, updatedAt: 1 }, ...extra }), session("b", { title: "Other" })]);
+  world.busy.add("a");
+  world.spoken.add("a");
+  say("a", "user", "An older prompt", now - 30 * MIN);
+  say("a", "assistant", "An older answer.", now - 29 * MIN);
+  say("a", "user", "can you fix the queue too?", now - 5 * MIN - 5_000);
+  for (let n = 1; n < count; n += 1) work("a", `Note ${n} about the queue.`, undefined, now - 4 * MIN);
+  work("a", "Found it. The list was cut at two.", undefined, now - MIN - 5_000);
+}
+
+check("overview: goal, you, the agent, now and what waits read in the order they happened, each named, at 390, 820 and 1440", async (page) => {
+  for (const [width, height] of PREVIEW_WIDTHS) {
+    await page.setViewportSize({ width, height });
+    talk();
+    waits("a", ["also check it on the phone", "steer"]);
+    await open(page, "/#/preview/a");
+    await earlierKey(page).waitFor();
+    assert.deepEqual(await factLabels(page), ["Goal", "You", "Agent", "Now", "Queued"]);
+    assert.deepEqual((await factOf(page, "You").innerText()).split("\n").filter(Boolean), ["5m ago", "can you fix the queue too?"]);
+    assert.deepEqual(await metaOf(page), ["1m ago · latest of 4"]);
+    assert.equal(await earlierKey(page).innerText(), "3 earlier");
+    assert.match((await factOf(page, "Now").innerText()).replace(/\s+/gu, " "), /^Running npm test 1\ds Step 2 of 3: Execute$/u);
+    assert.equal(await page.locator(".preview-body > :is(.preview-goal, .preview-said, .preview-copy)").count(), 0, "nothing without a name");
+    const place = await page.evaluate(() => ({ now: document.querySelector(".run-line").getBoundingClientRect().bottom, dock: document.querySelector(".preview-dock").getBoundingClientRect().top, wide: document.documentElement.scrollWidth <= innerWidth }));
+    assert.ok(place.now <= place.dock && place.wide, `Now is on screen at ${width}: ${JSON.stringify(place)}`);
+    // At rest: no Now, and the step is in Details. The message is whole.
+    world.busy.delete("a");
+    waits("a");
+    change(() => { world.sessions[0] = { ...world.sessions[0], status: "idle", activity: undefined }; });
+    await assertSoon(async () => assert.deepEqual(await factLabels(page), ["Goal", "You", "Agent"]));
+    await unfoldIn(page, "Details");
+    assert.match(await page.locator(".preview-details").innerText(), /Step\s+2 of 3: Execute/u);
+    // You wrote last: what the agent said before that stands above it, with its age and no count.
+    say("a", "user", "Thanks. Now the docs");
+    await assertSoon(async () => assert.deepEqual(await factLabels(page), ["Goal", "Agent", "You"]));
+    assert.deepEqual(await metaOf(page), ["1m ago"]);
+    assert.equal(await earlierKey(page).count(), 0);
+    // One message since: an age, and no count.
+    say("a", "assistant", "The docs are in.");
+    await assertSoon(async () => assert.deepEqual(await factLabels(page), ["Goal", "You", "Agent"]));
+    assert.deepEqual(await metaOf(page), ["just now"]);
+    assert.equal(await earlierKey(page).count(), 0);
+  }
+});
+
+check("on a phone the first tap on Mark read after a reply counts, in the preview and the conversation", async (page) => withPage(page, { viewport: VIEWPORT, hasTouch: true, isMobile: true }, async (p) => {
+  for (const path of ["preview", "s"]) {
+    reset(QUEUE());
+    world.undoable = true;
+    await openQueued(p, `/#/${path}/a`);
+    await reply(p).fill("noted");
+    await p.locator("#app").getByRole("button", { name: "Send", exact: true }).tap();
+    await p.getByText(/^Accepted/u).waitFor();
+    assert.equal(await hashOf(p), `#/${path}/a`);
+    await markReadKey(p).tap();
+    await p.waitForURL(/#\/preview\/b$/u);
+  }
+}));
+
+check("overview: a turn that ends with a handoff and no words shows its outcome after your message, an older one before it", async (page) => {
+  for (const [minutes, order] of [[1, ["Goal", "Agent", "You", "Outcome"]], [9, ["Goal", "Agent", "Outcome", "You"]]]) {
+    talk();
+    world.busy.delete("a");
+    say("a", "user", "Thanks. Now the docs", Date.now() - 3 * MIN);
+    Object.assign(world.sessions[0], { status: "idle", activity: undefined, dismissedRequestId: "old", context: { ...PREVIEW_GOAL("Ship it"), updatedAt: Date.now() - minutes * MIN, attention: { requestId: "old", kind: "ready", title: "Docs done", text: "All in." } } });
+    await open(page, "/#/preview/a");
+    await agentOf(page).waitFor();
+    assert.deepEqual(await factLabels(page), order);
+    // Also when the agent never wrote a word before your message.
+    world.branches.set("a", []);
+    say("a", "user", "Now the docs", Date.now() - 3 * MIN);
+    await assertSoon(async () => assert.deepEqual(await factLabels(page), order.filter((label) => label !== "Agent")));
+  }
+});
+
+check("overview: a failed poll keeps the open earlier messages, and a send in flight keeps them until it is recorded; another session closes them", async (page) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  talk();
+  await open(page, "/#/preview/a");
+  await earlierKey(page).click();
+  await assertSoon(async () => assert.equal((await earlierTexts(page)).length, 3));
+  world.stateError = "Bridge interrupted";
+  await page.locator(".preview-dock", { hasText: "Bridge interrupted" }).waitFor();
+  assert.equal((await earlierTexts(page)).length, 3);
+  // Read again while the bridge is away: the reason shows on that line, and Retry works once it is back.
+  await earlierKey(page).click();
+  await earlierKey(page).click();
+  await page.locator(".earlier-said").getByText("Could not load · Bridge interrupted").waitFor();
+  assert.equal((await earlierTexts(page)).length, 3);
+  world.stateError = undefined;
+  await reply(page).waitFor();
+  await page.locator(".earlier-said").getByRole("button", { name: "Retry" }).click();
+  await page.locator(".earlier-said").getByText("Could not load").waitFor({ state: "detached" });
+  world.hold = null;
+  await reply(page).fill("one more thing");
+  await page.locator("#app").getByRole("button", { name: "Steer", exact: true }).click();
+  await assertSoon(() => assert.equal(typeof world.hold, "function"));
+  await page.waitForTimeout(1_700);
+  assert.equal((await earlierTexts(page)).length, 3);
+  world.hold();
+  await page.locator("#app .receipt", { hasText: /^Accepted/u }).waitFor();
+  assert.equal((await earlierTexts(page)).length, 3);
+  say("a", "user", "one more thing");
+  await page.locator(".earlier-said").waitFor({ state: "detached" });
+  // Another session, and back.
+  work("a", "New one.");
+  work("a", "New two.");
+  await earlierKey(page).click();
+  await assertSoon(async () => assert.deepEqual(await earlierTexts(page), ["New one."]));
+  await page.goto(`${base}/#/preview/b`);
+  await page.locator("#app .band-name", { hasText: "Other" }).waitFor();
+  assert.doesNotMatch(await page.locator("#app").innerText(), /New one/u);
+  await page.goto(`${base}/#/preview/a`);
+  await earlierKey(page).waitFor();
+  assert.equal(await page.locator(".earlier-said").count(), 0);
+});
+
+check("after a reply the right pane lets go of a session that is archived, parked, deleted or given a new conversation, and keeps a restarted one", async (page) => {
+  await desktop(page, async (wide) => {
+    const shown = wide.locator("#app .band-name");
+    const alter = (map) => change(() => { world.sessions = world.sessions.flatMap((row) => row.id === "a" ? map(row) : [row]); });
+    for (const [what, map, title] of [["archived", (row) => [{ ...row, bucket: "archived", bucketChangedAt: Date.now() }], "Second"], ["parked", (row) => [{ ...row, bucket: "backlog", bucketChangedAt: Date.now() }], "Second"], ["deleted", () => [], "Second"],
+      ["a new conversation", (row) => [{ ...row, piSessionId: "pi-a-new", context: undefined }], "Second"], ["restarted", (row) => [{ ...row, interaction: { version: 1, instanceId: "inst-new" } }], "First"], ["stopped", (row) => [{ ...row, status: "stopped", interaction: undefined }], "First"]]) {
+      reset(QUEUE());
+      await open(wide);
+      await assertSoon(async () => assert.equal(await shown.textContent(), "First"));
+      world.hold = null;
+      await reply(wide).fill("go on");
+      await wide.locator("#app").getByRole("button", { name: "Send", exact: true }).click();
+      await assertSoon(() => assert.equal(typeof world.hold, "function"));
+      // While the send is out, its request already cleared.
+      alter((row) => map({ ...row, context: undefined }));
+      await assertSoon(async () => assert.equal(await shown.textContent(), title, what));
+      world.hold();
+      await wide.waitForTimeout(500);
+      assert.equal(await shown.textContent(), title, `${what}: after the receipt`);
+    }
+    await wide.getByRole("button", { name: "Resume" }).waitFor();
+  });
+});
+
+check("on a phone a press on a key while the reply box has focus acts once, and selection, scrolling and sheets work as before", async (page) => withPage(page, { viewport: VIEWPORT, hasTouch: true, isMobile: true }, async (p) => {
+  const cdp = await p.context().newCDPSession(p);
+  const touch = (type, points) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points });
+  for (const path of ["preview", "s"]) {
+    reset(QUEUE());
+    say("a", "user", "Go");
+    for (let n = 0; n < 12; n += 1) work("a", `Long note ${n}. `.repeat(12));
+    say("a", "assistant", "Words to select here.");
+    world.said.set("a", "Words to select here. ".repeat(80));
+    await open(p, `/#/${path}/a`);
+    // Later opens its choices at the first tap, over a reply box that had focus.
+    await markReadKey(p).waitFor();
+    await reply(p).tap();
+    await p.locator("#app").getByRole("button", { name: "Later…" }).tap();
+    await p.locator("#settings").getByText("30 minutes").waitFor();
+    assert.equal(await reply(p).evaluate((el) => el === document.activeElement), false, "the keyboard closes");
+    await p.locator("#settings").getByText("30 minutes").tap();
+    await assertSoon(() => assert.ok(world.calls.some((call) => call.startsWith("later:a:"))));
+    // A drag that starts on a key scrolls and does not press it.
+    reset(QUEUE());
+    world.sessions[0].context.attention.text = "A long handoff. ".repeat(120);
+    for (let n = 0; n < 30; n += 1) say("a", n % 2 ? "assistant" : "user", `Message ${n}\n\nsecond`);
+    await open(p, `/#/${path}/a`);
+    await reply(p).tap();
+    const key = p.locator("#app").getByRole("button", { name: "Mark read" });
+    await key.evaluate((el) => window.scrollBy(0, el.getBoundingClientRect().top - 300));
+    await p.waitForTimeout(200);
+    const box = await key.boundingBox();
+    const [x, y, before] = [box.x + box.width / 2, box.y + box.height / 2, await p.evaluate(() => window.scrollY)];
+    const by = before > 150 ? 1 : -1;
+    await touch("touchStart", [{ x, y }]);
+    for (let step = 1; step <= 8; step += 1) await touch("touchMove", [{ x, y: y + by * step * 15 }]);
+    await touch("touchEnd", []);
+    await p.waitForTimeout(300);
+    assert.notEqual(await p.evaluate(() => window.scrollY), before, `${path}: it scrolled`);
+    assert.equal(world.calls.some((call) => call.startsWith("ack:")), false, `${path}: nothing was pressed`);
+    // A tap on plain text still leaves the box.
+    await reply(p).focus();
+    await p.locator("#app .band").first().tap({ position: { x: 150, y: 10 } });
+    assert.equal(await reply(p).evaluate((el) => el === document.activeElement), false);
+  }
+}));
+
+check("in a narrow window with a mouse, a press beside the reply box takes the focus with it, and text beside it can still be selected", async (page) => withPage(page, { viewport: VIEWPORT }, async (p) => {
+  reset([session("a", { status: "running" })]);
+  world.busy.add("a");
+  world.said.set("a", "Words to select here.\n\n".repeat(30));
+  await open(p, "/#/preview/a");
+  await p.locator(".said-key").waitFor();
+  await reply(p).fill("a draft");
+  await p.locator(".said-key").click();
+  assert.equal(await p.locator(".said-key").innerText(), "Show less");
+  await p.keyboard.press("Enter");
+  await assertSoon(async () => assert.equal(await p.locator(".said-key").innerText(), "Show all"));
+  assert.deepEqual(sends(), [], "Enter acts on the key, never on the draft");
+  // The first press on text leaves the box and brings the status line back; a drag then selects.
+  await reply(p).focus();
+  await p.locator(".preview-said .md p").first().click();
+  assert.equal(await reply(p).evaluate((el) => el === document.activeElement), false);
+  const at = await p.locator(".preview-said .md p").first().boundingBox();
+  await p.mouse.move(at.x + 2, at.y + at.height / 2);
+  await p.mouse.down();
+  await p.mouse.move(at.x + 80, at.y + at.height / 2, { steps: 5 });
+  await p.mouse.up();
+  assert.ok((await p.evaluate(() => String(getSelection()))).length > 1);
+}));
+
+check("after a reply the right pane keeps the session, also when its request clears before the receipt, until a pick, Next request or Mark read", async (page) => {
+  await desktop(page, async (wide) => {
+    const shown = wide.locator("#app .band-name");
+    const clear = (id) => change(() => { world.sessions = world.sessions.map((row) => row.id === id ? { ...row, context: undefined } : row); });
+    const sendIt = async (text, key = "Send") => { await reply(wide).fill(text); await wide.locator("#app").getByRole("button", { name: key, exact: true }).click(); };
+    const start = async () => { reset(QUEUE()); world.undoable = true; await open(wide); await assertSoon(async () => assert.equal(await shown.textContent(), "First")); };
+    const accepted = () => wide.locator("#app .receipt", { hasText: /^Accepted/u }).waitFor();
+    for (const mode of ["Send", "Queue", "Steer"]) {
+      await start();
+      if (mode !== "Send") { world.busy.add("a"); await wide.locator("#app").getByRole("button", { name: "Stop", exact: true }).waitFor({ timeout: 5_000 }); }
+      // The request clears while the send is still out.
+      await wide.evaluate(() => { window.hubLoading = 0; new MutationObserver(() => { if (/Loading…/u.test(document.querySelector("#app .preview-body")?.textContent ?? "")) window.hubLoading += 1; }).observe(document.querySelector("#app"), { subtree: true, childList: true }); });
+      world.hold = null;
+      await sendIt("go on", mode);
+      await assertSoon(() => assert.equal(typeof world.hold, "function"));
+      clear("a");
+      await wide.waitForTimeout(300);
+      assert.equal(await shown.textContent(), "First", `${mode}: while it is sent`);
+      world.hold();
+      await accepted();
+      // Focus in the pane and later polls change nothing.
+      await reply(wide).click();
+      await wide.waitForTimeout(1_800);
+      assert.equal(await shown.textContent(), "First", `${mode}: after it`);
+      assert.equal(await hashOf(wide), "");
+      assert.equal(await wide.evaluate(() => window.hubLoading), 0, "its text never gives way to Loading");
+    }
+    // Next request leaves it.
+    await wide.evaluate(() => document.activeElement.blur());
+    await wide.keyboard.press("]");
+    await wide.waitForURL(/#\/preview\/b$/u);
+    // Mark read moves on, also with the request the reply left open.
+    await start();
+    await sendIt("noted");
+    await accepted();
+    await markReadKey(wide).click();
+    await assertSoon(async () => assert.equal(await shown.textContent(), "Second"));
+    // A pick leaves it, and the list's own pane then starts at the first request again.
+    await sendIt("thanks");
+    await accepted();
+    await rowOf(wide, "Third").locator(".row-main").click();
+    await wide.waitForURL(/#\/preview\/c$/u);
+    await wide.goBack();
+    await assertSoon(async () => assert.equal(await shown.textContent(), "Second"));
+    // Another conversation in the same session is not the one replied to.
+    await sendIt("again");
+    await accepted();
+    clear("b");
+    change(() => { world.sessions = world.sessions.map((row) => row.id === "b" ? { ...row, piSessionId: "pi-b-new" } : row); });
+    await assertSoon(async () => assert.equal(await shown.textContent(), "Third"));
+  });
+});
+
+if (process.env.SHOTS) for (const scheme of ["light", "dark"]) for (const [width, height] of [[390, 844], [1440, 900]]) check(`overview pictures ${scheme} ${width}`, async (page) => withPage(page, { viewport: { width, height }, colorScheme: scheme, hasTouch: width === 390 }, async (p) => {
+  const shot = async (name) => { await hubFonts(p); await p.waitForTimeout(150); await p.screenshot({ path: join(process.env.SHOTS, `overview-${name}-${width}-${scheme}.png`) }); };
+  talk();
+  waits("a", ["also check it on the phone", "steer"], ["then the docs", "followUp"], ["and the changelog", "followUp"]);
+  await open(p, "/#/preview/a");
+  await earlierKey(p).waitFor();
+  await shot("working");
+  await earlierKey(p).click();
+  await assertSoon(async () => assert.equal((await earlierTexts(p)).length, 3));
+  await shot("earlier-open");
+  say("a", "user", "Thanks, now the docs please");
+  await assertSoon(async () => assert.deepEqual(await factLabels(p), ["Goal", "Agent", "You", "Now", "Queued"]));
+  await shot("you-last");
+  say("a", "assistant", LONG_MESSAGE);
+  await assertSoon(async () => assert.equal(await p.locator(".said-key").isVisible(), true));
+  await shot("long");
+  waits("a"); world.busy.delete("a");
+  change(() => { world.sessions[0] = { ...world.sessions[0], status: "idle", activity: undefined, dismissedRequestId: "old", context: { ...PREVIEW_GOAL("Ship the feedback fixes as one pull request"), attention: { requestId: "old", kind: "ready", title: "Queue fixed on all widths", text: "Done" } } }; });
+  say("a", "assistant", "The docs are in, and the queue shows every message.");
+  await assertSoon(async () => assert.deepEqual(await factLabels(p), ["Goal", "You", "Agent", "Outcome"]));
+  await shot("resting");
+}));
+
+check("overview: an older bridge shows its words in the same order with no age and no count", async (page) => {
+  talk(1);
+  world.spoken.clear();
+  world.prompts.set("a", "Add the docs");
+  world.said.set("a", "Reading them.");
+  await open(page, "/#/preview/a");
+  await agentOf(page).waitFor();
+  assert.deepEqual(await factLabels(page), ["Goal", "You", "Agent", "Now"]);
+  assert.equal(await page.locator(".said-meta, .earlier-key").count(), 0);
+});
+
+check("overview: a failed or interrupted turn, a question and a request keep their own order", async (page) => {
+  talk();
+  await open(page, "/#/preview/a");
+  await earlierKey(page).click();
+  await assertSoon(async () => assert.equal((await earlierTexts(page)).length, 3));
+  world.busy.delete("a");
+  for (const [turnEnd, lead] of [[{ kind: "failed", reason: "credit balance too low" }, ["Ship the feedback fixes as one pull request", "credit balance too low"]], [{ kind: "interrupted", what: "turn" }, ["Ship the feedback fixes as one pull request", "Found it. The list was cut at two."]]]) {
+    change(() => { world.sessions[0] = { ...world.sessions[0], status: "waiting", activity: undefined, turnEnd }; });
+    await page.locator(".agent-said").waitFor({ state: "detached" });
+    assert.deepEqual((await previewOrder(page)).slice(0, 2), lead);
+    assert.equal(await page.locator(".earlier-said, .earlier-key").count(), 0);
+  }
+  change(() => { world.sessions[0] = session("a", { title: "Queue fix", status: "waiting", ...attention("ready", "r1", "All done") }); });
+  await page.locator(".preview-headline", { hasText: "All done" }).waitFor();
+  assert.equal(await page.locator(".agent-said").count(), 0);
+});
+
+for (const width of [390, 1440]) check(`overview: the earlier messages open in place, oldest first, take new ones in, and close with their turn, at ${width}`, async (page) => withPage(page, { viewport: { width, height: 844 }, hasTouch: width === 390 }, async (p) => {
+  talk();
+  await open(p, "/#/preview/a");
+  await earlierKey(p).waitFor();
+  const reads = world.reads.length;
+  // By keyboard: the key keeps focus as it moves above the list.
+  await earlierKey(p).focus();
+  await p.keyboard.press("Enter");
+  await assertSoon(async () => assert.deepEqual(await earlierTexts(p), ["Note 1 about the queue.", "Note 2 about the queue.", "Note 3 about the queue."]));
+  assert.deepEqual(await p.locator(".earlier-said .said-meta").allInnerTexts(), ["4m ago", "4m ago", "4m ago"]);
+  assert.equal(world.reads.length, reads + 1, "one read, and none while it stays open");
+  assert.equal(await earlierKey(p).innerText(), "3 earlier · Show fewer");
+  assert.equal(await earlierKey(p).evaluate((el) => el === document.activeElement && el.getAttribute("aria-expanded")), "true");
+  assert.equal(await p.getByRole("button", { name: "Show older" }).count(), 0);
+  // A message being written is the latest; once recorded it is not counted again, and the one before it joins the list.
+  world.writing.set("a", { role: "assistant", timestamp: 77, content: [{ type: "text", text: "Checking the pho" }] });
+  await assertSoon(async () => assert.match((await metaOf(p))[0], /latest of 5$/u));
+  await assertSoon(async () => assert.equal((await earlierTexts(p)).at(-1), "Found it. The list was cut at two."));
+  const done = say("a", "assistant", "Checking the phone layout.");
+  done.message.timestamp = 77;
+  await agentOf(p).locator("> .preview-said", { hasText: "Checking the phone layout." }).waitFor();
+  assert.match((await metaOf(p))[0], /latest of 5$/u);
+  assert.equal((await earlierTexts(p)).length, 4);
+  assert.equal(await earlierKey(p).evaluate((el) => el === document.activeElement && el.textContent), "4 earlier · Show fewer", "the key keeps focus as the count grows");
+  assert.equal(await p.evaluate(() => location.hash), "#/preview/a", "nothing jumps to the conversation");
+  await earlierKey(p).click();
+  assert.equal(await p.locator(".earlier-said").count(), 0);
+  assert.equal(await earlierKey(p).innerText(), "4 earlier");
+  await earlierKey(p).click();
+  await assertSoon(async () => assert.equal((await earlierTexts(p)).length, 4));
+  // Another branch closes it.
+  world.writing.delete("a");
+  world.branches.set("a", []);
+  world.branchId = "moved";
+  say("a", "user", "Another branch");
+  work("a", "Branch one.");
+  work("a", "Branch two.");
+  await assertSoon(async () => assert.equal(await earlierKey(p).innerText(), "1 earlier"));
+  assert.equal(await p.locator(".earlier-said").count(), 0);
+  assert.equal(JSON.stringify(await p.evaluate(() => ({ ...localStorage, ...sessionStorage }))).includes("Branch one"), false, "never stored");
+}));
+
+check("overview: many earlier messages come a page at a time, a failed read says so on its line, and a late one is dropped", async (page) => {
+  talk(50);
+  await open(page, "/#/preview/a");
+  await earlierKey(page).click();
+  const older = page.getByRole("button", { name: "Show older" });
+  await older.waitFor();
+  assert.equal((await earlierTexts(page)).length, 19);
+  assert.equal((await earlierTexts(page))[0], "Note 31 about the queue.");
+  world.failEarlier = new Error("Bridge busy");
+  await older.click();
+  await page.locator(".earlier-said").getByText("Could not load · HTTP 503").waitFor();
+  assert.equal((await earlierTexts(page)).length, 19, "the rest stays");
+  world.failEarlier = undefined;
+  await page.locator(".earlier-said").getByRole("button", { name: "Retry" }).click();
+  await assertSoon(async () => assert.equal((await earlierTexts(page)).length, 39));
+  await older.click();
+  await assertSoon(async () => assert.equal((await earlierTexts(page)).length, 49));
+  assert.equal((await earlierTexts(page))[0], "Note 1 about the queue.");
+  assert.equal(await older.count(), 0, "your message ends it");
+  assert.doesNotMatch(await agentOf(page).innerText(), /older answer/u);
+  // The page read already holds your next message, before the preview knows of it: its turn never joins this list.
+  await earlierKey(page).click();
+  await page.evaluate(() => { const real = fetch; window.fetch = async (path, ...rest) => { if (String(path).includes("conversation=0")) await new Promise((done) => { window.go = done; }); return real(path, ...rest); }; });
+  await page.waitForTimeout(1_600);
+  say("a", "user", "Next thing");
+  // More than a page of it.
+  for (let n = 0; n < 25; n += 1) work("a", "An answer to the next thing.");
+  await earlierKey(page).click();
+  await page.waitForTimeout(500);
+  assert.ok((await earlierTexts(page)).length > 0);
+  assert.equal((await earlierTexts(page)).some((text) => text.includes("next thing")), false);
+  await page.reload();
+  await agentOf(page).waitFor();
+  work("a", "And another.");
+  await earlierKey(page).waitFor();
+  await earlierKey(page).click();
+  await assertSoon(async () => assert.equal((await earlierTexts(page)).length, 19));
+  // A read still out when you write again shows nothing of the turn before.
+  await earlierKey(page).click();
+  world.readDelayMs = 1_800;
+  await earlierKey(page).click();
+  say("a", "user", "Something new");
+  await assertSoon(async () => assert.deepEqual(await factLabels(page), ["Goal", "Agent", "You", "Now"]));
+  await page.waitForTimeout(2_000);
+  world.readDelayMs = 0;
+  assert.equal(await page.locator(".earlier-said").count(), 0);
+});
+
+check("overview: polling keeps the place read among the earlier messages, also when the latest joins them", async (page) => {
+  for (const [width, height] of [[390, 620], [1440, 620]]) {
+    await page.setViewportSize({ width, height });
+    talk(12);
+    await open(page, "/#/preview/a");
+    await earlierKey(page).click();
+    await assertSoon(async () => assert.equal((await earlierTexts(page)).length, 11));
+    const latest = agentOf(page).locator("> .said-meta");
+    await latest.evaluate((el) => window.scrollBy(0, el.getBoundingClientRect().top - 250));
+    const read = page.locator(".earlier-said li", { hasText: "Note 10 about" });
+    const top = () => read.evaluate((el) => el.getBoundingClientRect().top);
+    const was = await top();
+    work("a", "One more thing.");
+    await assertSoon(async () => assert.equal((await earlierTexts(page)).length, 12));
+    await page.waitForTimeout(300);
+    assert.ok(Math.abs(await top() - was) <= 1.5, `${width}: ${was} to ${await top()}`);
+  }
 });
 
 const LONG_MESSAGE = ["Here is what I found so far in the checkout.", "", "| Country | Addresses tried | Wrongly refused |", "|---|---:|---:|", ...Array.from({ length: 12 }, (_, n) => `| Country ${n} | ${n * 7} | ${n} |`), "", "```js", `const wide = "${"x".repeat(240)}";`, "```", "", ...Array.from({ length: 20 }, (_, n) => `Paragraph ${n} of a long message.\n`)].join("\n");
@@ -17601,7 +19090,7 @@ check("preview: text being written, a call and a queued message that come and go
       await still("writing");
     }
     change(() => { world.sessions = [row({ current: { tool: "bash", detail: "npm test", at: Date.now() } })]; });
-    await factOf(p, "Running").waitFor();
+    await factOf(p, "Now").getByText("npm test").first().waitFor();
     waits("a", ["One", "steer"], ["Two", "followUp"]);
     await factOf(p, "Queued").waitFor();
     await still("a call and queued messages");
@@ -17637,7 +19126,7 @@ check("preview: ages move in place, unknown activity says nothing, and older bri
     // A screen reader hears the project, then the title.
     assert.ok(await page.getByRole("heading", { level: 1, name: new RegExp(`^${project} Session title`, "u") }).count());
     await open(page, "/#/preview/old");
-    assert.match(await factOf(page, "Running").innerText(), /^npm test\s+1m$/u);
+    assert.match(await factOf(page, "Now").innerText(), /^Running npm test\s+1m$/u);
     assert.equal(await page.locator(".ro-activity").count(), 0);
     await page.getByRole("button", { name: "Show the whole call" }).click();
     assert.equal(await page.locator(".run-text").textContent(), "npm test");
@@ -17689,6 +19178,412 @@ check("list: grouped by repository a project that repeats the heading is left ou
   assert.deepEqual([await page.locator(".chat-band .band-project").textContent(), await page.locator(".chat-band .band-name").textContent()], ["Map", "Tiles"]);
   const weights = await page.locator(".chat-band .band-id").evaluate((el) => [".band-project", ".band-name"].map((name) => getComputedStyle(el.querySelector(name)).fontWeight));
   assert.deepEqual(weights, ["700", "400"]);
+});
+
+// ---- turns that did not finish ----
+
+const CUT_QUESTION = { kind: "interrupted", what: "question", toolCallId: "q1" };
+const TURN_END_STEPS = [{ id: "plan", short: "PL", label: "Plan" }, { id: "execute", short: "EX", label: "Execute" }];
+const turnEndFleet = () => {
+  const flow = { steps: TURN_END_STEPS, activeIndex: 1, updatedAt: 1 };
+  reset([
+    session("ask", { title: "Asks", group: "app", status: "waiting", ...attention("question", "r-ask", "Which layout?") }),
+    session("fail", { title: "Checkout", group: "myapp", lastActivityAt: Date.now() - 120_000, workflow: flow, turnEnd: { kind: "failed", reason: "Credit balance too low" } }),
+    session("both", { title: "Older request", group: "myapp", turnEnd: { kind: "failed", reason: "Overloaded" }, ...attention("ready", "r-old", "The plan is ready") }),
+    session("cut", { title: "Queued Messages", group: "hub", lastActivityAt: Date.now() - 60_000, turnEnd: CUT_QUESTION }),
+    session("half", { title: "Half done", group: "hub", workflow: { ...flow, activity: { id: "read", label: "Reading" } }, turnEnd: { kind: "interrupted", what: "turn" } }),
+  ]);
+  say("fail", "user", "Go on");
+  say("cut", "user", "Start");
+  work("cut", "", [["ask_user_question", { questions: [{ question: "Plan or build?", header: "Scope", options: [{ label: "Plan only", description: "Write the plan" }, { label: "Build", description: "Do it all" }] }] }]]);
+  world.branches.get("cut").at(-1).message.content[0].id = "q1";
+  say("half", "user", "Go");
+  work("half", "Reading the code", [["bash", { command: "npm test" }, null]]);
+};
+const endLine = (page) => page.locator(".transcript .turn-notice");
+
+check("a failed turn is a fault in the list, board and preview with its reason, before an older request; a cut-off one keeps its tier", async (page) => {
+  turnEndFleet();
+  await open(page);
+  const tier = (name) => page.locator(".row", { hasText: name }).evaluate((row) => { for (let el = row; el; el = el.previousElementSibling ?? el.parentElement) { const head = el.querySelector?.(".tier-head, h2"); if (head && !el.contains(row)) return head.textContent; if (el.matches?.(".tier-head, h2")) return el.textContent; } });
+  for (const [name, reason] of [["Checkout", "Credit balance too low"], ["Older request", "Overloaded"]]) {
+    const row = rowOf(page, name);
+    assert.deepEqual(await row.locator(".status-line .state-word, .status-line .line-text").allTextContents(), ["Turn failed", reason]);
+    assert.equal(await row.locator(".state-word").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--error"));
+    assert.match(await tier(name) ?? "", /Health/iu);
+  }
+  await page.getByRole("button", { name: /^Resting/u }).click();
+  for (const [name, text] of [["Queued Messages", "question not answered"], ["Half done", "turn did not finish"]]) {
+    const row = rowOf(page, name);
+    assert.deepEqual(await row.locator(".status-line .state-word, .status-line .line-text").allTextContents(), ["Interrupted", text]);
+    assert.equal(await row.locator(".state-word").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--muted"));
+  }
+  await open(page, "/#/preview/fail");
+  await page.locator(".preview-fault").waitFor();
+  assert.equal(await page.locator(".preview-fault").textContent(), "Credit balance too low");
+  assert.match(await page.locator(".preview-readout").textContent(), /^Turn failed/u);
+  assert.equal(await page.locator(".resume-key").count(), 0, "Pi still runs: there is nothing to resume");
+  assert.equal(await reply(page).isVisible(), true);
+  await open(page, "/#/preview/cut");
+  await page.locator(".ro-cut").waitFor();
+  assert.match(await page.locator(".preview-readout").textContent(), /^\S?\s*Interrupted · question not answered/u);
+  assert.equal(await page.locator(".preview-body .qform, .card-quiet").count(), 0);
+  await open(page, "/#/board");
+  const card = page.locator(".lane .row-main", { hasText: "Checkout" }).first();
+  await card.waitFor();
+  assert.match(await card.textContent(), /^Turn failed Credit balance too low/u);
+  assert.match(await page.locator(".lane .row-main", { hasText: "Half done" }).first().textContent(), /Interrupted · turn did not finish/u);
+});
+
+check("a conversation ends with why its turn did not finish; it appears and clears in the open view, and a reply is sent", async (page) => {
+  turnEndFleet();
+  // The older request's suggested reply is offered, never filled in.
+  world.sessions.find((row) => row.id === "both").context.attention.reply = "Ship it.";
+  say("both", "user", "Plan it");
+  await openChat(page, "both");
+  await endLine(page).waitFor();
+  assert.equal(await reply(page).inputValue(), "");
+  await openChat(page, "cut");
+  await page.locator(".transcript .cut-off").waitFor();
+  assert.equal(await endLine(page).textContent(), "Not answered. The session restarted. Reply to continue.");
+  assert.equal(await page.locator(".turn.is-question.cut-off").count(), 1);
+  const cut = page.locator(".turn.is-question.cut-off");
+  assert.equal(await cut.locator(".turn-notice").count(), 1);
+  assert.equal(await cut.locator(".md").isVisible(), false, "the old question is folded");
+  await cut.getByText("Show original question").click();
+  assert.ok(await cut.locator(".md").isVisible());
+  assert.equal(await page.locator(".qform").count(), 0);
+  await reply(page).fill("Plan only");
+  await page.locator(".dock").getByRole("button", { name: "Send", exact: true }).click();
+  await assertSoon(() => assert.ok(world.calls.includes("send:cut:send:Plan only")));
+  // The next turn starts: the row works before the read that no longer has the line.
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "cut" ? { ...row, status: "running", turnEnd: undefined } : row); });
+  await endLine(page).waitFor({ state: "detached" });
+  // It fails in the view that is open.
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "cut" ? { ...row, status: "waiting", turnEnd: { kind: "failed", reason: "tool_use ids were found without tool_result blocks" } } : row); });
+  await endLine(page).waitFor();
+  assert.deepEqual(await endLine(page).locator("p").allTextContents(), [`${nerd.error} Turn failed`, "tool_use ids were found without tool_result blocks"]);
+  assert.equal(await page.locator(".cut-off").count(), 0);
+  assert.ok(await fromEnd(page) <= 2, "the view follows to the line");
+  assert.equal(await reply(page).isEnabled(), true);
+  change(() => { world.sessions = world.sessions.map(({ turnEnd: _, ...row }) => row); });
+  await endLine(page).waitFor({ state: "detached" });
+  if (process.env.SHOTS) for (const [size, viewport] of [["390", VIEWPORT], ["1440", { width: 1440, height: 900 }]]) {
+    turnEndFleet();
+    const unfold = async (shot) => { const key = shot.getByRole("button", { name: /^Resting/u }); if (await key.isVisible()) await key.click(); };
+    for (const [name, path] of [["list", "/"], ["failed", "/#/s/fail"], ["cut", "/#/s/cut"], ["half", "/#/s/half"], ["preview-failed", "/#/preview/fail"], ["preview-both", "/#/preview/both"], ["preview-cut", "/#/preview/cut"], ["board", "/#/board/fail"]])
+      await shoot(page, { viewport }, path, unfold, `turn-${name}-${size}.png`, 700);
+  }
+});
+
+// ---- Up and Down in the reply box: earlier messages ----
+
+const replyState = (page) => reply(page).evaluate((box) => [box.value, box.selectionStart, box.selectionEnd]);
+/** Press `key`, then wait for the box to hold `text` with its caret at the start or end. */
+async function recalls(page, key, text, edge = "start") {
+  await page.keyboard.press(key);
+  const caret = edge === "start" ? 0 : text.length;
+  await assertSoon(async () => assert.deepEqual(await replyState(page), [text, caret, caret]));
+}
+/** Focus the reply box with this draft and the caret at its start. */
+async function startDraft(page, text = "") {
+  await reply(page).fill(text);
+  await reply(page).evaluate((box) => box.setSelectionRange(0, 0));
+}
+
+for (const [name, path, size] of [["conversation", "/#/s/a", WIDE], ["overview", "/#/preview/a", { width: 1440, height: 900 }]]) check(`reply history in the ${name}: Up goes back over pages, Down forward and to the exact draft`, async (page) => {
+  await withPage(page, { viewport: size }, async (wide) => {
+    reset([session("a")]);
+    say("a", "user", "The very first");
+    for (let index = 0; index < 45; index += 1) say("a", "assistant", `Note ${index}`);
+    say("a", "user", "Fix the login test");
+    say("a", "assistant", "Done.");
+    say("a", "user", "Run the full\nsuite");
+    say("a", "user", "Run the full\nsuite");
+    await open(wide, path);
+    await startDraft(wide, "half a thought ");
+    const read = world.reads.length;
+    await recalls(wide, "ArrowUp", "Run the full\nsuite");
+    assert.equal(world.reads.slice(read).filter(({ options }) => options.before).length, 0, "no older page before it is needed");
+    await recalls(wide, "ArrowUp", "Fix the login test");
+    await recalls(wide, "ArrowUp", "The very first");
+    await recalls(wide, "ArrowUp", "The very first");
+    await recalls(wide, "ArrowDown", "Fix the login test", "end");
+    await recalls(wide, "ArrowUp", "The very first");
+    // The stored draft is still the reader's own.
+    await wide.waitForTimeout(500);
+    assert.equal(await wide.evaluate(() => sessionStorage.getItem("hub.draft:a:pi-a")), "half a thought ");
+    assert.equal((await wide.evaluate(() => JSON.stringify({ ...sessionStorage, ...localStorage }))).includes("very first"), false, "nothing recalled is stored");
+    await recalls(wide, "ArrowDown", "Fix the login test", "end");
+    await recalls(wide, "ArrowDown", "Run the full\nsuite", "end");
+    await wide.keyboard.press("ArrowDown");
+    await assertSoon(async () => assert.deepEqual(await replyState(wide), ["half a thought ", 0, 0]));
+    assert.deepEqual(world.calls, [], "nothing is sent");
+    // An edit makes it the draft, and Down no longer leaves it.
+    await recalls(wide, "ArrowUp", "Run the full\nsuite");
+    await wide.keyboard.type("Now: ");
+    await wide.keyboard.press("ArrowDown");
+    assert.equal((await replyState(wide))[0], "Now: Run the full\nsuite");
+    await assertSoon(async () => assert.equal(await wide.evaluate(() => sessionStorage.getItem("hub.draft:a:pi-a")), "Now: Run the full\nsuite"));
+  });
+});
+
+check("reply history: the arrows still move the caret in several lines, and the skill list and step chips keep their keys", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a", { workflow: { steps: [{ id: "plan", short: "PL" }, { id: "review", short: "RV" }], activeIndex: 0, updatedAt: 1 } })]);
+    world.skills = [{ name: "plan" }, { name: "review" }, { name: "reflect" }];
+    say("a", "user", "Earlier");
+    say("a", "user", '<skill name="review" location="/s/SKILL.md">\nSECRET\n</skill>\n\nthe card');
+    say("a", "user", '<skill name="review" location="/s/SKILL.md">\nSECRET\n</skill>');
+    await open(wide, "/#/s/a");
+    await reply(wide).fill("one\ntwo");
+    await reply(wide).evaluate((box) => box.setSelectionRange(5, 5));
+    await wide.keyboard.press("ArrowUp");
+    assert.deepEqual(await replyState(wide), ["one\ntwo", 1, 1]);
+    await wide.keyboard.press("ArrowDown");
+    assert.deepEqual(await replyState(wide), ["one\ntwo", 5, 5]);
+    // The list takes the arrows while it shows.
+    await reply(wide).fill("/re");
+    await wide.keyboard.press("ArrowDown");
+    await wide.locator(".skill[aria-selected=true]", { hasText: "/reflect" }).waitFor();
+    assert.equal((await replyState(wide))[0], "/re");
+    // An empty box: left and right choose a step, up recalls. A recalled command opens no list over the arrows.
+    await startDraft(wide);
+    await wide.locator(".steps-row .chip.primary", { hasText: "/plan" }).waitFor();
+    await wide.keyboard.press("ArrowRight");
+    await wide.locator(".steps-row .chip.primary", { hasText: "/review" }).waitFor();
+    await recalls(wide, "ArrowUp", "/review");
+    assert.equal(await wide.locator(".skill").count(), 0);
+    await recalls(wide, "ArrowUp", "/review the card");
+    await recalls(wide, "ArrowUp", "Earlier");
+    await recalls(wide, "ArrowDown", "/review the card", "end");
+    await recalls(wide, "ArrowDown", "/review", "end");
+    await wide.keyboard.press("Enter");
+    await assertSoon(() => assert.deepEqual(sends(), ["send:a:send:/skill:review"]));
+  });
+});
+
+check("reply history: sending a recalled message keeps the unsent draft; a refused one stays in the box", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a")]);
+    say("a", "user", "Run it again");
+    await open(wide, "/#/s/a");
+    await startDraft(wide, "half a thought");
+    await recalls(wide, "ArrowUp", "Run it again");
+    world.fail = new Error("Not now");
+    await wide.keyboard.press("Enter");
+    await wide.getByText(/^Rejected/u).waitFor();
+    assert.equal((await replyState(wide))[0], "Run it again");
+    world.fail = undefined;
+    await wide.keyboard.press("Meta+Enter");
+    await assertSoon(async () => assert.equal((await replyState(wide))[0], "half a thought"));
+    await wide.keyboard.press("Meta+Enter");
+    await wide.waitForTimeout(150);
+    assert.equal((await replyState(wide))[0], "half a thought");
+    assert.deepEqual(sends(), ["send:a:send:Run it again", "send:a:send:Run it again"]);
+  });
+});
+
+for (const press of ["Enter", "Send"]) check(`reply history: a second ${press} leaves a restored draft alone but a new edit sends immediately`, async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a")]);
+    say("a", "user", "Earlier");
+    await open(wide, "/#/s/a");
+    await startDraft(wide, "unfinished");
+    await recalls(wide, "ArrowUp", "Earlier");
+    const send = () => press === "Enter" ? wide.keyboard.press(press) : dockKey(wide, press).click();
+    await send();
+    await assertSoon(async () => assert.equal(await reply(wide).inputValue(), "unfinished"));
+    await send();
+    await wide.waitForTimeout(150);
+    assert.deepEqual(sends(), ["send:a:send:Earlier"]);
+    await reply(wide).fill("finished");
+    await send();
+    await assertSoon(() => assert.deepEqual(sends(), ["send:a:send:Earlier", "send:a:send:finished"]));
+  });
+});
+
+check("reply delivery unknown: a quick repeat does not retry, a deliberate later press does", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a")]);
+    world.fail = new Error(DELIVERY_UNCONFIRMED);
+    await open(wide, "/#/s/a");
+    await reply(wide).fill("maybe sent");
+    await wide.keyboard.press("Enter");
+    await wide.locator(".dock .receipt", { hasText: "Delivery unknown" }).waitFor();
+    await wide.keyboard.press(CMD_ENTER);
+    await dockKey(wide, "Send").click();
+    await wide.waitForTimeout(1_100);
+    assert.deepEqual(sends(), ["send:a:send:maybe sent"]);
+    world.fail = undefined;
+    await dockKey(wide, "Send").click();
+    await assertSoon(async () => assert.equal(await reply(wide).inputValue(), ""));
+    assert.equal(sends().length, 2);
+  });
+});
+
+check("reply history: Use as reply over a recalled message leaves the draft underneath", async (page) => {
+  await desktop(page, async (wide) => {
+    const request = attention("ready", "r1", "Ready to go");
+    request.context.attention.reply = "Proceed";
+    reset([session("a", { status: "waiting", ...request })]);
+    say("a", "user", "Earlier");
+    await open(wide, "/#/s/a");
+    await startDraft(wide, "unfinished");
+    for (const key of ["ArrowDown", "Control+u", "Enter"]) {
+      await recalls(wide, "ArrowUp", "Earlier");
+      await wide.getByRole("button", { name: "Use as reply" }).click();
+      assert.equal(await reply(wide).inputValue(), "Proceed");
+      await wide.keyboard.press(key);
+      await assertSoon(async () => assert.equal(await reply(wide).inputValue(), "unfinished"));
+    }
+    assert.deepEqual(sends(), ["send:a:send:Proceed"]);
+  });
+});
+
+check("reply history: a late or failed read changes nothing; another session or branch never shows these messages", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a"), session("b")]);
+    say("a", "user", "From a");
+    say("b", "user", "From b");
+    await open(wide, "/#/s/a");
+    await startDraft(wide);
+    // Typed while the read is out: the text stays.
+    world.readDelayMs = 400;
+    await wide.keyboard.press("ArrowUp");
+    await wide.keyboard.type("typed");
+    await wide.waitForTimeout(900);
+    assert.equal((await replyState(wide))[0], "typed");
+    // Two presses behind one slow read are two steps.
+    world.readDelayMs = 0;
+    say("a", "user", "Newer from a");
+    await wide.getByText("Newer from a").first().waitFor();
+    await startDraft(wide);
+    world.readDelayMs = 400;
+    await wide.keyboard.press("ArrowUp");
+    await recalls(wide, "ArrowUp", "From a");
+    // The branch moves on: its messages are gone, and the draft is back.
+    world.readDelayMs = 0;
+    world.branchId = "other";
+    world.branches.set("a", []);
+    say("a", "user", "On the new branch");
+    await wide.getByText("On the new branch").first().waitFor();
+    await assertSoon(async () => assert.equal((await replyState(wide))[0], ""));
+    await recalls(wide, "ArrowUp", "On the new branch");
+    await wide.keyboard.press("ArrowDown");
+    // Read before the transcript shows a new branch, a message of that branch stays when it does.
+    world.branchId = "third";
+    world.branches.set("a", []);
+    say("a", "user", "On the third branch");
+    await recalls(wide, "ArrowUp", "On the third branch");
+    await wide.waitForTimeout(2_000);
+    assert.equal((await replyState(wide))[0], "On the third branch");
+    await wide.keyboard.press("ArrowDown");
+    await wide.evaluate(() => { location.hash = "#/s/b"; });
+    await wide.getByText("From b").first().waitFor();
+    assert.equal((await replyState(wide))[0], "");
+    await startDraft(wide);
+    await recalls(wide, "ArrowUp", "From b");
+    await recalls(wide, "ArrowUp", "From b");
+    // A bridge that fails says nothing over the reply.
+    await wide.keyboard.press("ArrowDown");
+    await startDraft(wide, "mine");
+    world.stateError = "bridge is silent";
+    await wide.keyboard.press("ArrowUp");
+    await wide.waitForTimeout(300);
+    assert.equal((await replyState(wide))[0], "mine");
+  });
+});
+
+check("reply history: an answer from the branch the session left, late behind the new branch, shows nothing", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a")]);
+    say("a", "user", "On the old branch");
+    await open(wide, "/#/s/a");
+    await startDraft(wide, "mine");
+    // The Up's own answer is read now and delivered only after a poll has shown the new branch.
+    let release;
+    let taken = false;
+    const gate = new Promise((resolve) => { release = resolve; });
+    let caught;
+    const old = new Promise((resolve) => { caught = resolve; });
+    await wide.route(/\/api\/sessions\/a\?expectedPi=/u, async (route) => {
+      if (taken) return route.continue();
+      taken = true;
+      const response = await route.fetch();
+      caught();
+      await gate;
+      await route.fulfill({ response });
+    });
+    await wide.keyboard.press("ArrowUp");
+    await old;
+    world.branchId = "other";
+    world.branches.set("a", []);
+    say("a", "user", "On the new branch");
+    await wide.getByText("On the new branch").first().waitFor();
+    release();
+    await wide.waitForTimeout(500);
+    assert.equal((await replyState(wide))[0], "mine");
+    await recalls(wide, "ArrowUp", "On the new branch");
+  });
+});
+
+check("reply history: images stay with the reply while a message is recalled and go with what is sent", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a")]);
+    world.imageInput = true;
+    say("a", "user", "Describe this");
+    await open(wide, "/#/s/a");
+    await startDraft(wide, "half a thought");
+    await pickImages(wide, [await synthImage(wide)]);
+    await wide.locator(".shot.ready").waitFor();
+    await startDraft(wide, "half a thought");
+    await recalls(wide, "ArrowUp", "Describe this");
+    assert.equal(await wide.locator(".shot.ready").count(), 1);
+    await wide.keyboard.press("ArrowDown");
+    await assertSoon(async () => assert.equal((await replyState(wide))[0], "half a thought"));
+    assert.equal(await wide.locator(".shot.ready").count(), 1);
+    await recalls(wide, "ArrowUp", "Describe this");
+    await wide.keyboard.press("Enter");
+    await assertSoon(async () => assert.equal((await replyState(wide))[0], "half a thought"));
+    assert.deepEqual(sends(), ["send:a:send:Describe this:1 images"]);
+    assert.equal(await wide.locator(".shot").count(), 0);
+  });
+});
+
+check("reply history: a sent draft never comes back, also when its box was left on a recalled message", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a"), session("b")]);
+    say("a", "user", "Earlier");
+    say("b", "user", "From b");
+    await open(wide, "/#/s/a");
+    await reply(wide).fill("my draft");
+    world.hold = null;
+    await wide.keyboard.press("Enter");
+    await assertSoon(() => assert.deepEqual(sends(), ["send:a:send:my draft"]));
+    await reply(wide).evaluate((box) => box.setSelectionRange(0, 0));
+    await recalls(wide, "ArrowUp", "Earlier");
+    await wide.evaluate(() => { location.hash = "#/s/b"; });
+    await wide.getByText("From b").first().waitFor();
+    assert.equal((await replyState(wide))[0], "");
+    await wide.evaluate(() => { location.hash = "#/s/a"; });
+    await wide.getByText("Earlier").first().waitFor();
+    world.hold();
+    await assertSoon(async () => assert.equal((await replyState(wide))[0], ""));
+    assert.equal(await wide.evaluate(() => sessionStorage.getItem("hub.draft:a:pi-a")), null);
+  });
+});
+
+check("reply history: without a mouse and keyboard Up changes nothing", async (page) => {
+  await withPage(page, { viewport: VIEWPORT, hasTouch: true, isMobile: true }, async (phone) => {
+    reset([session("a")]);
+    say("a", "user", "Earlier");
+    await open(phone, "/#/s/a");
+    await startDraft(phone, "mine");
+    await phone.keyboard.press("ArrowUp");
+    await phone.waitForTimeout(300);
+    assert.equal((await replyState(phone))[0], "mine");
+  });
 });
 
 // ---- run ----

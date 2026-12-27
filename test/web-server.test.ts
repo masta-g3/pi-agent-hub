@@ -11,9 +11,9 @@ import { join } from "node:path";
 import { createWebServer, expectedOrigin, type WebServerDeps } from "../src/web/server.js";
 import { buildDashboardCommands } from "../src/tui/dashboard-commands.js";
 import type { ConversationItem, LiveText } from "../src/core/conversation.js";
-import { DELIVERY_UNCONFIRMED, type ReturnedMessages, type SessionInteractionState } from "../src/core/session-interaction.js";
+import { DELIVERY_UNCONFIRMED, IMAGE_REPLY_TYPE, type ReturnedMessages, type SessionInteractionState } from "../src/core/session-interaction.js";
 import type { ManagedSession, RuntimeSession } from "../src/core/types.js";
-import type { RegistryChange, SessionUndo } from "../src/core/session-undo.js";
+import type { RegistryChange, RemovedHelpers, SessionUndo } from "../src/core/session-undo.js";
 import type { UsageData } from "../src/core/usage.js";
 import { FolderError } from "../src/core/folders.js";
 import { managedSession } from "./helpers.js";
@@ -37,6 +37,8 @@ interface Harness {
   staticDir: string;
   fail?: Error;
   identifyFail?: Error;
+  /** Runs once a bridge has said who it is. */
+  identified?: () => void;
   state?: SessionInteractionState;
   stateFail?: Error;
   shortcuts?: { key: string; send: string; label?: string }[];
@@ -49,7 +51,9 @@ interface Harness {
   messageFork?: WebServerDeps["messageFork"];
   /** The items every conversation read returns, instead of the defaults. */
   items?: ConversationItem[];
-  undone: SessionUndo[];
+  undone: (SessionUndo | RemovedHelpers)[];
+  /** What an undo could not bring back. */
+  undoNote?: string;
   returned?: ReturnedMessages;
   /** A start waits for this before it answers. */
   starting?: Promise<void>;
@@ -104,6 +108,7 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
     async identify(managedId) {
       h.calls.push(`identify:${managedId}`);
       if (h.identifyFail) throw h.identifyFail;
+      h.identified?.();
       return { piSessionId: `pi-${managedId}`, instanceId: `inst-${managedId}` };
     },
     keepHelperTask(id, task) { h.calls.push(`task:${id}`); h.sessions = h.sessions.map((row) => row.id === id ? { ...row, task } : row); },
@@ -115,7 +120,8 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
     async rename(id, title, expected) { h.calls.push(`rename:${id}:${title}:${expected.piSessionId}`); if (h.fail) throw h.fail; },
     async moveGroup(id, group, expected) { h.calls.push(`group:${id}:${group}:${expected.piSessionId}`); if (h.fail) throw h.fail; return h.change; },
     async deleteSession(id, title, expected) { h.calls.push(`delete:${id}:${title}:${expected.piSessionId}`); if (h.fail) throw h.fail; },
-    async undo(take) { const undo = take(); h.calls.push(`undo:${undo.label}`); if (h.fail) throw h.fail; h.undone.push(undo); },
+    async undo(take) { const undo = take(); h.calls.push(`undo:${undo.label}`); if (h.fail) throw h.fail; h.undone.push(undo); return h.undoNote; },
+    async removeHelpers(endings) { h.calls.push(`remove:${endings.map(({ id, at }) => `${id}@${at}`).join()}`); if (h.fail) throw h.fail; return [...endings]; },
     newSession: {
       options: async () => ({
         repos: ["/tmp/repo-a", "/tmp/repo-b"], groups: ["default", "ui"], worktree: false, missing: ["/tmp/gone"],
@@ -305,6 +311,14 @@ test("workspace detail reads the live last message without opening, touching or 
     h.state = older;
     assert.equal("lastPrompt" in (await (await fetch(`${h.base}/api/sessions/ask?conversation=0`)).json() as any).interaction, false);
     assert.equal("queued" in preview.interaction, false);
+    // The times, the count and the message before yours go to the page, on the preview's read only.
+    const facts = { lastPromptAt: 5, lastMessageAt: 7, turn: { branchId: "b1", user: "u1", messages: 3, latest: "a3" } };
+    h.state = { ...STATE, ...facts };
+    const { lastPromptAt, lastMessageAt, turn } = (await (await fetch(`${h.base}/api/sessions/ask?conversation=0`)).json() as any).interaction;
+    assert.deepEqual({ lastPromptAt, lastMessageAt, turn }, facts);
+    const { lastMessage: __, ...answered } = STATE;
+    h.state = { ...answered, previousMessage: { text: "Before.", at: 3 } };
+    assert.deepEqual((await (await fetch(`${h.base}/api/sessions/ask?conversation=0`)).json() as any).interaction.previousMessage, { text: "Before.", at: 3 });
     // What waits in Pi's queue goes to the page.
     const queued = { messages: [{ text: "Then the docs", delivery: "followUp" as const }], more: 1 };
     h.state = { ...STATE, queued };
@@ -326,6 +340,7 @@ test("session detail returns formatted questions and the newest page of the conv
     // Chat already has the message; only the workspace needs it separately.
     assert.equal("lastMessage" in body.interaction, false);
     assert.equal("lastPrompt" in body.interaction, false);
+    assert.equal("turn" in body.interaction, false);
     assert.equal(body.interaction.pending[0].toolCallId, "call-1");
     assert.equal(body.interaction.pending[0].questions[0].ask, "Which one?");
     assert.equal(body.interaction.pending[0].questions[0].context, "Context first.");
@@ -695,6 +710,27 @@ test("the model list loads on demand for the displayed target, bounded, and neve
   });
 });
 
+test("the model list ranks each provider's model by its messages in the last 30 days, and only what was used", async () => {
+  const now = Date.UTC(2026, 11, 26, 3);
+  const row = (day: string, provider: string, model: string, messages: number) => ({ day, provider, model, messages, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, estimatedCost: 0 });
+  const history = (source: string, daily: ReturnType<typeof row>[]) => ({ generatedAt: 1, source, timeZone: "America/New_York", providers: [], hourly: [], projects: [], daily });
+  await withServer(async (h) => {
+    const ranks = async () => ((await (await fetch(`${h.base}/api/sessions/ask/models?piSessionId=pi-1&instanceId=inst-1`)).json()) as { models: { id: string; rank?: number }[] }).models
+      .filter((model) => model.rank !== undefined).map((model) => [model.id, model.rank]);
+    assert.deepEqual(await ranks(), [], "no usage data");
+    // It is still December 25 in the producer's time zone, so its 30 days start on November 26.
+    h.usage = { accounts: [], producers: ["p"], hiddenTimeZones: 0, histories: [
+      history("one", [row("2026-12-25", "anthropic", "m3", 4), row("2026-11-26", "anthropic", "m5", 9), row("2026-11-25", "anthropic", "m1", 99),
+        row("2026-12-25", "other", "m2", 50), row("2026-12-20", "anthropic", "opus", 6), row("2026-12-20", "anthropic", "m7", 0)]),
+      history("two", [row("2026-12-01", "anthropic", "m3", 2), row("2026-12-24", "anthropic", "m9", 7)]),
+    ] };
+    // m3 and opus tie at 6 and keep the order Pi lists them in.
+    assert.deepEqual(await ranks(), [["opus", 2], ["m3", 3], ["m5", 0], ["m9", 1]]);
+    h.usage = { accounts: [], producers: ["p"], hiddenTimeZones: 0, histories: [history("one", [row("2026-12-25", "other", "m2", 50)])] };
+    assert.deepEqual(await ranks(), [], "only another provider's model was used");
+  }, [asking()], () => now);
+});
+
 test("a model change needs the bound target and reports accepted, rejected or unknown", async () => {
   await withServer(async (h) => {
     const choice = { provider: "anthropic", model: "m2", thinking: "high" };
@@ -717,15 +753,123 @@ test("a model change needs the bound target and reports accepted, rejected or un
 const CHILD = { id: "kid", title: "kid", cwd: "/tmp/ask", group: "default", tmuxSession: "pi-agent-hub-kid", status: "running" as const, createdAt: 1, updatedAt: 1,
   kind: "subagent" as const, parentId: "ask", agentName: "critic", taskPreview: "review app.css", piSessionId: "pi-kid" };
 
-test("a child's view is read only: its row, card and conversation, through identify, under its live parent", async () => {
+const KID = { piSessionId: "pi-kid", instanceId: "inst-kid" };
+const MESSAGE = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+/** Every write a subagent's page has, with a body its route accepts. */
+const CHILD_WRITES = {
+  reply: { text: "also the phone", delivery: "steer" }, stop: {}, "take-back": { token: MESSAGE, claim: MESSAGE }, queued: { message: MESSAGE, change: "delete" },
+  model: { provider: "anthropic", model: "m2", thinking: "high" }, answer: { toolCallId: "call-1", answers: [{ questionIndex: 0, kind: "option", optionIndex: 1 }] },
+};
+
+test("a write reaches only the exact subagent its page showed: never its parent, a sibling, a replaced or an ended one", async () => {
+  await withServer(async (h) => {
+    const writes = () => h.calls.filter((call) => !call.startsWith("identify:"));
+    const refused = async (path: string, body: object, status: number, why: string) => {
+      for (const [action, fields] of Object.entries(CHILD_WRITES)) assert.equal((await h.post(`${path}/${action}`, { ...body, ...fields })).status, status, `${action}: ${why}`);
+      assert.deepEqual(writes(), [], why);
+    };
+    const kid = "/api/sessions/ask/agents/kid";
+    await refused(kid, { ...KID, instanceId: "old" }, 409, "a replaced bridge");
+    await refused(kid, { ...KID, piSessionId: "pi-old" }, 409, "a replaced conversation");
+    await refused(kid, {}, 409, "no target");
+    await refused(kid, TARGET, 409, "the parent's own target");
+    await refused(kid, { piSessionId: "pi-kid2", instanceId: "inst-kid2" }, 409, "a sibling's target");
+    await refused("/api/sessions/ask", KID, 409, "a subagent's target on its parent's route");
+    await refused("/api/sessions/kid", KID, 404, "a session route");
+    await refused("/api/sessions/other/agents/kid", KID, 404, "another parent");
+    await refused("/api/sessions/kid/agents/ask", TARGET, 404, "the parent as its own child's subagent");
+    await refused("/api/sessions/ask/agents/none", KID, 404, "not listed");
+    for (const action of ["rename", "group", "archive", "backlog", "restore", "restart", "resume", "fork", "fork-from-message", "delete", "read", "later", "next", "shortcut", "picture"])
+      for (const path of [kid, "/api/sessions/kid"]) assert.equal((await h.post(`${path}/${action}`, { ...KID, title: "x", text: "x" })).status, 404, `${path}/${action}`);
+    for (const path of [kid, "/api/sessions/kid"]) {
+      const images = await h.post(`${path}/reply`, { ...KID, text: "x", delivery: "send", images: [{ mimeType: "image/png", data: "AAAA" }] }, { "Content-Type": IMAGE_REPLY_TYPE });
+      assert.ok([403, 404, 415].includes(images.status), `${path}: images ${images.status}`);
+      assert.ok((await h.post(`${path}/reply`, { ...KID, text: "x", delivery: "send", images: [] })).status >= 400);
+    }
+    assert.equal((await h.post(`${kid}/reply`, { ...KID, ...CHILD_WRITES.reply }, { Origin: "https://evil.example.com" })).status, 403);
+    assert.equal((await h.post(`${kid}/reply`, { ...KID, ...CHILD_WRITES.reply }, { "Content-Type": "text/plain" })).status, 403);
+    const sessions = h.sessions;
+    h.sessions = sessions.map((row) => row.id === "kid" ? { ...row, status: "stopped", ended: { how: "finished", at: 900 } } : row);
+    await refused(kid, KID, 409, "an ended one, though its bridge still answers");
+    h.sessions = sessions.map((row) => row.id === "ask" ? { ...row, bucket: "archived" } : row);
+    await refused(kid, KID, 404, "an archived parent");
+    h.sessions = [...sessions, { ...CHILD, id: "grandkid", parentId: "kid" }];
+    for (const path of ["/api/sessions/kid/agents/grandkid", "/api/sessions/ask/agents/grandkid"]) await refused(path, KID, 404, "a subagent's own subagent");
+    // One Pi conversation id in two places: the bridge still tells them apart.
+    h.sessions = sessions.map((row) => row.id === "ask" ? { ...row, piSessionId: "pi-kid" } : row);
+    await refused("/api/sessions/ask", KID, 409, "a parent that shares the conversation id");
+    h.sessions = sessions;
+    for (const [action, fields] of Object.entries(CHILD_WRITES)) assert.equal((await h.post(`${kid}/${action}`, { ...KID, ...fields, pad: "x".repeat(600_000) })).status, 413, action);
+    for (const action of ["reply", "stop", "take-back", "model", "answer"]) assert.equal((await fetch(`${h.base}${kid}/${action}?piSessionId=pi-kid&instanceId=inst-kid`)).status, 404, `GET ${action}`);
+    for (const action of ["", "/conversation", "/tool", "/models"]) assert.equal((await h.post(`${kid}${action}`, KID)).status, 404, `POST ${action}`);
+    for (const method of ["PUT", "DELETE", "PATCH"]) assert.equal((await fetch(`${h.base}${kid}/reply`, { method, headers: { Origin: h.base } })).status, 404, method);
+    assert.deepEqual(writes(), []);
+    h.identifyFail = new Error("gone");
+    await refused(kid, KID, 503, "its bridge does not answer");
+    h.identifyFail = undefined;
+    // It ends while its bridge is asked who it is.
+    h.identified = () => { h.sessions = sessions.map((row) => row.id === "kid" ? { ...row, status: "stopped", ended: { how: "finished", at: 900 } } : row); };
+    for (const [action, fields] of Object.entries(CHILD_WRITES)) { h.sessions = sessions; assert.equal((await h.post(`${kid}/${action}`, { ...KID, ...fields })).status, 409, action); }
+    assert.deepEqual(writes(), []);
+  }, [asking(), CHILD, { ...CHILD, id: "kid2", agentName: "scout", piSessionId: "pi-kid2" }]);
+});
+
+test("a subagent's page sends, stops, changes and answers as a session's does, and no row is touched for it", async () => {
+  await withServer(async (h) => {
+    const kid = "/api/sessions/ask/agents/kid";
+    const expected: Record<string, [string, object]> = {
+      reply: ["send:inst-kid:steer:also the phone", { status: "accepted", message: MESSAGE }], stop: ["stop:inst-kid", { status: "accepted" }],
+      "take-back": [`take-back:inst-kid:${MESSAGE}:${MESSAGE}`, { status: "accepted", text: "later" }], queued: ["queued:inst-kid:delete", { status: "accepted", text: "whole" }],
+      model: ["model:inst-kid:anthropic/m2:high", { status: "accepted" }], answer: ['answer:inst-kid:call-1:[{"questionIndex":0,"kind":"option","optionIndex":1}]', { status: "accepted" }],
+    };
+    h.held = MESSAGE;
+    for (const [action, fields] of Object.entries(CHILD_WRITES)) {
+      h.calls.length = 0;
+      // A request id of the fleet, whatever the page sends, is never acknowledged.
+      const answer = await h.post(`${kid}/${action}`, { ...KID, ...fields, requestId: "req-1" });
+      assert.deepEqual([answer.status, await answer.json()], [200, expected[action]![1]], action);
+      assert.deepEqual(h.calls, ["identify:kid", expected[action]![0]], action);
+    }
+    // Its parent's Pi can be gone while it still works.
+    h.calls.length = 0;
+    const rows = h.sessions;
+    h.sessions = rows.map((row) => row.id === "ask" ? { ...row, status: "stopped" } : row);
+    assert.equal((await h.post(`${kid}/stop`, KID)).status, 200);
+    assert.deepEqual(h.calls, ["identify:kid", "stop:inst-kid"]);
+    h.sessions = rows;
+    const query = `piSessionId=pi-kid&instanceId=inst-kid`;
+    assert.equal((await (await fetch(`${h.base}${kid}/models?${query}`)).json() as any).models.length, 60);
+    assert.deepEqual(await (await fetch(`${h.base}${kid}/queued?${query}&message=${MESSAGE}`)).json(), { text: "whole" });
+    for (const read of ["models?", `queued?message=${MESSAGE}&`]) assert.equal((await fetch(`${h.base}${kid}/${read}piSessionId=pi-kid&instanceId=old`)).status, 409, read);
+
+    h.fail = new Error(DELIVERY_UNCONFIRMED);
+    assert.deepEqual([(await h.post(`${kid}/reply`, { ...KID, text: "late", delivery: "send" })).status], [504]);
+    // An older extension's bridge refuses for itself.
+    h.fail = new Error("Subagents are read only");
+    const older = await h.post(`${kid}/reply`, { ...KID, text: "x", delivery: "send" });
+    assert.deepEqual([older.status, await older.json()], [409, { status: "rejected", error: "Subagents are read only" }]);
+    assert.equal((await h.post(`${kid}/reply`, { ...KID, text: " ", delivery: "send" })).status, 400);
+    assert.equal((await h.post(`${kid}/reply`, { ...KID, text: "x", delivery: "send", images: [] })).status, 400);
+    assert.equal((await h.post(`${kid}/reply`, { ...KID, text: "x", images: [], delivery: "send" }, { "Content-Type": IMAGE_REPLY_TYPE })).status, 403);
+  }, [asking(), CHILD]);
+});
+
+test("a child's view: its row, card and conversation, through identify, and what its page can do", async () => {
   await withServer(async (h) => {
     const view = await (await fetch(`${h.base}/api/sessions/ask/agents/kid`)).json() as any;
     assert.equal(view.session.id, "kid");
     assert.equal(view.parent.id, "ask");
     assert.deepEqual(view.identity, { piSessionId: "pi-kid", instanceId: "inst-kid" });
     assert.equal(view.conversation.items[0].text, "Hello");
-    for (const key of ["interaction", "pending", "shortcuts", "skills", "steps"]) assert.equal(key in view, false, key);
+    // Its bridge predates writing: the page stays read only and says why.
+    assert.deepEqual([view.interaction, view.readOnly, view.session.canInteract], [undefined, true, false]);
     assert.deepEqual(h.calls, ["identify:kid", "read:inst-kid:{}"]);
+    h.state = { ...STATE, takesWrites: true, queued: { messages: [{ id: MESSAGE, text: "then the docs", delivery: "followUp" }] }, skills: [{ name: "review" }], lastMessageAt: 900, imageInput: true, shortcutDisabledReason: "x" } as never;
+    const writable = await (await fetch(`${h.base}/api/sessions/ask/agents/kid`)).json() as any;
+    assert.deepEqual([writable.readOnly, writable.session.canInteract, writable.session.parentId, writable.session.piSessionId, writable.session.instanceId], [undefined, true, "ask", "pi-kid", "inst-kid"]);
+    assert.deepEqual(Object.keys(writable.interaction).sort(), ["canAnswer", "lastMessage", "lastMessageAt", "messageDelivery", "pending", "queued", "skills"]);
+    assert.equal(writable.interaction.pending[0].questions[0].ask, "Which one?");
+    h.calls.length = 0;
     // Paging carries the identity the page was given; a replaced bridge is refused.
     const page = await fetch(`${h.base}/api/sessions/ask/agents/kid/conversation?before=1&branch=b&piSessionId=pi-kid&instanceId=inst-kid`);
     assert.equal(page.status, 200);
@@ -800,7 +944,10 @@ test("no write route and no parent read accepts a child id", async () => {
     }
     assert.equal((await fetch(`${h.base}/api/sessions/kid`)).status, 404);
     assert.equal((await fetch(`${h.base}/api/sessions/kid/models?piSessionId=pi-kid&instanceId=inst-kid`)).status, 404);
-    assert.equal((await h.post("/api/sessions/ask/agents/kid", {})).status, 404, "the child route has no write");
+    for (const action of ["", "/read", "/open", "/next", "/shortcut", "/resume", "/restart", "/fork", "/fork-from-message", "/fork-selection", "/fork-check", "/rename", "/group", "/delete", "/archive", "/backlog", "/restore", "/later", "/wake", "/diff", "/changes", "/models", "/conversation", "/tool"]) {
+      assert.equal((await h.post(`/api/sessions/ask/agents/kid${action}`, { ...KID, text: "x", delivery: "send", mode: "resume", title: "Kid", group: "g" })).status, 404, `child ${action}`);
+    }
+    for (const read of ["picture", "site"]) assert.equal((await fetch(`${h.base}/api/sessions/ask/agents/kid/${read}?piSessionId=pi-kid&instanceId=inst-kid`)).status, 404);
     assert.deepEqual(h.calls, []);
   }, [asking(), CHILD]);
 });
@@ -1932,4 +2079,27 @@ test("a long conversation read is compressed for a browser that takes it, and pl
     assert.equal(plain.headers["content-encoding"], undefined);
     assert.equal(JSON.parse(plain.body.toString()).conversation.live.text, text);
   });
+});
+
+test("ended helpers are removed by their exact endings under their own parent, and the answer offers Undo", async () => {
+  const over = (id: string, at: number, parentId = "ask"): RuntimeSession => ({ ...CHILD, id, agentName: id, parentId, status: "stopped", ended: { how: "finished", at } });
+  await withServer(async (h) => {
+    const path = "/api/sessions/ask/remove-agents";
+    const send = async (body: unknown, at = path) => { const response = await h.post(at, body); return [response.status, await response.json() as any] as const; };
+    const [, one] = await send({ endings: [{ id: "scout", at: 700 }] });
+    assert.deepEqual([one.status, one.undo.label, one.undo.undone], ["accepted", "Removed scout", "Subagent restored"]);
+    h.undoNote = "Restored 1 of 2; the others run again or are gone";
+    assert.deepEqual((await send({ token: one.undo.token }, "/api/undo"))[1], { status: "accepted", sessionId: "ask", label: "Removed scout", note: h.undoNote });
+    assert.deepEqual(h.undone, [{ sessionId: "ask", label: "Removed scout", removed: [{ id: "scout", at: 700 }] }]);
+    // Another ending, another parent's and a working one are left out.
+    const [, many] = await send({ endings: [{ id: "scout", at: 700 }, { id: "mapper", at: 800 }, { id: "planner", at: 1 }, { id: "theirs", at: 900 }, { id: "kid", at: 1 }] });
+    assert.equal(many.undo.label, "Removed 2 subagents");
+    assert.deepEqual(h.calls, ["remove:scout@700", "undo:Removed scout", "remove:scout@700,mapper@800"]);
+    assert.deepEqual(await send({ endings: [{ id: "theirs", at: 900 }] }), [409, { error: "No longer in the list" }]);
+    for (const body of [{}, { endings: [] }, { endings: "scout" }, { endings: [{ id: "scout" }] }, { endings: [{ id: 1, at: 1 }] }, { endings: [null] }, { endings: [{ id: "scout", at: 700 }], all: true }]) assert.equal((await send(body))[0], 400, JSON.stringify(body));
+    assert.equal((await h.post(path, { endings: [{ id: "scout", at: 700 }] }, { Origin: "http://evil.example" })).status, 403);
+    assert.equal((await send({ endings: [{ id: "scout", at: 700 }] }, "/api/sessions/scout/remove-agents"))[0], 404, "a subagent is no target");
+    assert.equal((await fetch(`${h.base}${path}`)).status, 404, "never by GET");
+    assert.equal(h.calls.length, 3);
+  }, [asking(), { ...CHILD }, over("scout", 700), over("mapper", 800), over("planner", 850), over("theirs", 900, "other")]);
 });

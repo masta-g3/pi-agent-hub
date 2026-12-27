@@ -510,9 +510,9 @@ test("hidden child requests lead right-aligned parent signals and tier totals", 
     const target = collapsedLayout.rowTargets[index];
     return (target?.kind === "session" || target?.kind === "session-continuation") && target.id === "parent";
   });
-  // The hidden request stays beside the age. The workflow names the running child's status line.
+  // The hidden request stays beside the age. The wait takes the workflow's status line.
   assert.match(collapsedModule[0] ?? "", /app · Parent ↳1\s+\?1\s+8m$/, collapsedModule.join("\n"));
-  assert.match(collapsedModule[1] ?? "", /EXECUTE\s+Waiting for Worker/);
+  assert.match(collapsedModule[1] ?? "", /WAITING\s+for Worker/);
   // The card pane repeats the hidden request on its metadata line and carries the WHERE rail.
   assert.match(cardRowsOf(collapsedLayout).join("\n"), /app · Parent ↳1\s+8m\n[^\n]*\?1\s*\n[\s\S]*WHERE {4}PL✓ EX◉ RV· RF· CM·/);
 
@@ -2178,22 +2178,23 @@ test("attention-only context shows the request without provenance narration", ()
   assert.doesNotMatch(text, /producer|CONTEXT|no explicit request|RECOMMENDED/);
 });
 
-test("handoff workspace shows recommendation and evidence rows only when present", () => {
+test("handoff workspace shows recommendation, suggested reply and evidence rows only when present", () => {
   const now = 30_000;
   const artifact = "/Users/someone/Code/agents/pi-agent-hub/agent-work/tickets/cockpit-014/validation.md";
   const selected = {
     ...session("api", "default", "idle", "api"),
-    context: { version: 1 as const, updatedAt: 20_000, attention: { requestId: "r1", kind: "ready" as const, text: "Send form supports Steer", recommendation: "Commit, then reload idle sessions", artifact } },
+    context: { version: 1 as const, updatedAt: 20_000, attention: { requestId: "r1", kind: "ready" as const, text: "Send form supports Steer", recommendation: "Commit, then reload idle sessions", reply: "Yes, commit it.", artifact } },
   };
   const lines = cardRowsOf(renderSessions(workspaceModel({ sessions: [selected], selectedId: "api", width: 160, now })));
   const request = lines.findIndex((line) => /^ +RDY {6}Send form supports Steer/.test(line));
   assert.ok(request >= 0, lines.join("\n"));
   assert.match(lines[request + 1] ?? "", /→ Commit, then reload idle sessions/);
-  assert.match(lines[request + 2] ?? "", /▤ \/Users\/someone\/Code\/agents\/pi-agent-hub\/agent-work\/tickets\/cockpit-014\/validation\.md/);
+  assert.match(lines[request + 2] ?? "", /^ +Reply: “Yes, commit it\.”/);
+  assert.match(lines[request + 3] ?? "", /▤ \/Users\/someone\/Code\/agents\/pi-agent-hub\/agent-work\/tickets\/cockpit-014\/validation\.md/);
 
   const plain = { ...selected, context: { ...selected.context, attention: { kind: "ready" as const, text: "Send form supports Steer" } } };
   const plainText = renderSessions(workspaceModel({ sessions: [plain], selectedId: "api", width: 160, now })).lines.map(stripAnsi).join("\n");
-  assert.doesNotMatch(plainText, /→ |▤ /);
+  assert.doesNotMatch(plainText, /→ |▤ |Reply:/);
 });
 
 test("subagent workspace folds task and owner into the shared hierarchy", () => {

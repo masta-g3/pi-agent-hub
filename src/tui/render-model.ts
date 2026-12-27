@@ -5,18 +5,20 @@ import { glyphs, worktreeGlyph } from "./glyphs.js";
 import { basename, dirname, parse, resolve, sep } from "node:path";
 import { sessionClosure, type SessionSection } from "../core/session-bucket.js";
 import { parseDashboardFilter } from "../core/dashboard-filter.js";
-import { declaredRun, foldedWord, foldsAway, handoffEvidence, isCompacting, waitingForHelpers, type HandoffEvidence, type HelperWait } from "../core/row-lead.js";
+import { declaredRun, foldedWord, foldsAway, handoffEvidence, helperSplit, isCompacting, orchestrates, runCount, waitingForHelpers, type HandoffEvidence, type HelperWait } from "../core/row-lead.js";
 import { effectiveSnooze, visibleAttention } from "../core/unread.js";
 import { wakeTime } from "../core/snooze.js";
+import { failedTurn, turnEndOf } from "../core/turn.js";
 import { contextPercent } from "../core/heartbeat.js";
 import { ticketDisplay } from "../core/ticket-display.js";
 import { runView, type RunnerFacts, type RunView, type StallMinutes } from "../core/run-view.js";
-import { createSessionTreeIndex, orderedSessionRows, sessionDepth, type SessionTreeIndex } from "../core/session-tree.js";
+import { createSessionTreeIndex, listedParent, orderedSessionRows, sessionDepth, type SessionTreeIndex } from "../core/session-tree.js";
 import { primaryWorktree } from "../core/worktree.js";
 import { effectiveWorktreeLifecycle, worktreeMarker } from "../core/worktree-lifecycle.js";
-import type { HelperEnd, PiAgentHubContextV1, RuntimeSession, HeartbeatModel, SessionActivity, SessionAttention, SessionProgress, SessionSpend, SessionClosure, SessionStatus, WorkflowLens, WorkflowRuntimeSnapshot, WorkflowSnapshot, WorktreeLifecycleSnapshot } from "../core/types.js";
+import type { HelperEnd, HelperEnding, PiAgentHubContextV1, RuntimeSession, HeartbeatModel, SessionActivity, SessionAttention, SessionProgress, SessionSpend, SessionClosure, SessionStatus, TurnEnd, WorkflowLens, WorkflowRuntimeSnapshot, WorkflowSnapshot, WorktreeLifecycleSnapshot } from "../core/types.js";
 import { archiveSectionRows, effectiveSessionLifecycle } from "./archive-section.js";
 import { ageLabel } from "./age.js";
+import type { LastWords } from "../core/conversation.js";
 import type { CollapsibleSection } from "./dialog.js";
 import type { TextInputState } from "./text-input.js";
 import type { QueuedMessages } from "../core/prompt.js";
@@ -29,6 +31,7 @@ export type CockpitPlacementReason =
   | { kind: "archived"; ownerId: string; ownerTitle: string }
   | { kind: "explicit-attention"; ownerId: string; ownerTitle: string; attentionKind: SessionAttention["kind"] }
   | { kind: "owner-error"; ownerId: string; ownerTitle: string }
+  | { kind: "owner-turn-failed"; ownerId: string; ownerTitle: string }
   | { kind: "unopened"; ownerId: string; ownerTitle: string }
   | { kind: "owner-active"; ownerId: string; ownerTitle: string; status: "starting" | "running" }
   | { kind: "descendant-active"; ownerId: string; ownerTitle: string; driverId: string; driverTitle: string; status: "starting" | "running" }
@@ -58,6 +61,8 @@ export interface RenderSession {
   symbol: string;
   selected: boolean;
   error?: string;
+  /** How the last turn ended when it did not finish; a failed one reads as a fault everywhere but for its actions. */
+  turnEnd?: TurnEnd;
   kind: "main" | "subagent";
   depth: number;
   parentId?: string;
@@ -76,9 +81,13 @@ export interface RenderSession {
   /** The selected session's latest message to the user, read live from its Pi branch; never persisted. */
   lastMessage?: string;
   /** `lastMessage` is the text so far of a message the agent is still writing. */
-  writing?: boolean;
+  writing?: true;
   /** Your latest prompt in that conversation as one bounded line; shown only on rows the card has spare. */
   lastPrompt?: string;
+  lastPromptAt?: number;
+  lastMessageAt?: number;
+  /** When you wrote last, what the agent said before that. */
+  previousMessage?: LastWords["previousMessage"];
   /** Messages waiting in that conversation's Pi queue; shown like `lastPrompt`. */
   queued?: QueuedMessages;
   /** That conversation's last event as its live bridge gives it; see `lastEventAt()`. */
@@ -97,13 +106,15 @@ export interface RenderSession {
   deliveryEmphasis?: boolean;
   boardDescendantCount?: number;
   boardExpanded?: boolean;
-  /** The line that stands for the ended subagents of this unfolded tree. */
+  /** On a tree's last visible row: the line under it that stands for the owner's ended subagents. */
   endedFold?: EndedFold;
   runningSubagentCount?: number;
   /** The first starting/running descendant subagent, for card lines that name what the tree is doing. */
   runningSubagent?: { agentName: string; taskPreview?: string };
   /** The helpers it waits for; see `waitingForHelpers()`. */
   waiting?: HelperWait;
+  /** Running direct and nested subagents, when both exist; see `helperSplit()`. */
+  helperSplit?: string;
   hiddenChildRequestCount?: number;
   workflow?: WorkflowRuntimeSnapshot;
   /** A producer lens without a workflow position, such as an orchestrator's run. */
@@ -115,6 +126,10 @@ export interface RenderSession {
   orchestrator?: true;
   /** The orchestrator's run as the dashboard shows it, overlaid with its runners' live facts. */
   run?: RunView;
+  /** Its committed tickets in the list row's words; see `runCount()`. */
+  runCount?: string;
+  /** What the whole run is for, as its producer published it. */
+  runGoal?: string;
   /** Descendant subagents in error: a count only, it never promotes the owner. */
   failedSubagentCount?: number;
   /** The run ticket this subagent works, when its direct parent orchestrates that ticket. */
@@ -296,6 +311,8 @@ export interface DashboardProjection {
   repoSections: readonly RepoProjectionSection[];
   /** By parent, the line its ended subagents fold under. */
   endedFolds: ReadonlyMap<string, EndedFold>;
+  /** The same lines by the row each follows, the last visible one of its tree. */
+  endedFoldAfter: ReadonlyMap<string, EndedFold>;
 }
 
 export interface FilterDisclosure {
@@ -317,7 +334,8 @@ function filterDisclosureInput<T extends DashboardProjectionInput>(input: T): T 
   };
 }
 
-export interface EndedFold { text: string; open: boolean }
+/** `selected`: the line itself is, on the drawn list. */
+export interface EndedFold { text: string; open: boolean; endings: readonly HelperEnding[]; selected?: boolean }
 
 export interface DashboardProjectionInput {
   /** Parents whose ended subagents show as rows; elsewhere they fold under one line. */
@@ -406,12 +424,12 @@ export function buildDashboardProjection(input: DashboardProjectionInput): Dashb
     const owner = foldsAway(row) ? allTree.trace(row).owner : undefined;
     if (owner && expandedTrees.has(owner.id)) endedByOwner.set(owner.id, [...(endedByOwner.get(owner.id) ?? []), row]);
   }
-  const endedFolds = new Map([...endedByOwner].map(([id, rows]): [string, EndedFold] => [id, { text: foldedWord(rows), open: input.openEndedParentIds?.has(id) === true }]));
+  const endedFolds = new Map([...endedByOwner].map(([id, rows]): [string, EndedFold] => [id, { text: foldedWord(rows), open: input.openEndedParentIds?.has(id) === true, endings: rows.map((row) => ({ id: row.id, at: row.ended!.at })) }]));
   const foldedIds = new Set([...endedByOwner].flatMap(([id, rows]) => endedFolds.get(id)!.open ? [] : rows.map((row) => row.id)));
   if (input.selectedId) foldedIds.delete(input.selectedId);
   const unfolded = (row: RuntimeSession) => !foldedIds.has(row.id);
   const boardProjection = projectExpandedBoardRows(
-    projectBoardRows(activeRows.filter(unfolded), allRows), input.expandedBoardParentIds ?? new Set(), revealFilterMatches,
+    projectBoardRows(activeRows, allRows), input.expandedBoardParentIds ?? new Set(), revealFilterMatches, foldedIds,
   );
   // A filter that only picks lifecycles keeps the archive preview; a search shows every archived match.
   const parsedFilter = parseDashboardFilter(input.filter);
@@ -463,9 +481,11 @@ export function buildDashboardProjection(input: DashboardProjectionInput): Dashb
   ));
   const repo = !board && (input.fleetGrouping ?? "status") === "repo";
   const visible = board ? boardProjection.rows : repo ? [...repoVisible, ...archivedVisible] : statusVisible;
+  const lastRows = new Map(visible.map((row) => [cockpitOwnerById.get(row.id)!, row.id]));
+  const endedFoldAfter = new Map([...endedFolds].flatMap(([owner, fold]) => lastRows.has(owner) ? [[lastRows.get(owner)!, fold] as const] : []));
   return { allRows, allTree, activeRows, boardProjection, boardTotalCardCount, archive,
     archiveDisclosureVisible: archive.showDisclosure && !collapsedSections.has("archived"),
-    cockpitNavigation, visible, filterActive, board, cockpitTierById, cockpitOwnerById, cockpitPlacementById, repoIdentityByOwnerId, repoSections, endedFolds };
+    cockpitNavigation, visible, filterActive, board, cockpitTierById, cockpitOwnerById, cockpitPlacementById, repoIdentityByOwnerId, repoSections, endedFolds, endedFoldAfter };
 }
 
 /** NEEDS YOU owners in unfiltered Status order. */
@@ -547,6 +567,7 @@ function cockpitPlacementFor(
   if (effectiveSessionLifecycle(owner, rows, tree).section === "archived") {
     return { tier: "archived", placement: { kind: "archived", ...ownerFields } };
   }
+  if (failedTurn(owner)) return { tier: "health", placement: { kind: "owner-turn-failed", ...ownerFields } };
   const attention = visibleAttention(owner);
   if (attention) return { tier: "needs-you", placement: { kind: "explicit-attention", ...ownerFields, attentionKind: attention.kind } };
   if (owner.status === "error") return { tier: "health", placement: { kind: "owner-error", ...ownerFields } };
@@ -635,6 +656,8 @@ export interface BuildRenderModelInput {
   selectedMessage?: string;
   selectedWriting?: boolean;
   selectedPrompt?: string;
+  /** The times of both, and the agent's message from before yours; only from a parent's current bridge. */
+  selectedWords?: Pick<LastWords, "lastPromptAt" | "lastMessageAt" | "previousMessage">;
   /** Messages waiting in the selected session's Pi queue. */
   selectedQueued?: QueuedMessages;
   selectedEventAt?: number;
@@ -661,6 +684,8 @@ export interface BuildRenderModelInput {
   expandedBoardParentIds?: ReadonlySet<string>;
   expandedProjectParentIds?: ReadonlySet<string>;
   collapsedRepos?: ReadonlySet<string>;
+  /** The parent whose line of ended subagents is selected, instead of a session. */
+  selectedEndedFold?: string;
   selectedRepo?: string;
   revealedSessionId?: string;
   structuralProjection?: DashboardProjection;
@@ -718,22 +743,24 @@ export function buildRenderModel(input: BuildRenderModelInput): RenderModel {
     );
   });
   for (const session of allMapped) {
-    session.endedFold = projection.endedFolds.get(session.id);
+    const fold = projection.endedFoldAfter.get(session.id);
+    session.endedFold = fold && { ...fold, selected: input.selectedEndedFold === session.cockpitOwnerId };
     session.deliveryResult = input.deliveryResults?.get(session.id);
     session.deliveryEmphasis = input.deliveryEmphasis?.has(session.id);
     if (session.id === selectedId) {
       session.forkedFrom = session.kind === "subagent" ? undefined : historicalForkSource({ sessions: input.sessions }, session.id)?.title;
       session.pendingQuestion = input.selectedQuestion;
       session.lastMessage = input.selectedMessage;
-      session.writing = Boolean(input.selectedMessage && input.selectedWriting);
+      session.writing = input.selectedMessage && input.selectedWriting ? true : undefined;
       session.lastPrompt = session.kind === "subagent" ? undefined : input.selectedPrompt;
+      if (session.kind !== "subagent") ({ lastPromptAt: session.lastPromptAt, lastMessageAt: session.lastMessageAt, previousMessage: session.previousMessage } = input.selectedWords ?? {});
       session.queued = session.kind === "subagent" ? undefined : input.selectedQueued;
       session.eventAt = session.kind === "subagent" ? undefined : input.selectedEventAt;
       session.messageExpanded = input.selectedMessageExpanded;
     }
   }
   const mappedById = new Map(allMapped.map((session) => [session.id, session]));
-  const listSelected = !input.archiveDisclosureSelected && !input.selectedSection && !input.selectedRepo && !input.releaseCueSelected;
+  const listSelected = !input.archiveDisclosureSelected && !input.selectedSection && !input.selectedRepo && !input.releaseCueSelected && !input.selectedEndedFold;
   const mapped = visible.flatMap((session) => {
     const rendered = mappedById.get(session.id);
     return rendered ? [{ ...rendered, selected: listSelected && rendered.id === selectedId,
@@ -917,6 +944,7 @@ function projectExpandedBoardRows<T extends BoardLaneRow>(
   projection: BoardProjection<T>,
   expandedParentIds: ReadonlySet<string>,
   revealAll: boolean,
+  foldedIds: ReadonlySet<string>,
 ): BoardProjection<T> {
   const tree = createSessionTreeIndex(projection.rows);
   const topLevelParentId = (row: T): string | undefined => tree.trace(row).owner?.id;
@@ -925,7 +953,7 @@ function projectExpandedBoardRows<T extends BoardLaneRow>(
     rows: lane.rows.filter((row) => {
       if (row.kind !== "subagent" || revealAll) return true;
       const parentId = topLevelParentId(row);
-      return parentId ? expandedParentIds.has(parentId) : false;
+      return parentId ? expandedParentIds.has(parentId) && !foldedIds.has(row.id) : false;
     }),
   }));
   return { ...projection, rows: lanes.flatMap((lane) => lane.rows), lanes };
@@ -1096,6 +1124,8 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
   const evidence = handoffEvidence(session);
   const waiting = subagentStats?.running ? waitingForHelpers(session, tree.descendants(session.id)) : undefined;
   const closure = sessionClosure(session);
+  const split = subagentStats?.running ? helperSplit(session.id, tree.descendants(session.id)) : undefined;
+  const count = runCount(session);
   return {
     id: session.id,
     cockpitTier,
@@ -1118,9 +1148,10 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
     symbol: symbolFor(displayStatus, selected, now),
     selected,
     error: session.error,
+    ...(turnEndOf(session) ? { turnEnd: turnEndOf(session) } : {}),
     kind: session.kind ?? "main",
     depth: sessionDepth(session, sessions, tree),
-    parentId: session.parentId,
+    parentId: listedParent(session),
     agentName: session.agentName,
     taskPreview: session.taskPreview,
     ...(session.kind === "subagent" ? { helper: helperFacts(session, tree.get(session.parentId ?? ""), now) } : {}),
@@ -1142,6 +1173,7 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
       ...(session.id === cockpitOwnerId && hiddenChildRequestCount ? { hiddenChildRequestCount } : {}),
     } : {}),
     ...(waiting ? { waiting } : {}),
+    ...(split ? { helperSplit: split } : {}),
     ...(attention ? { attention } : {}),
     ...(evidence ? { evidence } : {}),
     workflow: session.workflow,
@@ -1149,8 +1181,10 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
     worktreeBranch: worktree?.branch ?? session.worktreeBranch,
     worktreeLifecycle: effectiveWorktreeLifecycle(session),
     worktreeMarker: worktreeGlyph(worktreeMarker(session)),
-    ...(session.orchestration?.ticketIds.length ? { orchestrator: true } : {}),
+    ...(orchestrates(session) ? { orchestrator: true } : {}),
     ...(run ? { run } : {}),
+    ...(count ? { runCount: count } : {}),
+    ...(orchestrates(session) && session.orchestration!.goal ? { runGoal: session.orchestration!.goal } : {}),
     ...orchestratedTicket(session, tree),
     ...(pinned ? { pinned: true } : {}),
     ...(pinSlot !== undefined ? { pinSlot } : {}),
@@ -1205,6 +1239,7 @@ export function orchestratorRun(session: RuntimeSession, tree: SessionTreeIndex<
     const previous = runners.get(ticketId);
     if (previous?.since !== undefined && (child.workflow?.updatedAt ?? 0) < previous.since) continue;
     runners.set(ticketId, {
+      sessionId: child.id,
       ...(step ? { step } : {}),
       ...(child.workflow?.updatedAt !== undefined ? { since: child.workflow.updatedAt } : {}),
       status: displayStatusFor(child.status),

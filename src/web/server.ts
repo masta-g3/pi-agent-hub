@@ -1,3 +1,4 @@
+import type { ConversationNotice } from "../core/turn.js";
 import type { StallMinutes } from "../core/run-view.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -14,21 +15,21 @@ import { interactionTarget } from "../app/session-interaction.js";
 import { SESSION_CHANGED, type HistoricalForkInput, type HistoricalForkResult, type SessionInput } from "../app/session-lifecycle.js";
 import { isObject } from "../core/atomic-json.js";
 import { FolderError, type FolderListing } from "../core/folders.js";
-import { validForkText, validToolCall, type ConversationRead, type Exchange, type Picture, type ToolDetail } from "../core/conversation.js";
+import { BRANCH_GONE, validForkText, validToolCall, type ConversationRead, type Exchange, type LastWords, type Picture, type ToolDetail } from "../core/conversation.js";
 import { claimRefused, heldRefused, DELIVERY_UNCONFIRMED, FORK_VERSION_ERROR, forkPromptChanged, INTERACTION_BYTE_CAP, isForkUuid, validForkSelection, type ForkSelection, IMAGE_FRAME_CAP, IMAGE_REPLY_TYPE, IMAGES_UNAVAILABLE, imageDimensions, imageReplyError, validPictureRef, parseInteractionRequest, returnedText, sameInteractionTarget, type AnswerInput, type InteractionIdentity, type InteractionTarget, type MessageDelivery, type MessageSent, type QueuedChange, type QueuedChanged, type ReplyImage, type SessionInteractionState, type SessionModels, type StopResult, type TakenBack, type ThinkingLevelName } from "../core/session-interaction.js";
 import type { SessionFavorite } from "../core/session-favorites.js";
 import { nextSkill, workflowSkillSteps } from "../core/skill-reply.js";
 import type { SessionSection } from "../core/session-bucket.js";
-import type { RuntimeSession, SessionBucket, SessionClosure } from "../core/types.js";
-import { accountStale, aggregateUsage, mergeUsageBuckets, USAGE_PERIODS, usagePace, windowExpired, type UsageData, type UsagePeriod } from "../core/usage.js";
+import type { HelperEnding, RuntimeSession, SessionBucket, SessionClosure } from "../core/types.js";
+import { accountStale, aggregateUsage, mergeUsageBuckets, rankByUse, USAGE_PERIODS, usagePace, windowExpired, type UsageData, type UsagePeriod } from "../core/usage.js";
 import { coLocateCatchAll, displayOption, formatQuestionText } from "../core/question-text.js";
 import { handoffEvidence, type HandoffEvidence } from "../core/row-lead.js";
 import { helperTask } from "../core/prompt.js";
 import { effectiveSnooze, outstandingAttention, visibleAttention } from "../core/unread.js";
 import { isSnoozePreset, snoozeUntil } from "../core/snooze.js";
-import { sessionUndo, type RegistryChange, type SessionUndo, type UndoKind } from "../core/session-undo.js";
+import { sessionUndo, type RegistryChange, type RemovedHelpers, type SessionUndo, type UndoKind } from "../core/session-undo.js";
 import { archiveRefusal, messageForkRefusal, nextSkillRefusal, registryActionRefusal, webActions } from "./commands.js";
-import { boundedText, buildInboxSnapshot, displayTitle, forkLinks, inboxChild, inboxDetail } from "./inbox.js";
+import { boundedText, buildInboxSnapshot, childName, displayTitle, forkLinks, inboxChild, inboxDetail } from "./inbox.js";
 import { ALERT_MODES, type AlertMode } from "./push.js";
 import type { WebThemeChoices } from "./theme.js";
 
@@ -55,8 +56,6 @@ export const UNDO_TTL_MS = 10 * 60_000;
 const CLOSURE_WORDS: Record<SessionClosure, string> = { done: "Done", abandoned: "Abandoned" };
 const SKILL_NAME_CHARS = 64;
 const SKILL_DESCRIPTION_CHARS = 160;
-/** The extension's two errors for a `read` whose branch or cursor is no longer current. */
-const CURSOR_GONE = /^Conversation (?:branch changed|cursor is no longer on the current branch)$/u;
 
 export interface PushSubscriptionInput { endpoint: string; p256dh: string; auth: string }
 export interface WebShortcut { key: string; send: string; label?: string }
@@ -153,8 +152,10 @@ export interface WebServerDeps {
   moveGroup?(sessionId: string, group: string, expected: { piSessionId?: string }): Promise<RegistryChange | void>;
   /** Stops the session and its subagents and forgets them; must refuse unless the latest row still shows `title`. */
   deleteSession?(sessionId: string, title: string, expected: { piSessionId?: string }): Promise<void>;
-  /** Runs `take()` inside the serialized mutator, then applies the entry it returns; `take` throws when there is none. */
-  undo?(take: () => SessionUndo): Promise<void>;
+  /** Takes these exact endings off this server's own list, in memory only, and answers with those it took; rejects when none is left. */
+  removeHelpers?(endings: readonly HelperEnding[]): Promise<HelperEnding[]>;
+  /** Runs `take()` inside the serialized mutator, then applies the entry it returns; `take` throws when there is none. A note says what stayed undone. */
+  undo?(take: () => SessionUndo | RemovedHelpers): Promise<string | void>;
   newSession?: {
     options(): Promise<NewSessionOptions>;
     /** The sub-folders of one folder, the home folder without a path; a `FolderError` says why there are none. */
@@ -199,17 +200,20 @@ function conversationPage(page: ConversationRead, own = false) {
     revision: page.revision,
     ...live,
     ...(page.before === undefined ? {} : { before: page.before }),
+    ...(page.notice ? { notice: noticeFields(page.notice) } : {}),
     items: page.items.map(({ id, role, text, truncated, toolCallId, at, interim, tools, moreTools, forkToken, exchange, pictures, morePictures = 0, started, until }) => ({
       id, role, text, ...(truncated ? { truncated } : {}), ...(interim ? { interim } : {}), ...(toolCallId === undefined ? {} : { toolCallId }), ...(at === undefined ? {} : { at }), ...(started === undefined ? {} : { started }), ...(until === undefined ? {} : { until }), ...(own && forkToken ? { forkToken } : {}),
       ...(exchange ? { exchange: exchangeFields(exchange) } : {}),
       ...(own && pictures ? { pictures: pictures.map(({ index, bytes, type, width, height }) => ({ index, bytes, ...(type ? { type, width, height } : {}) })) } : {}),
       ...(own ? morePictures && { morePictures } : pictures && { morePictures: pictures.length + morePictures }),
       // A tool line's name, short argument and small facts only, copied field by field.
-      ...(tools ? { tools: tools.map(({ tool, detail, call, pending, failed, ms, added, removed }) => ({ tool, ...(detail === undefined ? {} : { detail }), ...(call ? { call } : {}),
-        ...(pending ? { pending } : {}), ...(failed ? { failed } : {}), ...(ms === undefined ? {} : { ms }), ...(added === undefined ? {} : { added }), ...(removed === undefined ? {} : { removed }) })) } : {}), ...(moreTools ? { moreTools } : {}),
+      ...(tools ? { tools: tools.map(({ tool, detail, call, pending, failed, at, ms, added, removed }) => ({ tool, ...(detail === undefined ? {} : { detail }), ...(call ? { call } : {}),
+        ...(pending ? { pending } : {}), ...(failed ? { failed } : {}), ...(at === undefined ? {} : { at }), ...(ms === undefined ? {} : { ms }), ...(added === undefined ? {} : { added }), ...(removed === undefined ? {} : { removed }) })) } : {}), ...(moreTools ? { moreTools } : {}),
     })),
   };
 }
+
+const noticeFields = ({ kind, title, text, toolCallId }: ConversationNotice): ConversationNotice => ({ kind, title, ...(text ? { text } : {}), ...(toolCallId ? { toolCallId } : {}) });
 
 function exchangeFields({ questions, note, cancelled }: Exchange): Exchange {
   return {
@@ -278,6 +282,13 @@ function favoriteInstructions(options: NewSessionOptions, id: unknown): string |
   return favorite.workspaceInstructions;
 }
 
+/** The endings the page showed. */
+function shownEndings(body: Record<string, unknown>): HelperEnding[] {
+  const { endings } = body;
+  if (!onlyKeys(body, ["endings"]) || !Array.isArray(endings) || !endings.length
+    || !endings.every((ending) => isObject(ending) && typeof ending.id === "string" && Number.isFinite(ending.at))) throw new HttpError(400, "Invalid subagents");
+  return (endings as HelperEnding[]).map(({ id, at }) => ({ id, at }));
+}
 const onlyKeys = (body: Record<string, unknown>, keys: readonly string[]) => Object.keys(body).length === keys.length && keys.every((key) => key in body);
 
 /** The engine's reason in fixed words: its own can name files. `stale`: this selection can never be sent. */
@@ -290,6 +301,9 @@ function forkRefusal(reason: string): { error: string; stale?: true } {
   if (reason === DELIVERY_UNCONFIRMED || /^Session interaction /u.test(reason)) return { error: "Pi did not answer; reload Pi in this session and try again" };
   return { error: "Could not create the session" };
 }
+
+/** What a subagent's page may write: the rest of a session's routes are its producer's or its parent's. */
+const CHILD_WRITES = new Set(["reply", "stop", "take-back", "queued", "model", "answer"]);
 
 /** The bundled font subsets. A rebuilt subset gets a new version in its name, so a browser may keep each file for good. */
 const FONT_FILES = ["hub-mono-400.v1.woff2", "hub-mono-500.v1.woff2", "hub-mono-700.v1.woff2", "hub-mono-400i.v1.woff2"];
@@ -457,18 +471,20 @@ export function createWebServer(deps: WebServerDeps): WebServer {
   };
 
   /** Undo entries live in this process only, the newest few, each for a short time. */
-  const undos = new Map<string, { undo: SessionUndo; expiresAt: number }>();
+  const undos = new Map<string, { undo: SessionUndo | RemovedHelpers; expiresAt: number }>();
   /**
    * The accepted answer's undo token for an explicit action, when it changed a recorded field. `label` names the change;
    * `undone` is the plain receipt once it is reversed, such as `Archive undone`, so no old state word stands alone.
    */
   const undoable = (kind: UndoKind, session: RuntimeSession, label: string, undone: string) => (change: RegistryChange | undefined | void) => {
     const undo = sessionUndo(kind, change || undefined, session.id, displayTitle(session), label);
-    if (!undo) return {};
+    return undo ? offerUndo(undo, undone) : {};
+  };
+  const offerUndo = (undo: SessionUndo | RemovedHelpers, undone: string) => {
     const token = randomUUID();
     undos.set(token, { undo, expiresAt: now() + UNDO_TTL_MS });
     while (undos.size > UNDO_ENTRIES) undos.delete(undos.keys().next().value!);
-    return { undo: { token, label, undone } };
+    return { undo: { token, label: undo.label, undone } };
   };
   const takeUndo = (token: string) => () => {
     const entry = undos.get(token);
@@ -497,26 +513,31 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     if (!origin) throw new HttpError(403, "Host not allowed");
     const url = new URL(req.url ?? "/", origin);
     const path = url.pathname;
-    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|site|diff|changes|next|shortcut|stop|take-back|resume|restart|fork|fork-from-message|fork-selection|fork-check|rename|group|delete|archive|backlog|restore|later|wake|model|models|picture|tool|queued))?$/u.exec(path);
+    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|site|diff|changes|next|shortcut|stop|take-back|resume|restart|fork|fork-from-message|fork-selection|fork-check|rename|group|delete|archive|backlog|restore|later|wake|model|models|picture|tool|queued|remove-agents))?$/u.exec(path);
     const [, sessionId, action] = sessionRoute ?? [];
 
-    // A subagent's read-only view: a GET under its parent, and never a target of any write route.
-    const childRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})\/agents\/([a-zA-Z0-9_-]{1,128})(\/conversation|\/tool)?$/u.exec(path);
+    // A subagent's own page, under its parent: its view, and the few reads and writes that name its exact bridge.
+    const childRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})\/agents\/([a-zA-Z0-9_-]{1,128})(?:\/(conversation|tool|models|queued|reply|stop|take-back|model|answer))?$/u.exec(path);
     if (childRoute) {
-      if (req.method !== "GET" || !deps.identify) throw new HttpError(404, "Not found");
       const [, parentId, childId, paging] = childRoute;
+      if (!deps.identify) throw new HttpError(404, "Not found");
+      if (req.method === "POST") {
+        if (!CHILD_WRITES.has(paging!)) throw new HttpError(404, "Not found");
+        const body = await writeBody(req, origin, paging);
+        const target = await childTarget(parentId!, childId!, body);
+        // Its row belongs to its producer: nothing here touches or acknowledges it, nor its parent's.
+        return targetWrite(res, paging!, target, body);
+      }
+      if (req.method !== "GET") throw new HttpError(404, "Not found");
       if (!paging) return sendRead(req, res, await childView(parentId!, childId!, sinceParam(url), Number(url.searchParams.get("saved")) || undefined));
-      const opened = paging === "/tool" ? toolParams(url) : undefined;
-      const cursor = opened ? undefined : cursorParams(url);
-      if (!inboxChild(deps.sessions(), parentId!, childId!, now())) throw new HttpError(404, "Session not found");
-      const shown = { managedId: childId!, piSessionId: url.searchParams.get("piSessionId") ?? "", instanceId: url.searchParams.get("instanceId") ?? "" };
-      let identity: InteractionIdentity;
-      // A failed read is not a replacement: the page keeps the history it loaded.
-      try { identity = await deps.identify(childId!); }
-      catch (error) { throw new HttpError(503, error instanceof Error ? error.message : "Session interaction unavailable"); }
-      // The bridge the page read from, or a refusal: never a replacement's conversation under the old one.
-      if (!sameInteractionTarget({ managedId: childId!, ...identity }, shown)) throw new HttpError(409, "Session changed; reload the page");
-      return json(res, 200, opened ? await openedTool(shown, opened) : await olderPage(shown, cursor!));
+      // Before the bridge is asked: a malformed one is refused at once.
+      const opened = paging === "tool" ? toolParams(url) : undefined;
+      const cursor = paging === "conversation" ? cursorParams(url) : undefined;
+      if (!opened && !cursor && paging !== "models" && paging !== "queued") throw new HttpError(404, "Not found");
+      const target = await childTarget(parentId!, childId!, Object.fromEntries(url.searchParams));
+      if (paging === "models") return listModels(res, target);
+      if (paging === "queued") return waitingText(res, target, url);
+      return json(res, 200, opened ? await openedTool(target, opened) : await olderPage(target, cursor!));
     }
 
     if (req.method === "GET") {
@@ -603,12 +624,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         res.end();
         return;
       }
-      if (action === "models" && deps.loadModels) {
-        const session = findSession(sessionId!);
-        const target = boundTarget(session, Object.fromEntries(url.searchParams));
-        try { return json(res, 200, await deps.loadModels(target)); }
-        catch (error) { throw new HttpError(503, error instanceof Error ? error.message : "Session interaction unavailable"); }
-      }
+      if (action === "models") return listModels(res, boundTarget(findSession(sessionId!), Object.fromEntries(url.searchParams)));
       if (action === "picture" && deps.loadPicture) {
         const target = boundTarget(findSession(sessionId!), Object.fromEntries(url.searchParams));
         const entryId = url.searchParams.get("entry");
@@ -624,16 +640,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         res.end(bytes);
         return;
       }
-      if (action === "queued" && deps.readQueued) {
-        const target = boundTarget(findSession(sessionId!), Object.fromEntries(url.searchParams));
-        const message = url.searchParams.get("message");
-        if (!isForkUuid(message)) throw new HttpError(400, "Invalid message");
-        try { return json(res, 200, { text: await deps.readQueued(target, message) }); }
-        catch (error) {
-          const reason = error instanceof Error ? error.message : "Session interaction unavailable";
-          return json(res, heldRefused(reason) ? 409 : 503, { error: boundedText(reason, 240) ?? "", ...(heldRefused(reason) ? { gone: true } : {}) });
-        }
-      }
+      if (action === "queued") return waitingText(res, boundTarget(findSession(sessionId!), Object.fromEntries(url.searchParams)), url);
       if (action === "tool") {
         const target = boundTarget(findSession(sessionId!), Object.fromEntries(url.searchParams));
         return json(res, 200, await openedTool(target, toolParams(url)));
@@ -644,14 +651,9 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     if (req.method !== "POST") throw new HttpError(405, "Method not allowed");
     let body: Record<string, unknown>;
     try {
-      if (req.headers.origin !== origin) throw new HttpError(403, "Origin not allowed");
       // Image replies have their own type, on the reply route only: a server from before images refuses it whole.
-      if (action === "reply" && contentType(req) === IMAGE_REPLY_TYPE) return imageReply(req, res, sessionId!);
-      if (!/^application\/json\b/iu.test(req.headers["content-type"] ?? "")) throw new HttpError(403, "JSON body required");
-      // JSON escaping can double an edit's text; its own limit is checked below.
-      body = await readBody(req, action === "fork-from-message" || action === "queued" ? INTERACTION_BYTE_CAP : WEB_BODY_CAP);
-      // Images travel only as an image reply; anywhere else they are refused, never dropped.
-      if (body.images !== undefined) throw new HttpError(400, `Images need ${IMAGE_REPLY_TYPE} on the reply route`);
+      if (action === "reply" && req.headers.origin === origin && contentType(req) === IMAGE_REPLY_TYPE) return imageReply(req, res, sessionId!);
+      body = await writeBody(req, origin, action);
       if (action === "fork-from-message" || action === "fork-selection" || action === "fork-check") {
         if (!deps.messageFork) throw new HttpError(404, "Not found");
         return await messageFork(res, deps.messageFork, findSession(sessionId!), action, body);
@@ -729,8 +731,8 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       const undo = deps.undo;
       if (typeof body.token !== "string" || !body.token || body.token.length > TOKEN_CHARS) throw new HttpError(400, "Invalid token");
       const take = takeUndo(body.token);
-      let applied: SessionUndo | undefined;
-      return write(res, () => undo(() => (applied = take())), { accepted: () => ({ sessionId: applied!.sessionId, label: applied!.label }), definite: true });
+      let applied: SessionUndo | RemovedHelpers | undefined;
+      return write(res, () => undo(() => (applied = take())), { accepted: (note?: string) => ({ sessionId: applied!.sessionId, label: applied!.label, ...(note ? { note } : {}) }), definite: true });
     }
     if (!action || action === "conversation" || action === "models" || action === "site" || action === "picture" || action === "tool") throw new HttpError(404, "Not found");
     const session = findSession(sessionId!);
@@ -755,6 +757,20 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       catch (error) { throw new HttpError(409, error instanceof Error ? error.message : "Changes could not be read"); }
       findSession(session.id);
       return json(res, 200, read);
+    }
+
+    // Off this server's own list only: no bridge, registry row or file is touched, and Undo puts them back.
+    if (action === "remove-agents") {
+      const remove = deps.removeHelpers;
+      if (!remove) throw new HttpError(404, "Not found");
+      const asked = shownEndings(body);
+      const own = new Map(deps.sessions().filter((row) => row.ended && row.parentId === session.id).map((row) => [row.id, row]));
+      const endings = asked.filter(({ id, at }) => own.get(id)?.ended!.at === at);
+      if (!endings.length) throw new HttpError(409, "No longer in the list");
+      return write(res, () => remove(endings), { definite: true, accepted: (removed: HelperEnding[]) => {
+        const one = removed.length === 1;
+        return offerUndo({ sessionId: session.id, label: `Removed ${one ? childName(own.get(removed[0]!.id)!) : `${removed.length} subagents`}`, removed }, one ? "Subagent restored" : "Subagents restored");
+      } });
     }
 
     if (action === "resume" && deps.resume) {
@@ -886,6 +902,67 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       const run = deps.runShortcut;
       return write(res, () => run(target, shortcut.key, shortcut.send), { after: touch });
     }
+    return targetWrite(res, action, target, body, touch, (requestId) => deps.acknowledge(session.id, requestId, true, { piSessionId: target.piSessionId }));
+  };
+
+  /** A JSON write from the page itself. */
+  const writeBody = async (req: IncomingMessage, origin: string, action: string | undefined) => {
+    if (req.headers.origin !== origin) throw new HttpError(403, "Origin not allowed");
+    if (!/^application\/json\b/iu.test(req.headers["content-type"] ?? "")) throw new HttpError(403, "JSON body required");
+    // JSON escaping can double an edit's text; its own limit is checked later.
+    const body = await readBody(req, action === "fork-from-message" || action === "queued" ? INTERACTION_BYTE_CAP : WEB_BODY_CAP);
+    // Images travel only as an image reply; anywhere else they are refused, never dropped.
+    if (body.images !== undefined) throw new HttpError(400, `Images need ${IMAGE_REPLY_TYPE} on the reply route`);
+    return body;
+  };
+
+  /**
+   * The live bridge of a subagent, only when it is the one the page displayed: never a replacement, a sibling or one that
+   * ended. Its row can be behind its bridge, so both are asked, the row again once the bridge has answered.
+   */
+  const childTarget = async (parentId: string, childId: string, body: Record<string, unknown>): Promise<InteractionTarget> => {
+    const listed = () => {
+      const child = inboxChild(deps.sessions(), parentId, childId, now());
+      if (!child) throw new HttpError(404, "Session not found");
+      if (child.row.status === "stopped") throw new HttpError(409, "This subagent has ended");
+    };
+    listed();
+    let identity: InteractionIdentity;
+    // A failed read is not a replacement: the page keeps the history it loaded.
+    try { identity = await deps.identify!(childId); }
+    catch (error) { throw new HttpError(503, error instanceof Error ? error.message : "Session interaction unavailable"); }
+    listed();
+    const target = { managedId: childId, ...identity };
+    if (!sameInteractionTarget(target, { managedId: childId, piSessionId: String(body.piSessionId ?? ""), instanceId: String(body.instanceId ?? "") })) throw new HttpError(409, SESSION_CHANGED);
+    return target;
+  };
+
+  const listModels = async (res: ServerResponse, target: InteractionTarget) => {
+    if (!deps.loadModels) throw new HttpError(404, "Not found");
+    let list: SessionModels;
+    try { list = await deps.loadModels(target); }
+    catch (error) { throw new HttpError(503, error instanceof Error ? error.message : "Session interaction unavailable"); }
+    return json(res, 200, { ...list, models: rankByUse(list.models, deps.usage?.(), now()) });
+  };
+
+  /** The whole text of a waiting message. */
+  const waitingText = async (res: ServerResponse, target: InteractionTarget, url: URL) => {
+    if (!deps.readQueued) throw new HttpError(404, "Not found");
+    const message = url.searchParams.get("message");
+    if (!isForkUuid(message)) throw new HttpError(400, "Invalid message");
+    try { return json(res, 200, { text: await deps.readQueued(target, message) }); }
+    catch (error) {
+      const reason = error instanceof Error ? error.message : "Session interaction unavailable";
+      return json(res, heldRefused(reason) ? 409 : 503, { error: boundedText(reason, 240) ?? "", ...(heldRefused(reason) ? { gone: true } : {}) });
+    }
+  };
+
+  /**
+   * The writes a session's page and a subagent's page share. Each goes to the exact `target` and nowhere else; a session
+   * also gets `touch` after it, and `acknowledge` for the request it answered.
+   */
+  const targetWrite = async (res: ServerResponse, action: string, target: InteractionTarget, body: Record<string, unknown>, touch?: () => Promise<void>, acknowledge?: (requestId: string) => Promise<unknown>) => {
+    const envelope = { ...target, version: 1, id: randomUUID() };
     if (action === "stop" && deps.stop) {
       const stop = deps.stop;
       // The words are the dashboard's; the messages stay in this answer and the page.
@@ -894,7 +971,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     if (action === "queued" && deps.changeQueued) {
       const changeQueued = deps.changeQueued;
       const { message, change, text, delivery } = body;
-      const request = parseInteractionRequest({ ...target, version: 1, id: randomUUID(), kind: "change-queued", message, change, text, delivery });
+      const request = parseInteractionRequest({ ...envelope, kind: "change-queued", message, change, text, delivery });
       if (request?.kind !== "change-queued") throw new HttpError(400, "Invalid change");
       const wanted: QueuedChange = request.change === "edit" ? { change: "edit", text: request.text } : request.change === "move" ? { change: "move", delivery: request.delivery } : { change: request.change };
       return write(res, () => changeQueued(target, request.message, wanted), { after: touch, accepted: ({ text }: QueuedChanged) => text === undefined ? {} : { text },
@@ -902,28 +979,27 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     }
     if (action === "take-back" && deps.takeBack) {
       const takeBack = deps.takeBack;
-      const request = parseInteractionRequest({ ...target, version: 1, id: randomUUID(), kind: "take-back", token: body.token, claim: body.claim });
+      const request = parseInteractionRequest({ ...envelope, kind: "take-back", token: body.token, claim: body.claim });
       if (request?.kind !== "take-back") throw new HttpError(400, "Invalid request");
       return write(res, () => takeBack(target, request.token, request.claim), { after: touch, accepted: ({ text }: TakenBack) => ({ text }), rejected: (reason) => claimRefused(reason) ? { claimRefused: true } : {} });
     }
     if (action === "model" && deps.setModel) {
       const setModel = deps.setModel;
-      const request = parseInteractionRequest({ ...target, version: 1, id: randomUUID(), kind: "set-model", provider: body.provider, model: body.model, ...(body.thinking === undefined ? {} : { thinking: body.thinking }) });
+      const request = parseInteractionRequest({ ...envelope, kind: "set-model", provider: body.provider, model: body.model, ...(body.thinking === undefined ? {} : { thinking: body.thinking }) });
       if (request?.kind !== "set-model") throw new HttpError(400, "Invalid model");
       const choice = { provider: request.provider, model: request.model, ...(request.thinking ? { thinking: request.thinking } : {}) };
       return write(res, () => setModel(target, choice), { after: touch });
     }
-    if (action !== "answer" && action !== "reply") throw new HttpError(404, "Not found");
-    const envelope = { ...target, version: 1, id: randomUUID() };
     if (action === "answer") {
       const request = parseInteractionRequest({ ...envelope, kind: "submit-answer", toolCallId: body.toolCallId, answers: body.answers });
       if (request?.kind !== "submit-answer") throw new HttpError(400, "Invalid answer");
       const requestId = typeof body.requestId === "string" ? body.requestId : undefined;
       return write(res, () => deps.submitAnswer(target, request.toolCallId, request.answers), { after: async () => {
-        if (requestId) await deps.acknowledge(session.id, requestId, true, { piSessionId: target.piSessionId });
-        await touch();
+        if (requestId) await acknowledge?.(requestId);
+        await touch?.();
       } });
     }
+    if (action !== "reply") throw new HttpError(404, "Not found");
     const request = parseInteractionRequest({ ...envelope, kind: "send-message", text: body.text, delivery: body.delivery });
     if (request?.kind !== "send-message") throw new HttpError(400, "Invalid reply");
     return write(res, () => deps.sendMessage(target, request.text, request.delivery), { after: touch, accepted: sentMessage });
@@ -994,7 +1070,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     try { return await deps.loadTool(target, branchId, call); }
     catch (error) {
       const message = error instanceof Error ? error.message : "Session interaction unavailable";
-      throw new HttpError(CURSOR_GONE.test(message) ? 409 : 503, message);
+      throw new HttpError(BRANCH_GONE.test(message) ? 409 : 503, message);
     }
   };
 
@@ -1006,7 +1082,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       const message = error instanceof Error ? error.message : "Session interaction unavailable";
       // 409 only when the cursor left the session's branch: the page then drops its history and reloads.
       // A read that merely failed must leave the history the reader loaded.
-      throw new HttpError(CURSOR_GONE.test(message) ? 409 : 503, message);
+      throw new HttpError(BRANCH_GONE.test(message) ? 409 : 503, message);
     }
     return conversationPage(page, forks);
   };
@@ -1030,29 +1106,30 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     return webActions({ sessions: deps.sessions(), session, state, unavailable, shortcuts });
   };
 
-  /** Bridges already asked for their helper's task, so one that predates it is asked once. */
-  const askedTask = new Set<string>();
-
   /**
-   * Row, card and newest page only: never the questionnaire, shortcuts, skills or steps. A helper that ended, or whose
-   * live read fails, shows the last answer it saved. `saved` is the time of the answer the page holds.
+   * Row, card, newest page and what the page can do: never shortcuts or workflow steps, nor any parent's action. A helper
+   * whose bridge predates writing is `readOnly`. One that ended, or whose live read fails, shows the last answer it saved.
+   * `saved` is the time of the answer the page holds.
    */
   const childView = async (parentId: string, childId: string, since?: string, saved?: number) => {
     const shown = inboxChild(deps.sessions(), parentId, childId, now());
     if (!shown) throw new HttpError(404, "Session not found");
     const { row, parent, session, card, details } = shown;
-    const base = { parent, session, card, ...(details ? { details } : {}) };
+    const base = { parent, session: { ...session, parentId }, card, ...(details ? { details } : {}) };
     const over = row.status === "stopped";
     if (!over) try {
-      const target = { managedId: childId, ...await deps.identify!(childId) };
-      const conversation = await deps.loadConversation(target, since === undefined ? undefined : { since });
-      const task = row.task ?? await wholeTask(target, conversation);
+      const { piSessionId, instanceId } = await deps.identify!(childId);
+      const identity = { piSessionId, instanceId };
+      const target = { managedId: childId, ...identity };
+      const [state, conversation] = await Promise.all([deps.loadState(target), deps.loadConversation(target, since === undefined ? undefined : { since })]);
+      const task = row.task ?? wholeTask(conversation) ?? state.task;
       if (task && !row.task) {
         deps.keepHelperTask?.(childId, task);
         card.helper!.task = { text: task, whole: true };
       }
-      const { managedId: _, ...identity } = target;
-      return { ...base, identity, conversation: conversationPage(conversation) };
+      const canInteract = state.takesWrites === true;
+      return { ...base, session: { ...base.session, ...identity, canInteract }, identity, conversation: conversationPage(conversation),
+        ...(canInteract ? { interaction: { ...wordsOf(state), ...interactionFacts(state) } } : { readOnly: true }) };
     } catch { /* its saved answer, when it has one */ }
     if (saved !== undefined && await helperResultTime(row) === saved) return { ...base, result: { at: saved, unchanged: true, ...(isFinalAnswer(row, saved) ? { final: true } : {}) } };
     const result = await readHelperResult(row);
@@ -1060,16 +1137,39 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       ...(over ? (result ? {} : { unavailable: "No answer was saved" }) : { unavailable: "Conversation not available" }) };
   };
 
-  /** A helper's task is its first prompt: on the page when that page starts the conversation, else one read of its bridge. */
-  const wholeTask = async (target: InteractionTarget, page: ConversationRead): Promise<string | undefined> => {
+  /** A helper's task is its first prompt, when this page starts the conversation with it. */
+  const wholeTask = (page: ConversationRead): string | undefined => {
     const first = "items" in page && page.before === undefined ? page.items.find((item) => item.role === "user") : undefined;
-    if (first && !first.truncated) return helperTask(first.text);
-    if (askedTask.has(target.instanceId)) return undefined;
-    try {
-      const { task } = await deps.loadState(target);
-      askedTask.add(target.instanceId);
-      return task;
-    } catch { return undefined; }
+    return first && !first.truncated ? helperTask(first.text) : undefined;
+  };
+
+  /** What every page that can write needs: how a message goes, what waits, loaded skills and open questions. */
+  const interactionFacts = (state: SessionInteractionState) => {
+    const skills = (state.skills ?? []).map((skill) => ({
+      name: skill.name.slice(0, SKILL_NAME_CHARS),
+      ...(boundedText(skill.description, SKILL_DESCRIPTION_CHARS) ? { description: boundedText(skill.description, SKILL_DESCRIPTION_CHARS) } : {}),
+    }));
+    return {
+      ...(state.queued ? { queued: state.queued } : {}),
+      canAnswer: state.answerChannel === "rpiv-events" && state.questionProtocol && !state.questionUnavailableReason,
+      ...(state.answerChannel ? {} : { answerUnavailable: "Reload Pi in this session to answer from Hub" }),
+      ...(state.questionUnavailableReason ? { answerUnavailable: state.questionUnavailableReason } : {}),
+      messageDelivery: state.messageDelivery ?? "idle",
+      ...(state.returned ? { returned: { ...state.returned, note: returnedText(state.returned) } } : {}),
+      ...(skills.length ? { skills } : {}),
+      pending: state.pending.map((request) => ({
+        toolCallId: request.toolCallId,
+        questions: request.params.questions.map((question) => {
+          const { ask, conditions, context } = formatQuestionText(question.question);
+          // The dashboard's option text: explicit Recommended markers become a flag, and a lone trailing catch-all shares the typed row.
+          const options = question.options.map((option) => {
+            const { label, description, recommended } = displayOption(option);
+            return { ...option, label, description, ...(recommended ? { recommended: true } : {}) };
+          });
+          return { ...question, options, ask, conditions, context, ...(coLocateCatchAll(question) ? { catchAll: true } : {}) };
+        }),
+      })),
+    };
   };
 
   const detail = async (session: RuntimeSession, withConversation: boolean, since?: string) => {
@@ -1083,10 +1183,6 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     if (!target) return { session: row, card, ...details, unavailable: unavailableReason(session) };
     try {
       const [state, conversation] = await Promise.all([deps.loadState(target), withConversation ? deps.loadConversation(target, since === undefined ? undefined : { since }) : undefined]);
-      const skills = (state.skills ?? []).map((skill) => ({
-        name: skill.name.slice(0, SKILL_NAME_CHARS),
-        ...(boundedText(skill.description, SKILL_DESCRIPTION_CHARS) ? { description: boundedText(skill.description, SKILL_DESCRIPTION_CHARS) } : {}),
-      }));
       const steps = workflowSkillSteps(session.workflow, state.skills ?? []);
       // Read apart from the conversation, which can come back unchanged when only this did.
       const canCheckFork = withConversation && deps.messageFork;
@@ -1096,37 +1192,18 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         card,
         ...details,
         interaction: {
-          ...(!withConversation && state.lastMessage ? { lastMessage: state.lastMessage, ...(state.writing ? { writing: true } : {}) } : {}),
-          ...(!withConversation && state.lastPrompt ? { lastPrompt: state.lastPrompt } : {}),
-          ...(state.queued ? { queued: state.queued } : {}),
+          ...(withConversation ? {} : lastWordsOf(state)),
           ...(!withConversation && state.call ? { call: state.call } : {}),
           ...(!withConversation && state.eventAt !== undefined ? { eventAt: state.eventAt } : {}),
-          canAnswer: state.answerChannel === "rpiv-events" && state.questionProtocol && !state.questionUnavailableReason,
-          ...(state.answerChannel ? {} : { answerUnavailable: "Reload Pi in this session to answer from Hub" }),
-          ...(state.questionUnavailableReason ? { answerUnavailable: state.questionUnavailableReason } : {}),
-          messageDelivery: state.messageDelivery ?? "idle",
+          ...interactionFacts(state),
           ...(state.imageInput ? { canSendImages: true } : {}),
-          ...(state.returned ? { returned: { ...state.returned, note: returnedText(state.returned) } } : {}),
           ...(canCheckFork ? (forkRefused ? { messageForkUnavailable: forkRefused } : { messageFork: true }) : {}),
-          ...(skills.length ? { skills } : {}),
           ...(steps ? { steps } : {}),
           ...(advanceSkill(session, state) ? { nextSkill: advanceSkill(session, state) } : {}),
           ...(deps.runShortcut && deps.shortcuts?.length ? { shortcuts: deps.shortcuts.map((shortcut, index) => {
             const disabled = state.pending.length ? "Answer the pending question first" : state.shortcutDisabledReason;
             return { index, label: shortcut.label ?? shortcut.send, send: shortcut.send, ...(disabled ? { disabled } : {}) };
           }) } : {}),
-          pending: state.pending.map((request) => ({
-            toolCallId: request.toolCallId,
-            questions: request.params.questions.map((question) => {
-              const { ask, conditions, context } = formatQuestionText(question.question);
-              // The dashboard's option text: explicit Recommended markers become a flag, and a lone trailing catch-all shares the typed row.
-              const options = question.options.map((option) => {
-                const { label, description, recommended } = displayOption(option);
-                return { ...option, label, description, ...(recommended ? { recommended: true } : {}) };
-              });
-              return { ...question, options, ask, conditions, context, ...(coLocateCatchAll(question) ? { catchAll: true } : {}) };
-            }),
-          })),
         },
         ...(conversation ? { conversation: conversationPage(conversation, true) } : {}),
       };
@@ -1161,6 +1238,16 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       await new Promise<void>((done) => { server.close(() => done()); server.closeAllConnections(); });
     },
   };
+}
+
+/** What the preview shows of the last exchange; an older bridge sends no times, count or earlier message. */
+function lastWordsOf({ lastPrompt, lastPromptAt, lastMessage, lastMessageAt, writing, turn, previousMessage }: SessionInteractionState): LastWords {
+  return { lastPrompt, lastPromptAt, lastMessage, lastMessageAt, writing, turn, previousMessage };
+}
+
+/** A subagent's: its latest message, its time and how many it wrote, without its prompt, which is its parent's task. */
+function wordsOf({ lastMessage, lastMessageAt, writing, turn }: SessionInteractionState): LastWords {
+  return { lastMessage, lastMessageAt, writing, turn };
 }
 
 /** The dashboard's `>`: the next step's skill, only while Pi is idle with no question pending. */

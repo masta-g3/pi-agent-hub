@@ -5,14 +5,15 @@ import { historicalForks, historicalForkSource } from "../core/registry.js";
 import type { SessionSection } from "../core/session-bucket.js";
 import { artifactText } from "../core/session-context.js";
 import { plainTerminalText } from "../core/terminal-text.js";
-import type { HelperEnd, RuntimeSession, SessionAction, SessionAttentionKind, SessionSpend, SessionCompaction, SessionClosure, SessionStatus, WorkflowLensState } from "../core/types.js";
-import { evidenceAction, foldedWord, foldsAway, handoffEvidence, declaredRun, isCompacting, outcomeHeadline, rowLead, sameName, waitedFor, waitingForHelpers, waitingWord, type HandoffEvidence, type HelperWait } from "../core/row-lead.js";
+import type { HelperEnd, HelperEnding, RuntimeSession, SessionAction, SessionAttentionKind, SessionSpend, SessionCompaction, SessionClosure, SessionStatus, WorkflowLensState } from "../core/types.js";
+import { evidenceAction, foldedWord, foldsAway, handoffEvidence, declaredRun, helperSplit, isCompacting, leadTakesCount, orchestrates, outcomeHeadline, rowDoing, rowLead, runCount, sameName, waitedFor, waitingForHelpers, waitingWord, waitWords, type HandoffEvidence, type HelperWait, type RowLead, type RowLeadFacts } from "../core/row-lead.js";
 import { activityLabel, fitRun, fitStepper, runParts, workflowStepper, type StepperPart } from "../core/stepper.js";
 import { searchableValues } from "../core/dashboard-filter.js";
 // The page draws the Nerd Font set from its bundled font, whatever glyph mode the dashboard runs in.
 import { nerd } from "../core/glyph-sets.js";
 import { inStepLabel, type StallMinutes } from "../core/run-view.js";
 import { callWords } from "../core/tool-action.js";
+import { failedTurn, turnEndOf, turnEndWords } from "../core/turn.js";
 import { compactionText, contextPercent } from "../core/heartbeat.js";
 import { primaryWorktree } from "../core/worktree.js";
 import { ticketDisplay } from "../core/ticket-display.js";
@@ -32,6 +33,7 @@ export interface InboxAttention {
   text: string;
   title?: string;
   recommendation?: string;
+  reply?: string;
   artifact?: string;
 }
 
@@ -43,6 +45,8 @@ export interface InboxSession {
   title: string;
   group: string;
   status: SessionStatus;
+  /** How the last turn ended when it did not finish. The session still lives: a failed one is a fault only in its looks. */
+  turnEnd?: "failed" | "interrupted";
   /** A helper that is gone, kept in memory: how it ended. */
   ended?: HelperEnd;
   /** A helper whose conversation is being compacted, whatever state its producer reports. */
@@ -86,16 +90,20 @@ export interface InboxSession {
   line?: { kind: InboxLineKind; text: string; tone?: "request" | "fault" | "live" };
   /** The current workflow step's nodes under its name, in the dashboard's list-row form; it names the step, so the row's title leaves the step out. */
   stepper?: InboxStepper;
-  /** Board cards only: the stepper in the dashboard board's full form, fitted to a board card; absent when a request or fault takes the line. */
+  /** An orchestrator's committed tickets, `2 of 7 done`, after what the row says; absent where that stands alone (`leadTakesCount()`). */
+  runCount?: string;
+  /** Board cards only: the stepper in the dashboard board's full form, fitted to a board card, or an orchestrator's run, whose list row says it in words; absent when a request or fault takes the line. */
   boardStepper?: InboxStepper;
+  /** Board cards only: the line in place of `line` where they differ. The ticket line already names an orchestrator's goal, so its card keeps the last call. */
+  boardLine?: InboxSession["line"];
   /** The live model's short tag; absent for a stopped session. */
   modelTag?: string;
   /** The first direct children, running first, for the list's micro rows; nothing in them moves with the clock. */
   children?: InboxListChild[];
   /** Direct children beyond `children`, without the ended ones that fold. */
   moreChildren?: number;
-  /** The line the ended children fold under, such as `18 finished`; the first of them follow the others in `children`. */
-  endedFold?: { text: string; count: number };
+  /** The line the ended children fold under, such as `18 finished`, with the exact endings Remove all takes; the first of them follow the others in `children`. */
+  endedFold?: { text: string; count: number; endings: HelperEnding[] };
   /**
    * Only while the agent works: the call in flight in words (`callWords()`) with its start. Without one it waits for the
    * model, writes, or compacts.
@@ -126,13 +134,13 @@ export interface InboxSession {
 }
 
 /** What a status line leads with: `rowLead()`'s kind, a request by its kind. */
-export type InboxLineKind = `request-${SessionAttentionKind}` | "error" | "stale" | "compacting" | "waiting" | "doing" | "now" | "last" | "sub" | "said" | "task";
+export type InboxLineKind = `request-${SessionAttentionKind}` | "error" | "failed" | "interrupted" | "stale" | "compacting" | "waiting" | "doing" | "now" | "last" | "sub" | "said" | "task";
 
 /** The dashboard's stepper, already fitted: a row of toned text parts, each node starting at a `start` part. */
 export interface InboxStepper { kind: "step" | "run"; label: string; parts: StepperPart[] }
 
-/** `ticket` names a runner of one of the parent's run tickets (`⊛ <ticket>`); `attention` is the child's own visible request. */
-export interface InboxListChild { id: string; name: string; status: SessionStatus; ended?: HelperEnd; step?: string; mode?: string; stepDone?: true; text?: string; ticket?: string; attention?: SessionAttentionKind; compacting?: true }
+/** `endedAt` tells its ending from a later one. `ticket` names a runner of one of the parent's run tickets (`⊛ <ticket>`); `attention` is the child's own visible request. */
+export interface InboxListChild { id: string; name: string; status: SessionStatus; ended?: HelperEnd; endedAt?: number; step?: string; mode?: string; stepDone?: true; text?: string; ticket?: string; attention?: SessionAttentionKind; compacting?: true }
 /** The worktree marker's state, as the dashboard draws it: `⎇` active, `⇡` awaiting merge, `⚠` check. */
 export type WorktreeKind = "active" | "merge" | "check";
 const WORKTREE_KINDS = { "⎇": "active", "⇡": "merge", "⚠": "check" } as const;
@@ -170,6 +178,8 @@ export interface InboxCard {
   section: SessionSection;
   /** The producer's most recent ready outcome, including after it was read. */
   lastOutcome?: string;
+  /** When its producer published it, which tells whether it came after your last message. */
+  lastOutcomeAt?: number;
   goal?: string;
   doing?: string;
   /** An errored session's whole fault, bounded at the text limit rather than the row line's. */
@@ -194,6 +204,8 @@ export interface InboxCard {
   log: { text: string; at: number }[];
   /** The session's direct children, running first. The row's `runningSubagents` still counts every running descendant. */
   subagents: InboxChild[];
+  /** Running direct and nested subagents apart, over the whole tree, when both exist (`helperSplit()`). */
+  helperSplit?: string;
   /** The model's short tag and its thinking level apart, for the readout's model key. */
   modelTag?: string;
   thinking?: string;
@@ -227,11 +239,6 @@ const SEARCH_CHARS = 120;
  * label column; a card wraps between nodes, so it takes every label of a short plan.
  */
 const ROW_STEPPER_CELLS = 28;
-/**
- * A run's row keeps its gate, so it takes the cells the narrowest row holds with a classic scrollbar (a 340px phone,
- * the 900px sidebar), which is also the room `fitRun()`'s last rung always fits. A positioned stepper keeps 28.
- */
-const ROW_RUN_CELLS = 25;
 const CARD_STEPPER_CELLS = 72;
 /** A board card's room for the full-form stepper, as the dashboard's 44-cell board column holds it; a run is fitted to it too. */
 const BOARD_STEPPER_CELLS = 44;
@@ -349,7 +356,7 @@ export function inboxDetail(sessions: RuntimeSession[], id: string, now: number,
   const details = inboxDetails(row, projection, now);
   const card = inboxCard(row, descendants, section, now);
   Object.assign(card, forkLinks(sessions, row.id));
-  if (row.lens?.run?.tickets?.length) card.run = previewRun(row, projection, now, stallMinutes);
+  if (declaredRun(row)) card.run = previewRun(row, projection, now, stallMinutes);
   return { session: inboxSession(row, descendants, now, projection, section !== "archived", repoOf(projection, row)), card, ...(details ? { details } : {}) };
 }
 
@@ -368,7 +375,7 @@ export function forkLinks(sessions: RuntimeSession[], id: string): Pick<InboxCar
 /** The dashboard's ticket facts. Time goes as its minute label, so the card changes at most once a minute. */
 function previewRun(row: RuntimeSession, projection: DashboardProjection, now: number, stallMinutes?: StallMinutes) {
   const run = orchestratorRun(row, projection.allTree, now, stallMinutes);
-  if (!run) return undefined;
+  if (!run?.tickets.length) return undefined;
   const labels = new Map<string, string>();
   for (const child of projection.allTree.descendants(row.id)) {
     if (!runnerTicket(child, row)) continue;
@@ -378,9 +385,10 @@ function previewRun(row: RuntimeSession, projection: DashboardProjection, now: n
     }
   }
   return {
-    done: run.done, pr: run.pr,
-    tickets: run.tickets.map(({ short, title, kind, step, blocker, commit, inStepMs, stalled, runner }) => ({
-      short, title, kind, step: step && (labels.get(step) ?? step), blocker, commit, stalled,
+    done: run.done, pr: run.pr, summary: run.summary, stepOrder: run.stepOrder,
+    tickets: run.tickets.map(({ id, short, title, kind, step, blocker, commit, inStepMs, stalled, runner }) => ({
+      id, short, title, kind, code: step, step: step && (labels.get(step) ?? step), blocker, commit, stalled,
+      runnerId: runner?.status === "stopped" ? undefined : runner?.sessionId, doing: boundedText(runner?.doing, CARD_CHARS),
       time: inStepMs === undefined ? undefined : inStepLabel(inStepMs),
       // A working runner is the normal case, and a failed one already names the ticket's state.
       runner: runner && runner.status !== "running" && runner.status !== "error" ? runner.status : undefined,
@@ -397,7 +405,7 @@ const optional = <K extends string>(key: K, value: string | undefined, limit: nu
 };
 
 /** A subagent's name in a parent's list: its agent name, else its title, else its id. */
-const childName = (child: RuntimeSession) => boundedText(child.agentName ?? child.title, 60) ?? child.id;
+export const childName = (child: RuntimeSession) => boundedText(child.agentName ?? child.title, 60) ?? child.id;
 
 /** Oldest first, by creation: tree order follows activity, and a child's clock must not reorder the snapshot. */
 const byCreation = (a: RuntimeSession, b: RuntimeSession) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -417,7 +425,7 @@ function listChild(child: RuntimeSession, parent: RuntimeSession): InboxListChil
   const text = boundedText((child.ended ? undefined : (child.workflow?.lens ?? child.lens)?.doing) ?? child.taskPreview, ITEM_CHARS);
   const ticket = boundedText(runnerTicket(child, parent), 60);
   const attention = visibleAttention(child)?.kind;
-  return { id: child.id, name: childName(child), status: child.status, ...endedAs(child), ...compactingAs(child), ...(step ? { step, ...stepFacts(child) } : {}), ...(text ? { text } : {}),
+  return { id: child.id, name: childName(child), status: child.status, ...endedAs(child), ...(child.ended ? { endedAt: child.ended.at } : {}), ...compactingAs(child), ...(step ? { step, ...stepFacts(child) } : {}), ...(text ? { text } : {}),
     ...(ticket ? { ticket } : {}), ...(attention ? { attention } : {}) };
 }
 
@@ -451,15 +459,15 @@ const lensRun = (row: RuntimeSession) => workflowStepper(row.workflow) ? undefin
 
 /**
  * The stepper the dashboard draws for this session, fitted to `cells`; producer labels are plain and bounded. A
- * lens run is fitted to one line for a row (at most `ROW_RUN_CELLS`) and a board card, and sent whole for the card,
- * which wraps between nodes.
+ * lens run is fitted to one line for a board card, and sent whole for the card, which wraps between nodes. A list row
+ * never draws a run.
  */
 function stepperOf(row: RuntimeSession, cells: number, form: "full" | "compact" | "board"): InboxStepper | undefined {
   const stepper = workflowStepper(row.workflow);
   const run = lensRun(row);
   if (run) {
     const plain = { label: boundedText(run.label, 16) ?? "", nodes: run.nodes.map((node) => ({ ...node, label: boundedText(node.label, 24) ?? "" })) };
-    const parts = form === "full" ? runParts(plain, nerd) : fitRun(plain, form === "board" ? cells : Math.min(cells, ROW_RUN_CELLS), nerd);
+    const parts = form === "full" ? runParts(plain, nerd) : fitRun(plain, cells, nerd);
     return { kind: "run", label: plain.label, parts };
   }
   if (!stepper) return undefined;
@@ -472,32 +480,54 @@ function stepperOf(row: RuntimeSession, cells: number, form: "full" | "compact" 
 /** A call on a list row: `bash npm test`, or `Shell command` for one that does not read at a glance. */
 const nowWords = (action: SessionAction) => { const { tool, text } = callWords(action); return [tool, text].filter(Boolean).join(" "); };
 
-/** The row's status line: the dashboard's pick (`rowLead`), in the web's own bounds; the page words it by its kind. */
-function statusLine(row: RuntimeSession, descendants: readonly RuntimeSession[], attention: ReturnType<typeof visibleAttention>, now: number, { subtitle, progress }: ReturnType<typeof sessionCopy>, wait: HelperWait | undefined): InboxSession["line"] {
+/**
+ * What the row says: the status line, which is the dashboard's pick (`rowLead`) in the web's own bounds and worded by the
+ * page, or its stepper, then the run's count. A board card keeps a declared run's recap, also while the run waits.
+ */
+function rowStatus(row: RuntimeSession, descendants: readonly RuntimeSession[], attention: ReturnType<typeof visibleAttention>, now: number, { subtitle, progress }: ReturnType<typeof sessionCopy>, wait: HelperWait | undefined, onBoard: boolean): Pick<InboxSession, "line" | "stepper" | "runCount" | "boardStepper" | "boardLine"> {
   const child = descendants.filter(running).sort(byCreation)[0];
   const silentSince = row.statusEvidence?.reason === "heartbeat-stale" ? row.statusEvidence.heartbeat.updatedAt : undefined;
-  const lead = rowLead({
+  const facts: RowLeadFacts = {
     attention,
     error: row.status === "error" && row.error ? plainTerminalText(row.error) : "",
+    ...(turnEndOf(row) ? { turnEnd: turnEndOf(row) } : {}),
     ...(silentSince === undefined ? {} : { stale: ageLabel(Math.max(0, now - silentSince)) }),
     live: running(row),
     activity: row.activity,
-    ...(wait && !declaredRun(row) ? { waiting: wait } : {}),
-    stepper: Boolean(workflowStepper(row.workflow) || lensRun(row)),
-    doing: (row.workflow?.lens ?? row.lens)?.doing,
+    ...(wait ? { waiting: wait } : {}),
+    stepper: Boolean(workflowStepper(row.workflow)) && !orchestrates(row),
+    doing: rowDoing(row, orchestrates(row)),
     child: child && { agentName: child.agentName ?? "subagent", ...(child.taskPreview?.trim() ? { taskPreview: child.taskPreview } : {}) },
     said: row.context?.attention,
+    ...(orchestrates(row) ? { runGoal: subtitle } : {}),
     task: subtitle ?? progress?.goal,
-  });
+  };
+  const lead = rowLead(facts);
+  const drawn = Boolean(workflowStepper(row.workflow) || lensRun(row));
+  const boardLead = onBoard ? rowLead({ ...facts, runGoal: undefined, waiting: declaredRun(row) ? undefined : wait, stepper: drawn }) : undefined;
+  const line = lead && leadLine(lead);
+  const boardLine = boardLead && boardLead.kind !== lead?.kind ? leadLine(boardLead) : undefined;
+  const count = leadTakesCount(lead) ? runCount(row) : undefined;
+  return {
+    ...(line ? { line } : {}),
+    ...(lead?.kind === "stepper" ? { stepper: stepperOf(row, ROW_STEPPER_CELLS, "compact")! } : {}),
+    ...(count ? { runCount: count } : {}),
+    ...(boardLead?.kind === "stepper" ? { boardStepper: stepperOf(row, BOARD_STEPPER_CELLS, "board")! } : {}),
+    ...(boardLine ? { boardLine } : {}),
+  };
+}
+
+function leadLine(lead: RowLead): InboxSession["line"] {
   // The row draws its `stepper` in this line's place.
-  if (!lead || lead.kind === "stepper") return undefined;
+  if (lead.kind === "stepper") return undefined;
   const [kind, value, tone]: [InboxLineKind, string | undefined, "request" | "fault" | "live" | undefined] =
     lead.kind === "request" ? [`request-${lead.attention.kind}`, lead.attention.text, "request"]
     : lead.kind === "error" ? ["error", lead.text, "fault"]
+    : lead.kind === "turn-end" ? [lead.end.kind, turnEndWords(lead.end).detail, lead.end.kind === "failed" ? "fault" : undefined]
     : lead.kind === "stale" ? ["stale", `not reporting ${lead.age}`, undefined]
     : lead.kind === "now" ? [lead.live ? "now" : "last", nowWords(lead.action), lead.live ? "live" : undefined]
     : lead.kind === "compacting" ? ["compacting", "the conversation", "live"]
-    : lead.kind === "waiting" ? ["waiting", [waitedFor(lead.wait), lead.wait.helpers.length === 1 && lead.wait.helpers[0]!.doing].filter(Boolean).join(" · "), undefined]
+    : lead.kind === "waiting" ? ["waiting", Object.values(waitWords(lead.wait)).join(" · "), undefined]
     : lead.kind === "sub" ? ["sub", [lead.child.agentName, lead.child.taskPreview].filter(Boolean).join(" "), undefined]
     : lead.kind === "said" ? ["said", lead.attention.title ?? lead.attention.text, undefined]
     : [lead.kind, lead.text, undefined];
@@ -544,7 +574,7 @@ function inboxHelper(child: RuntimeSession, siblings: readonly RuntimeSession[])
 }
 
 /**
- * A child's read-only view: its row and card, and its parent's row for the band. Only when the child's current owner is
+ * A child's view: its row and card, and its parent's row for the band. Only when the child's current owner is
  * that parent and the parent is not archived; anything else is not found.
  */
 export function inboxChild(sessions: RuntimeSession[], parentId: string, childId: string, now: number): { row: RuntimeSession; parent: InboxSession; session: InboxSession; card: InboxCard; details?: InboxDetails } | undefined {
@@ -554,7 +584,7 @@ export function inboxChild(sessions: RuntimeSession[], parentId: string, childId
   if (!parent || !child || child.kind !== "subagent" || child.parentId !== parent.id || parent.kind === "subagent") return undefined;
   if (projection.cockpitOwnerById.get(parent.id) !== parent.id || sectionOf(parent, projection) === "archived") return undefined;
   const descendants = projection.allTree.descendants(child.id);
-  // Never a write target: no bridge instance, no interaction.
+  // The registry names no bridge for it: only its own read can make it a target.
   const { instanceId: _, ...row } = inboxSession(child, descendants, now, projection);
   const details = inboxDetails(child, projection, now);
   const family = projection.allTree.descendants(parent.id);
@@ -580,7 +610,7 @@ function stepPlace(row: RuntimeSession, lens: RuntimeSession["lens"]): InboxCard
 /** When a failed session failed: its reported fault, else the last heartbeat before it went. */
 function faultAt(row: RuntimeSession): number | undefined {
   const heartbeat = row.statusEvidence?.heartbeat;
-  return (heartbeat?.state === "error" ? heartbeat.stateSince : heartbeat?.updatedAt) ?? row.lastActivityAt;
+  return (heartbeat?.state === "error" || failedTurn(row) ? heartbeat?.stateSince : heartbeat?.updatedAt) ?? row.lastActivityAt;
 }
 
 const worktreeBranch = (row: RuntimeSession) => row.worktreeBranch ?? row.worktreeLifecycle?.repositories?.find((item) => item.role === "primary" && item.state !== "cleaned")?.branch;
@@ -605,12 +635,13 @@ function inboxCard(row: RuntimeSession, descendants: readonly RuntimeSession[], 
   const lastOutcome = row.context?.attention?.kind === "ready" ? text(outcomeHeadline(row.context.attention)) : undefined;
   return {
     section,
-    ...(lastOutcome ? { lastOutcome } : {}),
+    ...(lastOutcome ? { lastOutcome, lastOutcomeAt: row.context!.updatedAt } : {}),
     ...(subtitle ? {} : optional("goal", progress?.goal, CARD_CHARS)),
     // As the board's recap: the producer's activity when its lens says nothing.
     ...row.ended ? {} : optional("doing", lens?.doing || activityLabel(row.workflow?.activity), CARD_CHARS),
     ...((row.status === "error" || row.ended?.how === "failed") && text(row.error, TEXT_CHARS) ? { error: text(row.error, TEXT_CHARS) } : {}),
-    ...(row.status === "error" && faultAt(row) !== undefined ? { errorAt: faultAt(row) } : {}),
+    ...(failedTurn(row) ? { error: turnEndWords(failedTurn(row)!).detail } : {}),
+    ...((row.status === "error" || failedTurn(row)) && faultAt(row) !== undefined ? { errorAt: faultAt(row) } : {}),
     ...(step ? { step } : {}),
     ...(stepper ? { stepper } : {
       ...(lens?.stages?.length ? { stages: lens.stages.map((stage) => ({ label: text(stage.label, 40) ?? "", state: stage.state })) } : {}),
@@ -625,6 +656,7 @@ function inboxCard(row: RuntimeSession, descendants: readonly RuntimeSession[], 
     log: (row.activity?.recent ?? []).map((item) => ({ text: action(item.tool, item.detail), at: item.at })),
     // Direct children only: each listed row opens under this parent, and a nested one shows in its own parent's card.
     subagents: directChildren(row, descendants).slice(0, CARD_SUBAGENTS).map((child) => inboxChildRow(child, now)),
+    ...optional("helperSplit", helperSplit(row.id, descendants), 60),
     ...(row.model ? { modelTag: text(modelTag(row.model), 40) } : {}),
     ...optional("thinking", row.model?.thinking, CARD_CHARS),
     repo: basename(primaryWorktree(row)?.repoRoot ?? row.cwd),
@@ -666,10 +698,6 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
   const copy = sessionCopy(row);
   const { ticketId, subtitle, ticketCount } = copy;
   const lensProgress = (row.workflow?.lens ?? row.lens)?.progress;
-  const line = statusLine(row, descendants, attention, now, copy, wait);
-  // A request or a fault takes the status line, as on the dashboard; otherwise a stepper leads it.
-  const stepper = line ? undefined : stepperOf(row, ROW_STEPPER_CELLS, "compact");
-  const boardStepper = stepper && onBoard ? stepperOf(row, BOARD_STEPPER_CELLS, "board") : undefined;
   // As the dashboard's archived rows: an archived parent's age is the time since it was archived.
   const lifecycle = effectiveSessionLifecycle(row, projection.allRows, projection.allTree);
   const ageFrom = lifecycle.section === "archived" && lifecycle.bucketChangedAt !== undefined ? lifecycle.bucketChangedAt : row.lastActivityAt;
@@ -682,6 +710,7 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
     title: displayTitle(row),
     group: boundedText(row.group, TITLE_CHARS) ?? "",
     status: row.status,
+    ...(turnEndOf(row) ? { turnEnd: turnEndOf(row)!.kind } : {}),
     ...endedAs(row),
     ...(row.kind === "subagent" ? compactingAs(row) : {}),
     ...(ageFrom === undefined ? {} : { age: ageLabel(Math.max(0, now - ageFrom), "now") }),
@@ -710,18 +739,17 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
       text,
       ...optional("title", attention.title, TITLE_CHARS),
       ...optional("recommendation", attention.recommendation, TEXT_CHARS),
+      ...optional("reply", attention.reply, TEXT_CHARS),
       ...(artifact ? { artifact } : {}),
     } } : {}),
     ...(evidence ? { evidence: { ...evidence, action: evidenceAction(evidence, attention!.artifact!) } } : {}),
     unread: isUnread(row),
     ...(snooze ? { snooze: { requestId: snooze.requestId, revision: snooze.revision, until: snooze.until, ...(row.deferred ? { deferred: true as const } : {}) } } : {}),
-    ...(line ? { line } : {}),
-    ...(stepper ? { stepper } : {}),
-    ...(boardStepper ? { boardStepper } : {}),
+    ...rowStatus(row, descendants, attention, now, copy, wait, onBoard),
     ...(row.model && row.status !== "stopped" ? optional("modelTag", modelTag(row.model), 40) : {}),
     ...(direct.length ? { children: [...children.slice(0, LIST_CHILDREN), ...folded.slice(0, LIST_CHILDREN)].map((child) => listChild(child, row)) } : {}),
     ...(children.length > LIST_CHILDREN ? { moreChildren: children.length - LIST_CHILDREN } : {}),
-    ...(folded.length ? { endedFold: { text: foldedWord(folded), count: folded.length } } : {}),
+    ...(folded.length ? { endedFold: { text: foldedWord(folded), count: folded.length, endings: folded.map((child) => ({ id: child.id, at: child.ended!.at })) } } : {}),
     ...(row.activity?.compaction && row.status !== "stopped" ? { compaction: { phase: row.activity.compaction.phase, at: row.activity.compaction.at, text: compactionText(row.activity.compaction) } } : {}),
     // No tool runs during a compaction, and its state keeps the time of the one it interrupted.
     ...(running(row) && isCompacting(row.activity) ? { work: { compacting: true as const } } : running(row) ? { work: {

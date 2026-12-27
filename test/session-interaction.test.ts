@@ -195,12 +195,12 @@ test("historical picks survive appends, not mutations, tree moves, reload or rea
     entry.message.content = "Use SQLite";
     f.server.branchChanged();
     await assert.rejects(f.request(pick), /branch/i);
-    for (const readOnly of [true, false]) {
-      const old = await fixture({ readOnly, forkVersion: readOnly ? "1.11.0" : "0.99.2", getBranch: () => branch });
+    for (const subagent of [true, false]) {
+      const old = await fixture({ subagent, forkVersion: subagent ? "1.11.0" : "0.99.2", getBranch: () => branch });
       try {
         const page = await old.request({ kind: "read" }) as import("../src/core/conversation.js").ConversationPage;
         assert.equal(page.items[0]!.forkToken, undefined);
-        await assert.rejects(old.request({ ...pick, branchId: page.branchId }), readOnly ? /read only/ : /1\.11/);
+        await assert.rejects(old.request({ ...pick, branchId: page.branchId }), subagent ? /Not available for a subagent/ : /1\.11/);
       } finally { await old.close(); }
     }
   } finally { await f.close(); }
@@ -693,6 +693,34 @@ test("a near-cap questionnaire drops skills instead of failing the state reply",
   } finally { await f.close(); }
 });
 
+test("the state reply still fits beside a near-cap questionnaire, with whole ages, counts and earlier messages or none", async () => {
+  const at = "2026-12-26T10:00:00.000Z";
+  const entry = (id: string, role: string, content: string) => ({ type: "message", id, timestamp: at, message: { role, content } });
+  const words = "\"界".repeat(LAST_MESSAGE_CHARS);
+  let branch: unknown[] = [];
+  const f = await fixture({ getBranch: () => branch });
+  try {
+    const cap = INTERACTION_BYTE_CAP;
+    const size = (state: unknown) => Buffer.byteLength(JSON.stringify({ version: 1, id: "x".repeat(128), ...f.server.target, ok: true, result: state })) + 1;
+    const ask = (length: number) => f.bus.emit("rpiv:ask-user:prompt", { toolCallId: "call", questions: Array.from({ length: 4 }, (_, i) => ({ question: `Question ${i} ` + "q".repeat(length), header: `Tab ${i}`, options: [{ label: "A", description: "first" }, { label: "B", description: "second" }] })) });
+    ask(1_000);
+    const room = cap - size(await f.request({ kind: "state" }, "x".repeat(128))) + 4_000;
+    // Every amount of room from none to plenty: the frame never passes its cap, and nothing describes a text that is not there.
+    const seen = new Set<string>();
+    for (const left of [0, 20, 60, 90, 120, 160, 200, 260, 400, 900, 3_000, 14_000]) for (const last of ["user", "assistant"]) {
+      branch = [entry("a0", "assistant", words), entry("u1", "user", "Go on"), ...(last === "assistant" ? [entry("a1", "assistant", words)] : [])];
+      ask(Math.floor((room - left) / 4));
+      const state = await f.request({ kind: "state" }, "x".repeat(128)) as SessionInteractionState;
+      assert.equal(state.pending[0]!.params.questions.length, 4);
+      assert.ok(size(state) <= cap, `${left}: ${size(state)}`);
+      assert.ok(state.lastPrompt || state.lastPromptAt === undefined);
+      assert.ok(state.lastMessage || state.lastMessageAt === undefined && state.turn === undefined);
+      for (const key of ["lastPrompt", "lastPromptAt", "lastMessage", "lastMessageAt", "turn", "previousMessage"] as const) if (state[key] !== undefined) seen.add(key);
+    }
+    assert.equal(seen.size, 6, "the room reaches from nothing to every field");
+  } finally { await f.close(); }
+});
+
 test("busy messages expand only a loaded, unshadowed /skill: command", async () => {
   const sent: unknown[] = [];
   let commands = [skill("review"), skill("shadow"), { name: "skill:shadow", source: "extension" }];
@@ -867,17 +895,86 @@ test("a read whose since names the newest page answers unchanged without items, 
   } finally { await f.close(); }
 });
 
-test("a read-only bridge answers state, read and identify, and rejects every write kind without calling Pi", async () => {
-  const f = await fixture({ readOnly: true, isIdle: () => false });
+test("a subagent's bridge takes the writes its page has, for its own target only, and refuses every other kind without calling Pi", async () => {
+  const calls: string[] = [];
+  let idle = false;
+  const held = heldMessages({ hasPending: () => false, takesAll: () => true, send() {}, toEditor() {} });
+  held.requested(new AbortController().signal);
+  const f = await fixture({ subagent: true, forkVersion: "1.11.0", held, isIdle: () => idle, abort: () => { calls.push("abort"); },
+    queued: () => held.list().map(({ id, text, delivery }) => ({ id, text, delivery, images: 0 })),
+    listModels: () => ({ current: { ...model("p", "a"), input: ["image"] }, models: [model("p", "a"), model("p", "b")] }), async setModel(next) { calls.push(`model:${next.id}`); return true; } });
   try {
-    assert.equal(typeof (await f.request({ kind: "state" }) as SessionInteractionState).questionProtocol, "boolean");
+    // First: another subagent's, a replaced conversation's or an earlier bridge's request reaches nothing here.
+    for (const wrong of [{ managedId: "sibling" }, { piSessionId: "pi-old" }, { instanceId: "old" }]) for (const body of [{ kind: "send-message", text: "hi", delivery: "steer" }, { kind: "stop" }]) {
+      await assert.rejects(requestSessionInteraction({ ...f.server.target, version: 1, id: crypto.randomUUID(), ...body, ...wrong } as InteractionRequest, wrong.managedId ? { PI_AGENT_HUB_DIR: f.dir } : f.env));
+    }
+    assert.deepEqual([calls, held.list().length], [[], 0]);
+    const state = await f.request({ kind: "state" }) as SessionInteractionState;
+    assert.deepEqual([state.takesWrites, state.imageInput, state.queued], [true, undefined, { messages: [] }]);
     assert.ok(Array.isArray((await f.request({ kind: "read", limit: 20 }) as { items: unknown[] }).items));
     assert.deepEqual(await requestSessionInteraction({ version: 1, id: "who", managedId: "managed", kind: "identify" }, f.env), { piSessionId: "pi", instanceId: f.server.target.instanceId });
     for (const body of [
-      { kind: "send-message", text: "hi", delivery: "steer" }, { kind: "stop" }, { kind: "run-shortcut", key: "c", expectedSend: "/x" },
-      { kind: "submit-answer", toolCallId: "call", answers: [] }, { kind: "set-model", provider: "p", model: "m" }, { kind: "models" },
-      { kind: "read-queued", message: crypto.randomUUID() }, { kind: "change-queued", message: crypto.randomUUID(), change: "delete" },
-    ]) await assert.rejects(f.request(body), /Subagents are read only/, body.kind);
+      { kind: "run-shortcut", key: "c", expectedSend: "/x" }, { kind: "send-images", text: "x", delivery: "steer", images: [{ mimeType: "image/png", data: PNG }] }, { kind: "picture", entryId: "e", index: 0 },
+      { kind: "check-fork", branchId: "b", entryId: "e", forkToken: "0".repeat(64) }, { kind: "prepare-fork", branchId: "b", entryId: "e", forkToken: "0".repeat(64), submissionId: crypto.randomUUID(), childId: crypto.randomUUID() },
+      { kind: "publish-fork", handle: crypto.randomUUID() }, { kind: "deliver-fork", token: crypto.randomUUID(), text: "x" },
+    ]) await assert.rejects(f.request(body), /Not available for a subagent/, body.kind);
+    assert.deepEqual(calls, []);
+
+    const { message } = await f.request({ kind: "send-message", text: "first", delivery: "followUp" }) as { message: string };
+    assert.equal((await f.request({ kind: "read-queued", message }) as { text: string }).text, "first");
+    await f.request({ kind: "change-queued", message, change: "edit", text: "changed" });
+    assert.deepEqual((await f.request({ kind: "state" }) as SessionInteractionState).queued?.messages.map(({ text }) => text), ["changed"]);
+    assert.equal((await f.request({ kind: "models" }) as SessionModels).models.length, 2);
+    await f.request({ kind: "set-model", provider: "p", model: "b" });
+    await f.request({ kind: "stop" });
+    assert.deepEqual(calls, ["model:b", "abort"]);
+    idle = true;
+    await assert.rejects(f.request({ kind: "stop" }), /not working/);
+  } finally { await f.close(); }
+});
+
+test("text for an idle subagent stays text: only a loaded skill expands, /compact runs and /reload is refused", async () => {
+  const sent: unknown[] = [], compacted: unknown[] = [], branch: unknown[] = [];
+  const f = await fixture({ subagent: true, getBranch: () => branch, getCommands: () => [{ name: "skill:review", source: "skill" }, { name: "deploy", source: "extension" }, { name: "compact", source: "extension" }],
+    sendUserMessage: (text, { expandPromptTemplates }) => { sent.push([text, expandPromptTemplates]); branch.push({ type: "message", id: String(branch.length), message: { role: "user", content: text } }); },
+    compact: (instructions, done) => { compacted.push(instructions); done.onComplete(); } });
+  try {
+    await Promise.all(["/skill:review now", "/deploy", "plain"].map((text) => f.request({ kind: "send-message", text, delivery: "send" })));
+    assert.deepEqual(sent, [["/skill:review now", true], ["/deploy", false], ["plain", false]]);
+    await f.request({ kind: "send-message", text: "/compact keep the plan", delivery: "send" });
+    assert.deepEqual(compacted, ["keep the plan"]);
+    await assert.rejects(f.request({ kind: "send-message", text: "/reload", delivery: "send" }), /reload.*in Pi/i);
+    assert.equal(sent.length, 3);
+  } finally { await f.close(); }
+});
+
+test("a message an idle subagent never took, or that closes while it takes it, is not confirmed", async () => {
+  const sent: unknown[] = [], branch: unknown[] = [];
+  const f = await fixture({ subagent: true, getBranch: () => branch, sendUserMessage: (text) => { sent.push(text); } });
+  try {
+    await assert.rejects(f.request({ kind: "send-message", text: "lost", delivery: "send" }), /Delivery not confirmed/);
+    // Pi can still start a run for it while the subagent is on its way out.
+    const late = assert.rejects(f.request({ kind: "send-message", text: "late", delivery: "send" }), /Delivery not confirmed/);
+    while (sent.length < 2) await new Promise((resolve) => setTimeout(resolve, 5));
+    branch.push({ type: "message", id: "u", message: { role: "user", content: "late" } });
+    await f.server.close();
+    await late;
+    assert.deepEqual(sent, ["lost", "late"], "sent once each");
+  } finally { await f.close(); }
+});
+
+test("a subagent's question is answered from Hub; a prompt Hub cannot answer says so", async () => {
+  let open = false;
+  const f = await fixture({ subagent: true, isIdle: () => false, uiPromptOpen: () => open });
+  const state = async () => await f.request({ kind: "state" }) as SessionInteractionState;
+  f.bus.on("rpiv:ask-user:answer", ({ requestId }) => f.bus.emit("rpiv:ask-user:answer-result", { requestId, ok: true }));
+  try {
+    prompt(f);
+    assert.equal((await state()).pending.length, 1);
+    await f.request({ kind: "submit-answer", toolCallId: "call", answers: [{ questionIndex: 0, kind: "option", optionIndex: 0 }] });
+    assert.deepEqual([(await state()).pending, (await state()).questionUnavailableReason], [[], undefined]);
+    open = true;
+    assert.match((await state()).questionUnavailableReason!, /only be answered in Pi/);
   } finally { await f.close(); }
 });
 
@@ -907,7 +1004,7 @@ test("tool lines travel only on a read that asks for them, fit the page and fram
   const calls = Array.from({ length: 41 }, (_, index) => ({ type: "toolCall", id: `c${index}`, name: `mcp__srv__${"\"".repeat(60)}`, arguments: { command: long } }));
   const branch: unknown[] = Array.from({ length: 20 }, (_, index) => ({ type: "message", id: `a${index}`, timestamp: at, message: { role: "assistant", content: [{ type: "text", text: "\"".repeat(300) }, ...calls.map((c) => ({ ...c, id: `${c.id}-${index}` }))] } }));
   branch.push({ type: "message", id: "r1", timestamp: at, message: { role: "toolResult", toolName: "bash", toolCallId: "c0-19", content: [{ type: "text", text: "SENTINEL-RESULT" }], details: { stdout: "SENTINEL-RESULT" } } });
-  const f = await fixture({ getBranch: () => branch, cwd: "/repo" });
+  const f = await fixture({ getBranch: () => branch, cwd: "/repo", toolSoFar: (id) => id === "o1" ? { at: 5 } : undefined });
   type Item = { id: string; tools?: { tool: string; detail?: string }[]; moreTools?: number };
   type Read = { branchId: string; revision: string; unchanged?: true; items?: Item[]; before?: string };
   try {
@@ -930,7 +1027,10 @@ test("tool lines travel only on a read that asks for them, fit the page and fram
     assert.equal(parseInteractionRequest({ ...f.server.target, version: 1, id: "r", kind: "read", tools: false }), undefined);
     // A tool named like an Object property is still a plain name.
     branch.splice(0, branch.length, { type: "message", id: "odd", timestamp: at, message: { role: "assistant", content: [{ type: "toolCall", id: "o1", name: "constructor", arguments: {} }] } });
-    assert.deepEqual((await f.request({ kind: "read", limit: 20, tools: true }) as Read).items!.at(-1)!.tools, [{ tool: "constructor", call: "odd:0", pending: true }]);
+    const odd = await f.request({ kind: "read", limit: 20, tools: true }) as Read;
+    assert.deepEqual(odd.items!.at(-1)!.tools, [{ tool: "constructor", call: "odd:0", pending: true, at: 5 }]);
+    // Its start is the same at every read, so a poll while it runs stays small.
+    assert.equal((await f.request({ kind: "read", limit: 20, tools: true, since: `${odd.branchId}:${odd.revision}` }) as Read).unchanged, true);
   } finally { await f.close(); }
 });
 
@@ -949,7 +1049,7 @@ test("the read check accepts tool lines and pages without them, and refuses wron
   const read = (items: unknown[]) => { answer = { branchId: "b", revision: "r", items }; return requestSessionInteraction({ version: 1, id: "r", managedId: "managed", piSessionId: "pi", instanceId: "inst", kind: "read", tools: true }, env); };
   const note = { id: "a", role: "assistant", text: "", interim: true };
   try {
-    await read([{ ...note, tools: [{ tool: "bash", detail: "npm test" }, { tool: "read" }], moreTools: 3 }]);
+    await read([{ ...note, tools: [{ tool: "bash", detail: "npm test", pending: true, at: 1 }, { tool: "read" }], moreTools: 3 }]);
     await read([{ id: "a", role: "assistant", text: "older bridge" }]);
     // Tool lines never answer a read that did not ask for them.
     answer = { branchId: "b", revision: "r", items: [{ ...note, tools: [{ tool: "bash" }] }] };
@@ -957,7 +1057,7 @@ test("the read check accepts tool lines and pages without them, and refuses wron
     for (const bad of [
       { tools: "bash" }, { tools: [{ detail: "x" }] }, { tools: [{ tool: "" }] }, { tools: [{ tool: "x".repeat(41) }] },
       { tools: [{ tool: "bash", detail: "x".repeat(101) }] }, { tools: Array.from({ length: 31 }, () => ({ tool: "bash" })) },
-      { tools: [{ tool: "bash", call: "../x" }] }, { tools: [{ tool: "bash", ms: -1 }] }, { tools: [{ tool: "bash", failed: "yes" }] },
+      { tools: [{ tool: "bash", call: "../x" }] }, { tools: [{ tool: "bash", ms: -1 }] }, { tools: [{ tool: "bash", pending: true, at: "1" }] }, { tools: [{ tool: "bash", failed: "yes" }] },
       { moreTools: 0 }, { moreTools: 1.5 }, { moreTools: "2" },
     ]) await assert.rejects(read([{ ...note, ...bad }]), /Invalid interaction response/, JSON.stringify(bad).slice(0, 60));
   } finally { await new Promise((resolve) => server.close(resolve)); await rm(dir, { recursive: true, force: true }); }
@@ -1020,10 +1120,15 @@ test("state carries your latest prompt on the live branch as one bounded line, b
   } finally { await f.close(); }
 });
 
-test("a subagent's read-only bridge sends no prompt line", async () => {
+test("a subagent's bridge sends no prompt line", async () => {
   const branch = [{ type: "message", id: "u1", timestamp: "2026-12-23T10:00:00.000Z", message: { role: "user", content: "Parent task text" } }];
-  const f = await fixture({ getBranch: () => branch, readOnly: true });
-  try { assert.equal("lastPrompt" in (await f.request({ kind: "state" }) as SessionInteractionState), false); } finally { await f.close(); }
+  const f = await fixture({ getBranch: () => branch, subagent: true });
+  try {
+    assert.equal("lastPrompt" in (await f.request({ kind: "state" }) as SessionInteractionState), false);
+    branch.push({ type: "message", id: "a1", timestamp: "2026-12-23T10:01:00.000Z", message: { role: "assistant", content: "Mapped." } });
+    const { lastMessage, lastMessageAt, turn } = await f.request({ kind: "state" }) as SessionInteractionState;
+    assert.deepEqual([lastMessage, lastMessageAt, turn?.messages], ["Mapped.", Date.parse("2026-12-23T10:01:00.000Z"), 1]);
+  } finally { await f.close(); }
 });
 
 test("live text: both reads carry the message being written, and stop once the branch holds it", async () => {
@@ -1065,7 +1170,9 @@ test("live text: both reads carry the message being written, and stop once the b
     assert.equal((await read()).live!.text, "Hello there");
     message(2, thinking, text("Hello there"), call, text("And more"));
     assert.equal((await read()).live!.text, "And more");
-    assert.equal((await state()).lastMessage, "Hello there\nAnd more");
+    const counted = await state();
+    assert.equal(counted.lastMessage, "And more", "the newest part, as the conversation shows it");
+    assert.deepEqual([counted.lastMessageAt, counted.turn], [2, { branchId: first.branchId, user: "u1", messages: 2 }], "the text being written counts once and has no entry yet");
     assert.equal(JSON.stringify([await read(), await state()]).includes("SECRET"), false);
 
     // Written but not in the branch yet: still live, so no read finds neither. Then the recorded items name it.
@@ -1074,7 +1181,9 @@ test("live text: both reads carry the message being written, and stop once the b
     const done = await read({ since });
     assert.equal(done.live, undefined);
     assert.deepEqual(done.items!.slice(2).map((item) => [item.id, item.text, item.started]), [["a2", "Hello there", 2], ["a2:t1", "And more", 2]]);
-    assert.equal((await state()).writing, undefined);
+    const recorded = await state();
+    assert.equal(recorded.writing, undefined);
+    assert.deepEqual([recorded.lastMessageAt, recorded.turn], [Date.parse(at), { branchId: first.branchId, user: "u1", messages: 3, latest: "a2:t1" }]);
   } finally { await f.close(); }
 });
 
@@ -1109,13 +1218,13 @@ test("only a helper's bridge tells its whole task, without the contract its prod
   assert.equal(helperTask("Task: typed by hand"), "Task: typed by hand", "another shape stays as it is");
   assert.equal([...helperTask("x".repeat(20_000))!].length, HELPER_TASK_CHARS + 1);
   const branch = [{ type: "message", id: "1", message: { role: "user", content: [{ type: "text", text: sent }] } }, { type: "message", id: "2", message: { role: "user", content: "Now the tests" } }];
-  for (const readOnly of [true, false]) {
-    const f = await fixture({ getBranch: () => branch, readOnly });
-    try { assert.equal((await f.request({ kind: "state" }) as SessionInteractionState).task, readOnly ? task : undefined); } finally { await f.close(); }
+  for (const subagent of [true, false]) {
+    const f = await fixture({ getBranch: () => branch, subagent });
+    try { assert.equal((await f.request({ kind: "state" }) as SessionInteractionState).task, subagent ? task : undefined); } finally { await f.close(); }
   }
 });
 
-test("state carries the messages waiting in Pi's queue, bounded, one line each; not from a subagent or an older extension", async () => {
+test("state carries the messages waiting in Pi's queue, bounded, one line each; not from an older extension", async () => {
   let waiting = [{ text: "Then update\n the  docs", delivery: "steer" as const, images: 0 }, { text: "/skill:review the card", delivery: "followUp" as const, images: 2 }];
   const f = await fixture({ queued: () => waiting });
   const state = async () => (await f.request({ kind: "state" }) as SessionInteractionState).queued;
@@ -1130,16 +1239,14 @@ test("state carries the messages waiting in Pi's queue, bounded, one line each; 
     waiting = [];
     assert.deepEqual(await state(), { messages: [] }, "known to be empty");
   } finally { await f.close(); }
-  for (const overrides of [{ queued: () => [{ text: "x", delivery: "steer" as const, images: 0 }], readOnly: true }, {}]) {
-    const other = await fixture(overrides);
-    try { assert.equal("queued" in (await other.request({ kind: "state" }) as SessionInteractionState), false); } finally { await other.close(); }
-  }
+  const other = await fixture();
+  try { assert.equal("queued" in (await other.request({ kind: "state" }) as SessionInteractionState), false); } finally { await other.close(); }
 });
 
 test("state carries the running call's text and the last event for the page, not from a subagent or an older extension", async () => {
   const call = { at: 5, text: "set -e\nnpm test" };
   for (const [overrides, expected] of [[{ runningCall: () => call, eventAt: () => 9 }, [call, 9]], [{ runningCall: () => undefined, eventAt: () => undefined }, [undefined, undefined]],
-    [{ runningCall: () => call, eventAt: () => 9, readOnly: true }, [undefined, undefined]], [{}, [undefined, undefined]]] as const) {
+    [{ runningCall: () => call, eventAt: () => 9, subagent: true }, [undefined, undefined]], [{}, [undefined, undefined]]] as const) {
     const f = await fixture(overrides);
     try { const state = await f.request({ kind: "state" }) as SessionInteractionState; assert.deepEqual([state.call, state.eventAt], expected); } finally { await f.close(); }
   }

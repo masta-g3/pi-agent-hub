@@ -1,8 +1,9 @@
+import { validNotice } from "./turn.js";
 import { createConnection } from "node:net";
 import { isAbsolute, join } from "node:path";
 import { isObject, nonnegativeFinite } from "./atomic-json.js";
 import { sessionsStateDir } from "./paths.js";
-import { CONVERSATION_ROLES, ITEM_BYTES, conversationToken, validForkText, validToolCall, PICTURE_BYTES_MAX, TOOL_LINES_MAX, TOOL_PATH_CHARS, TOOL_SECTIONS_MAX, TOOL_TEXT_BYTES, type ConversationRead, type Picture, type ToolDetail } from "./conversation.js";
+import { CONVERSATION_ROLES, ITEM_BYTES, conversationToken, validForkText, validToolCall, PICTURE_BYTES_MAX, TOOL_LINES_MAX, TOOL_PATH_CHARS, TOOL_SECTIONS_MAX, TOOL_TEXT_BYTES, type ConversationRead, type LastWords, type Picture, type ToolDetail } from "./conversation.js";
 import { ACTION_DETAIL_MAX, ACTION_TOOL_MAX, CALL_TEXT_CHARS } from "./tool-action.js";
 import { HELPER_TASK_CHARS, PROMPT_LABEL_CHARS, QUEUED_MAX, type QueuedMessages } from "./prompt.js";
 import { CAPTION_BYTES_MAX, IMAGE_BYTES_MAX, IMAGE_COUNT_MAX, IMAGE_MIME_TYPES, IMAGE_PIXELS_MAX, IMAGE_TOTAL_BYTES_MAX, IMAGE_REPLY_TYPE, imageDimensions, type ImageMimeType } from "./image-header.js";
@@ -70,21 +71,12 @@ export const LAST_MESSAGE_CHARS = 2_000;
 export const SKILL_LIST_MAX = 48;
 export const SKILL_DESCRIPTION_CHARS = 160;
 export interface SessionSkill { name: string; description?: string }
-export interface SessionInteractionState { answerChannel?: "rpiv-events"; questionProtocol: boolean; pending: PendingQuestion[]; questionUnavailableReason?: string; shortcutDisabledReason?: string; messageDelivery?: "idle" | "busy";
+export interface SessionInteractionState extends LastWords { answerChannel?: "rpiv-events"; questionProtocol: boolean; pending: PendingQuestion[]; questionUnavailableReason?: string; shortcutDisabledReason?: string; messageDelivery?: "idle" | "busy";
   /** The bridge takes `send-images` and the current model accepts image input. An older bridge never sets it. */
   imageInput?: true;
-  /** The agent's latest text to the user on the live branch, bounded; shown on the selected session only. */
-  lastMessage?: string;
-  /** `lastMessage` is the text so far of a message the agent is still writing; only for a read that asked for live text. */
-  writing?: true;
-  /**
-   * Your latest prompt on the live branch as one bounded line (`promptHeadline()`): typed words, `/skill` or `@file`
-   * names, never an expanded body. The web overview shows it; an older bridge never sets it.
-   */
-  lastPrompt?: string;
   /**
    * Messages waiting in Pi's queue, typed in Pi or sent from Hub, bounded to one line each (`queuedLabel()`); empty when
-   * none wait. Live only: never in a heartbeat or file. A subagent's bridge and an older one never send it.
+   * none wait. Live only: never in a heartbeat or file. An older bridge never sends it.
    */
   queued?: QueuedMessages;
   /**
@@ -94,8 +86,10 @@ export interface SessionInteractionState { answerChannel?: "rpiv-events"; questi
   call?: { at: number; text: string };
   /** When something last happened in the session (`SessionActivity.eventAt`), fresher than its heartbeat. An older bridge never sends it. */
   eventAt?: number;
-  /** Only a helper's read-only bridge sends it: its whole task (`helperTask()`). Older bridges never do. */
+  /** Only a helper's bridge sends it: its whole task (`helperTask()`). Older bridges never do. */
   task?: string;
+  /** Only a helper's bridge sends it: its page can write to it. An older one is read only and never does. */
+  takesWrites?: true;
   /** What the last Stop left in Pi's editor, so a reloaded or second page offers it too. */
   returned?: ReturnedOffer;
   /** Skills loaded in this Pi session that `/skill:<name>` runs; reply completion and workflow chips use them. */
@@ -373,7 +367,7 @@ function isToolLine(value: unknown): boolean {
   return isObject(value) && typeof value.tool === "string" && Boolean(value.tool) && [...value.tool].length <= ACTION_TOOL_MAX
     && (value.detail === undefined || typeof value.detail === "string" && [...value.detail].length <= ACTION_DETAIL_MAX)
     && (value.call === undefined || validToolCall(value.call)) && optionalTrue(value.pending) && optionalTrue(value.failed)
-    && [value.ms, value.added, value.removed].every((count) => count === undefined || nonnegativeFinite(count));
+    && [value.at, value.ms, value.added, value.removed].every((count) => count === undefined || nonnegativeFinite(count));
 }
 const toolText = (value: unknown) => typeof value === "string" && Buffer.byteLength(value) <= TOOL_TEXT_BYTES;
 const isToolSection = (value: unknown): boolean => isObject(value) && typeof value.label === "string" && value.label.length <= 80 && Number.isInteger(value.lines)
@@ -392,6 +386,16 @@ const isExchange = (value: unknown): boolean => isObject(value) && optionalText(
     && Array.isArray(q.options) && q.options.length <= 4 && q.options.every((o: unknown) => isObject(o) && typeof o.label === "string" && optionalText(o.description) && optionalTrue(o.chosen) && optionalTrue(o.recommended)));
 const isPictureRef = (value: unknown): boolean => isObject(value) && validPictureRef("entry", value.index) && Number.isFinite(value.bytes)
   && (value.type === undefined || (IMAGE_MIME_TYPES as readonly unknown[]).includes(value.type) && Number(value.width) > 0 && Number(value.height) > 0);
+
+const optionalTime = (value: unknown) => value === undefined || nonnegativeFinite(value);
+const messageText = (value: unknown) => typeof value === "string" && [...value].length <= LAST_MESSAGE_CHARS + 1;
+/** An age, a count or an anchor only comes with the text it describes. */
+const validLastWords = (value: Record<string, unknown>, live: boolean): boolean =>
+  (value.lastMessage === undefined ? value.lastMessageAt === undefined && value.turn === undefined : messageText(value.lastMessage) && optionalTime(value.lastMessageAt))
+  && (value.writing === undefined || live && value.writing === true && value.lastMessage !== undefined)
+  && (value.lastPrompt === undefined ? value.lastPromptAt === undefined : typeof value.lastPrompt === "string" && [...value.lastPrompt].length <= PROMPT_LABEL_CHARS + 1 && optionalTime(value.lastPromptAt))
+  && (value.turn === undefined || isObject(value.turn) && identifier(value.turn.branchId) && typeof value.turn.user === "string" && optionalCount(value.turn.messages) && value.turn.messages !== undefined && optionalText(value.turn.latest))
+  && (value.previousMessage === undefined || value.lastMessage === undefined && isObject(value.previousMessage) && messageText(value.previousMessage.text) && optionalTime(value.previousMessage.at));
 
 const optionalCount = (value: unknown) => value === undefined || Number.isInteger(value) && Number(value) > 0;
 const isQueuedMessages = (value: unknown): boolean => isObject(value) && optionalCount(value.more) && Array.isArray(value.messages) && value.messages.length <= QUEUED_MAX
@@ -413,10 +417,8 @@ function validResult(request: InteractionRequest, value: unknown): value is Inte
     && (value.questionUnavailableReason === undefined || typeof value.questionUnavailableReason === "string")
     && (value.shortcutDisabledReason === undefined || typeof value.shortcutDisabledReason === "string")
     && (value.messageDelivery === undefined || value.messageDelivery === "idle" || value.messageDelivery === "busy")
-    && (value.imageInput === undefined || value.imageInput === true)
-    && (value.lastMessage === undefined || typeof value.lastMessage === "string" && [...value.lastMessage].length <= LAST_MESSAGE_CHARS + 1)
-    && (value.writing === undefined || request.live === true && value.writing === true && value.lastMessage !== undefined)
-    && (value.lastPrompt === undefined || typeof value.lastPrompt === "string" && [...value.lastPrompt].length <= PROMPT_LABEL_CHARS + 1)
+    && optionalTrue(value.imageInput) && optionalTrue(value.takesWrites)
+    && validLastWords(value, request.live === true)
     && (value.queued === undefined || isQueuedMessages(value.queued))
     && (value.eventAt === undefined || nonnegativeFinite(value.eventAt))
     && (value.call === undefined || isObject(value.call) && nonnegativeFinite(value.call.at) && typeof value.call.text === "string" && [...value.call.text].length <= CALL_TEXT_CHARS + 1)
@@ -425,7 +427,7 @@ function validResult(request: InteractionRequest, value: unknown): value is Inte
       && (value.returned.images === undefined || Number.isInteger(value.returned.images) && Number(value.returned.images) > 0))
     && (value.skills === undefined || Array.isArray(value.skills) && value.skills.length <= SKILL_LIST_MAX && value.skills.every(isSessionSkill));
   if (kind === "read") return isLiveText(request, value.live) && typeof value.branchId === "string" && typeof value.revision === "string"
-    && (value.before === undefined || typeof value.before === "string") && Array.isArray(value.items) && value.items.length <= 20
+    && (value.before === undefined || typeof value.before === "string") && (value.notice === undefined || request.before === undefined && validNotice(value.notice)) && Array.isArray(value.items) && value.items.length <= 20
     && value.items.every((item) => isObject(item) && typeof item.id === "string" && typeof item.text === "string"
       && (CONVERSATION_ROLES as readonly unknown[]).includes(item.role) && (item.truncated === undefined || typeof item.truncated === "boolean")
       && (item.toolCallId === undefined || typeof item.toolCallId === "string") && (item.interim === undefined || item.interim === true)

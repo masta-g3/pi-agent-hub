@@ -182,8 +182,8 @@ test("the bridge answers one picture past the ordinary frame, and nothing else p
     const read = await b.request({ kind: "read" }) as ConversationPage;
     assert.equal(read.items[0]!.pictures!.length, 4);
   } finally { await b.close(); }
-  const child = await bridge({ readOnly: true });
-  try { await assert.rejects(child.request({ kind: "picture", entryId: "shots", index: 1 }), /read only/u); } finally { await child.close(); }
+  const child = await bridge({ subagent: true });
+  try { await assert.rejects(child.request({ kind: "picture", entryId: "shots", index: 1 }), /Not available for a subagent/u); } finally { await child.close(); }
   const base = { version: 1, id: "r", managedId: "m", piSessionId: "p", instanceId: "i", kind: "picture", entryId: "e", index: 0 };
   const parsed = parseInteractionRequest(base);
   // A read, so its answer is never kept as a receipt.

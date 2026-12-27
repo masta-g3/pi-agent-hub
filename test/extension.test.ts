@@ -65,16 +65,29 @@ test("piAgentHubExtension registers handlers once per active process", async () 
   piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
   piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
 
-  assert.deepEqual(events, ["before_agent_start", "session_start", "input", "context", "turn_end", "message_start", "message_update", "message_end", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown"]);
+  assert.deepEqual(events, ["before_agent_start", "tool_call", "session_start", "input", "context", "turn_end", "message_start", "message_update", "message_end", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown"]);
 
   await handlers.get("session_shutdown")?.({}, { cwd: "/repo" });
   piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
 
   assert.deepEqual(events, [
-    "before_agent_start", "session_start", "input", "context", "turn_end", "message_start", "message_update", "message_end", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown",
-    "before_agent_start", "session_start", "input", "context", "turn_end", "message_start", "message_update", "message_end", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown",
+    "before_agent_start", "tool_call", "session_start", "input", "context", "turn_end", "message_start", "message_update", "message_end", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown",
+    "before_agent_start", "tool_call", "session_start", "input", "context", "turn_end", "message_start", "message_update", "message_end", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown",
   ]);
   delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+});
+
+for (const kind of [undefined, "subagent"]) test(`a command that would close every session is blocked in a ${kind ?? "main"} session`, async () => {
+  const { handlers, load, close } = await extensionHarness("guarded", "guard-", { env: { [KIND_ENV]: kind, TMUX: "/tmp/tmux-501/default,1,0" } });
+  try {
+    load();
+    const call = (toolName: string, command: string) => handlers.get("tool_call")!({ toolName, input: { command } }, {}) as unknown as { block?: boolean; reason?: string } | undefined;
+    const blocked = call("bash", "TMUX_TMPDIR=/tmp/x tmux kill-server");
+    assert.equal(blocked?.block, true);
+    assert.match(blocked?.reason ?? "", /-S <socket>/u);
+    assert.equal(call("bash", "tmux -S /tmp/x/sock kill-server"), undefined);
+    assert.equal(call("write", "tmux kill-server"), undefined);
+  } finally { close(); }
 });
 
 test("name commands apply once to the exact conversation and ignore stale, expired, or malformed requests", async (t) => {
@@ -363,6 +376,7 @@ test("newer lifecycle transitions and shutdown reject stale prompt restoration",
 
     await handlers.get("ui_prompt_start")?.({ method: "custom" }, ctx);
     await handlers.get("agent_end")?.({}, ctx);
+    await handlers.get("agent_settled")?.({}, ctx);
     const differentStateOwner = await readHeartbeat();
     assert.equal(differentStateOwner.state, "waiting");
     await handlers.get("ui_prompt_end")?.({ method: "custom" }, ctx);
@@ -608,6 +622,7 @@ test("tool calls publish a debounced live activity heartbeat that agent_end clea
     });
 
     await handlers.get("agent_end")?.({}, ctx);
+    await handlers.get("agent_settled")?.({}, ctx);
     heartbeat = await readHeartbeat((item) => item.state === "waiting");
     assert.deepEqual(heartbeat.activity, { recent: [{ tool: "read", detail: "src/a.ts", at: 203_000 }], calls: 2, eventAt: 204_000 });
     // A new run counts from zero.
@@ -1213,11 +1228,11 @@ test("piAgentHubExtension bridges a lens-only orchestration entry without a work
   assert.equal(plain.orchestration, undefined);
 });
 
-test("a mirrored subagent starts the bridge read only, survives a failing socket, and writes no heartbeat; a parent is unchanged", async () => {
+test("a mirrored subagent starts a bridge that knows it is one, survives a failing socket, and writes no heartbeat; a parent is unchanged", async () => {
   const keys = [SESSION_ID_ENV, STATE_ENV, KIND_ENV, "PI_TMUX_SUBAGENTS_JOB_ID"] as const;
   const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-child-"));
-  const run = async (env: Record<string, string | undefined>, startInteraction: (adapter: { readOnly?: boolean }) => Promise<unknown>) => {
+  const run = async (env: Record<string, string | undefined>, startInteraction: (adapter: { subagent?: boolean }) => Promise<unknown>) => {
     delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
     for (const key of keys) { if (env[key] === undefined) delete process.env[key]; else process.env[key] = env[key]; }
     const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
@@ -1228,18 +1243,18 @@ test("a mirrored subagent starts the bridge read only, survives a failing socket
     await handlers.get("session_shutdown")?.({}, ctx);
   };
   const started: (boolean | undefined)[] = [];
-  const record = async (adapter: { readOnly?: boolean }) => { started.push(adapter.readOnly); return { target: { managedId: "x", piSessionId: "pi-child", instanceId: "i" }, branchChanged() {}, lifecycleChanged() {}, close: async () => {} }; };
+  const record = async (adapter: { subagent?: boolean }) => { started.push(adapter.subagent); return { target: { managedId: "x", piSessionId: "pi-child", instanceId: "i" }, branchChanged() {}, lifecycleChanged() {}, close: async () => {} }; };
   try {
     const mirrored = { [SESSION_ID_ENV]: "child-1", [STATE_ENV]: root, [KIND_ENV]: "subagent", PI_TMUX_SUBAGENTS_JOB_ID: "child-1" };
     await run(mirrored, record);
-    assert.deepEqual(started, [true], "a mirrored child gets a read-only bridge");
+    assert.deepEqual(started, [true], "a mirrored child gets a bridge that knows it");
     await assert.rejects(readFile(heartbeatPath("child-1", { PI_AGENT_HUB_DIR: root }), "utf8"), /ENOENT/, "the producer owns the child's heartbeat");
     // A failing socket start never blocks the producer's startup.
     await run(mirrored, async () => { throw new Error("Interaction endpoint occupied"); });
     // A child the producer does not mirror into Hub gets no bridge.
     await run({ [SESSION_ID_ENV]: "child-2", PI_TMUX_SUBAGENTS_JOB_ID: "child-2" }, record);
     assert.deepEqual(started, [true]);
-    // A parent is unchanged: a writable bridge.
+    // A parent is unchanged.
     await run({ [SESSION_ID_ENV]: "parent-1", [STATE_ENV]: root }, record);
     assert.deepEqual(started, [true, false]);
   } finally {
@@ -1261,17 +1276,24 @@ test("the bridge gets how long each tool call ran, also for calls that ran toget
   const pi = { on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) { handlers.set(name, handler); }, registerTool() {}, events: { on: () => () => {}, emit() {} }, getCommands: () => [] };
   const ctx = { cwd: root, hasUI: false, isIdle: () => true, hasPendingMessages: () => false, ui: { getEditorText: () => "" }, sessionManager: { getSessionId: () => "pi-timed", getBranch: () => [] } };
   let toolMs: ((id: string) => number | undefined) | undefined;
+  let toolSoFar: InteractionAdapter["toolSoFar"];
   try {
     piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0], { registerMcp: async () => async () => {},
-      startInteraction: (async (adapter: { toolMs?: typeof toolMs }) => { toolMs = adapter.toolMs; return { target: {}, branchChanged() {}, lifecycleChanged() {}, close: async () => {} }; }) as never });
+      startInteraction: (async (adapter: { toolMs?: typeof toolMs; toolSoFar?: typeof toolSoFar }) => { ({ toolMs, toolSoFar } = adapter); return { target: {}, branchChanged() {}, lifecycleChanged() {}, close: async () => {} }; }) as never });
     await handlers.get("session_start")!({}, ctx);
     let clock = now();
     Date.now = () => clock;
     const tool = (state: "start" | "end", toolCallId: string) => handlers.get(`tool_execution_${state}`)!({ toolCallId, toolName: "bash", args: { command: "x" } }, ctx);
-    await tool("start", "quick"); await tool("start", "slow");
+    const began = clock;
+    await tool("start", "quick"); clock += 5; await tool("start", "slow"); clock -= 5;
+    const starts = () => ["quick", "slow", "other"].map((id) => toolSoFar!(id));
+    assert.deepEqual(starts(), [{ at: began }, { at: began + 5 }, undefined]);
     clock += 40; await tool("end", "quick");
+    assert.deepEqual(starts(), [{ ms: 40 }, { at: began + 5 }, undefined], "its result waits for the slow one: it keeps its time");
     clock += 9_000; await tool("end", "slow");
-    assert.deepEqual(["quick", "slow", "other"].map((id) => toolMs!(id)), [40, 9_040, undefined]);
+    assert.deepEqual(["quick", "slow", "other"].map((id) => toolMs!(id)), [40, 9_035, undefined]);
+    await handlers.get("turn_end")!({ outcome: "ok", toolResults: [] }, ctx);
+    assert.deepEqual(starts(), [undefined, undefined, undefined], "a later step can use an id again");
   } finally {
     Date.now = now;
     await handlers.get("session_shutdown")?.({}, ctx);
@@ -1577,6 +1599,58 @@ test("messages from Hub wait in the extension until Pi would take them, and are 
     assert.deepEqual([editor, adapter!.queued!().length, sent.length], ["SECRET later\n\ndraft", 0, 1]);
   } finally {
     await handlers.get("session_shutdown")?.({}, ctx);
+    restore();
+    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("in a subagent beside its producer: a queued message goes to Pi before a one-shot closes, an open prompt is known, and no heartbeat is written", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-one-shot-"));
+  const restore = overrideEnv({ [SESSION_ID_ENV]: "kid", [STATE_ENV]: root, [KIND_ENV]: "subagent", PI_TMUX_SUBAGENTS_JOB_ID: "kid" });
+  delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+  type Handler = (event: unknown, ctx: unknown) => Promise<void> | void;
+  const handlers = new Map<string, Handler[]>();
+  const pi = { on(name: string, handler: Handler) { handlers.set(name, [...handlers.get(name) ?? [], handler]); }, registerTool() {}, events: { on: () => () => {}, emit() {} }, getCommands: () => [],
+    getSettings: () => ({ steeringMode: "one-at-a-time", followUpMode: "one-at-a-time" }), sendUserMessage: (text: string) => { log.push(`pi:${text}`); pending += 1; } };
+  const log: string[] = [];
+  let adapter: InteractionAdapter | undefined;
+  let pending = 0, idle = false, editor = "";
+  const run = new AbortController();
+  const ctx = { cwd: root, hasUI: true, signal: run.signal, isIdle: () => idle, hasPendingMessages: () => pending > 0, sessionManager: { getBranch: () => [], getSessionId: () => "pi" },
+    ui: { getEditorText: () => editor, setEditorText: (text: string) => { editor = text; } } };
+  const emit = async (name: string, event: unknown = {}) => { for (const handler of handlers.get(name) ?? []) await handler(event, ctx); };
+  try {
+    // The producer's extension loads first, as its launcher passes it, and closes a one-shot when its run settles.
+    pi.on("agent_settled", () => { if (idle && !pending) log.push("closed"); });
+    piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0], { registerMcp: async () => async () => {},
+      startInteraction: async (given) => { adapter = given; return { target: { managedId: "kid", piSessionId: "pi", instanceId: "i" }, branchChanged() {}, lifecycleChanged() {}, async close() { log.push("bridge closed"); } }; } });
+    await emit("session_start");
+    assert.equal(adapter!.subagent, true);
+    await emit("agent_start");
+    await emit("context");
+    assert.ok(adapter!.held!.add({ text: "also the phone", delivery: "followUp", images: [] }));
+    assert.deepEqual(adapter!.queued!().map(({ text }) => text), ["also the phone"]);
+    await emit("ui_prompt_start");
+    assert.equal(adapter!.uiPromptOpen(), true);
+    await emit("ui_prompt_end");
+    assert.equal(adapter!.uiPromptOpen(), false);
+
+    await emit("turn_end", { outcome: "completed", toolResults: [] });
+    assert.deepEqual(log, ["pi:also the phone"], "before the run can settle");
+    pending = 0;
+    await emit("context");
+    adapter!.held!.add({ text: "never sent", delivery: "followUp", images: [] });
+    run.abort();
+    assert.deepEqual([editor, adapter!.queued!().length], ["never sent", 0], "a stop puts it back, as in a main session");
+    idle = true;
+    await emit("agent_end");
+    await emit("agent_settled");
+    assert.deepEqual(log, ["pi:also the phone", "closed"]);
+    await emit("session_shutdown");
+    assert.equal(log.at(-1), "bridge closed");
+    await assert.rejects(readFile(heartbeatPath("kid", { PI_AGENT_HUB_DIR: root }), "utf8"), /ENOENT/, "its producer owns the heartbeat");
+  } finally {
     restore();
     delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
     await rm(root, { recursive: true, force: true });

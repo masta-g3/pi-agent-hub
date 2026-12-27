@@ -8,6 +8,8 @@ Use this section while developing. Move entries into a versioned section before 
 
 ### Added
 
+- Keep every session when an agent runs a tmux cleanup that would close the live server: Hub blocks the command and tells the agent to name its own test socket. Run `/reload` in open sessions to turn it on there.
+- Inspect an orchestration from its preview in the terminal or on the web. See blockers and failed runners separately from slow work, then open **View ticket map** to follow individual tickets across workflow steps.
 - Mark orchestrators: a session running a Rules orchestration shows `⊛` after its title on fleet rows, its card and board rows, and each ticket runner it launched shows `⊛` with its ticket id.
 - Reply with skills: `/` in Reply completes the agent's loaded skills and sends Pi's `/skill:<name>`, including Steer and Queue while busy. Workflow steps appear as chips with the next step picked, and `>` sends the next step's skill from the card.
 - Add optional header quota bars and `u` Usage with Cost, Tokens, and Limits, provider charts, model/provider/project breakdowns, and pace markers. Producers publish a versioned JSON snapshot; Hub reads no conversations, credentials, or quota endpoints for usage analytics. API-equivalent cost estimates are labeled separately from recorded cost.
@@ -16,6 +18,8 @@ Use this section while developing. Move entries into a versioned section before 
 - Add selected-session task context and actions, live status evidence with `i`, and `pi-hub explain`.
 - Add read-only Conversation with completed messages, question/answer history, and a working indicator.
 - Open a turn's work as a timeline in the web app and in Conversation (`c`), and open any tool call to its command and output, diff, or arguments and result. Reload running sessions to use it.
+- Start from a reply the agent suggests: a hand-off can carry a `reply` in your words. The request shows it, **Use as reply** in the web app puts it in the reply box, and `p` on the dashboard starts with it. The recommendation is no longer pasted as your reply. Needs updated Rules and sessions started or reloaded with this version.
+- Bring back a message you sent earlier: `↑` at the start of the reply box goes back through this session's messages, `↓` forward and then to your unsent draft, in the web app with a mouse and keyboard and in the dashboard's Reply. A skill returns as its command, and nothing is sent until you send it.
 - Add `:` search for actions, sessions, and filters, plus notifications for fresh explicit requests.
 - Add up to four live session pins with stable slots, `Alt+1`–`Alt+4` focus, and `x` to close the selected session's pin.
 - Add opt-in follow view with `o`: one pane beside the list that shows the selected session; `Enter` types into it. **Follow view by default** in `:` enables startup and reopening after archive, stop, or delete via `dashboard.followDefault`.
@@ -27,9 +31,13 @@ Use this section while developing. Move entries into a versioned section before 
 - Phone power tools: tap the `pi-hub web` chat header for the session card (DOING, workflow steps, progress and checklist, live and recent tool calls, subagents, model). Archive (Done, Abandoned, archive only), Backlog and Restore from the card; a phone archive closes the session's dashboard pin at the next refresh. `/` in the reply box completes loaded skills and step chips fill the next step. List rows add a progress line, and backlogged sessions get a folded **BACKLOG** section.
 - Add a live agent card beside the fleet roster: request, progress note, workflow step, plan checklist, live and recent tool calls, subagents, and the agent's latest message.
 - Say what happened after **Compact**, **Reload** and **Stop**, on the dashboard and the web: a live **Compacting…** with the size before and after, or why it failed; **Reloaded**; and that Stop left queued messages in Pi's editor, which the web can move into the reply box. Messages sent while Pi compacts are refused instead of lost, and the context reading stays after a compaction. Needs sessions started or reloaded with this version.
+- Read the web overview in the order things happened: **Goal**, **You**, **Agent**, **Now**, then **Queued**, with the age of each message. **3 earlier** opens the agent's other messages since yours in place. The dashboard card shows the same ages, and calls a message from before yours `EARLIER`. Reload running sessions to use it.
+- Stay on the session after a reply in the web app. **Mark read** and answers still move on to the next request.
 - Show the agent's message while it writes it, in the web conversation and overview and on the dashboard's card. The text grows about once a second, and the finished message takes its place without moving the page. Reload running sessions to use it.
 - Show messages that wait while the agent works, on the web preview and conversation and on the dashboard's card, with when each is sent, also when typed in the terminal. Reload running sessions to use it.
+- Work with a running subagent on its web page as with a session: send, steer and queue messages, change what waits, stop its turn, change its model and answer its questions. Text you had not sent when it ends stays there to copy. Run `/reload` in running subagents to use it.
 - Read finished subagents: one that ended stays under its parent with how it ended and its last saved answer, on the dashboard (`c` or `Enter`) and the web. A subagent's card and web page also show its whole task, agent, model, run time, cost and latest calls, and the web steps to the next or previous helper. The whole task needs children started since the update.
+- Remove finished subagents from the list: `d` on one, or on the line that counts them for all, and `z` to undo; in the web app `×`, **Remove** and **Remove all** with **Undo**. Saved answers and conversations stay on disk. The dashboard and the web app each keep their own list.
 - A finished turn's closed line names its failed tool calls, Review diff says how many other files changed, and an answer form's keys work without focus in it.
 - Show your latest prompt as `YOU` on the selected card when it has rows to spare.
 - Add `z` to undo the last Backlog, Archive, Restore, Mark read, or group move; the footer names the moved session.
@@ -43,6 +51,8 @@ Use this section while developing. Move entries into a versioned section before 
 
 ### Changed
 
+- Web app: read or compare option previews without choosing an answer. Questions show how many are left, and the conversation puts your answers and notes first, with the options one tap away.
+- Web app: the model panel opens with its search ready over every model, and lists the current model first, then the ones you used most in the last 30 days.
 - Fold finished subagents under one line, such as `18 finished`, in the web list and the dashboard. Running, waiting and failed ones stay in view.
 - Redesign the web app on phone and desktop: one raised reading sheet for previews and conversations, a calmer Inbox, questions without boxes, and matching dialogs, Board and Usage. State colours keep the Pi theme's hue. After an answer you stay in a session you picked, while **Next request** still moves through the queue. Search finds your prompts in the open conversation, rotation keeps your place, **Actions** and **Subagents** are named, and the phone has a **Board** tab that asks for a wider screen. Previews show your last prompt and have the model picker.
 - Show an answered question as one block, with your choice and note, in the web app and the terminal's Conversation. The web chat shows the pictures you sent as thumbnails that open large, and opens a long last answer at its first line. Run `/reload` in existing idle Pi sessions to get the blocks and pictures.
@@ -51,8 +61,10 @@ Use this section while developing. Move entries into a versioned section before 
 - Put the project first, in bold, on every session row, card and header, and rework the web preview: the agent's message, the running command, tasks, subagents, your prompt and waiting messages are open, with how long ago the session last did something. Compactions show on every surface, also for subagents. Run `/reload` in existing Pi sessions to get this.
 - Read a running turn in the order it happened, on the web and in the terminal's Conversation: each note, the tool calls between notes as one closed line such as `4 tools, 18s`, and what happens now as the last line. The words you read stay in place; a finished turn is one line from your next visit. Reload running sessions to see the times.
 - Give a subagent's web page the preview's look: its task, latest words and running call, or its final answer first, with Conversation and Details folded. The terminal's subagent card follows the same order.
-- Show `ORCH` for a declared ticket run in every state, also while its agent plans the next ticket.
-- Say when a session whose turn ended waits for its subagents, such as `Waiting for critic`, on rows, cards, previews and conversations, instead of `Idle`. The tool is named `subagent` instead of `agent`, and the web says **Subagents** where it said **Helpers**. Rows and board cards name a handoff's link, such as `View PR #42`.
+- Say on an orchestrator's row what it does and how far the run is, such as `ORCH  Planning · 2 of 7 done`, in place of ticket marks. With updated Rules its card shows the run from the start, also while it plans or runs one ticket.
+- Tell direct from nested subagents on the card, such as `2 direct, 1 nested running`.
+- Show how long each running tool call has run in an opened group, such as `Running 1m 12s`, also when several run together, on the web and in the dashboard's Conversation. Reload running sessions to see it.
+- Say when a session whose turn ended waits for its subagents, such as `Waiting for 3 subagents`, in the same words with or without a workflow, on rows, cards, previews and conversations, instead of `Idle`. The tool is named `subagent` instead of `agent`, and the web says **Subagents** where it said **Helpers**. Rows and board cards name a handoff's link, such as `View PR #42`.
 - Start fleet and board subagent trees collapsed; use arrow keys for one tree and Shift with arrows for all trees.
 - Replace the framed dashboard and tier navigator with painted header and footer bands, ruled tier headings, a clickable fleet meter, and keycap footer controls.
 - Size session rows to the available space and show each parent's group, alongside worktree and multi-repo indicators.
@@ -90,6 +102,8 @@ Use this section while developing. Move entries into a versioned section before 
 
 ### Fixed
 
+- Say when a main agent's turn did not finish, on the dashboard and the web. One that died on a provider, credit or token error moves to HEALTH as `Turn failed` with the reason. One cut off by a crash or restart reads `Interrupted · question not answered` or `Interrupted · turn did not finish`. The conversation ends with the same news, and a reply continues. A session stays running while Pi retries. Reload running sessions to use it.
+- Answer and reply from Hub again after restarting a session that had a question open. The new Pi gave up because the old one still held the connection for a few seconds; it now takes over once the old one is gone.
 - Web app: the model panel lists every model Pi offers. It stopped at 60 without saying so, which hid newer OpenAI models and the whole `openai-codex` provider. Restart `pi-hub web` and reload running sessions to use it.
 - Refuse a branch shorthand such as `@{-1}` for a new worktree: a failed start could delete the branch it stands for.
 - Web app: keep live text in place while the agent works, never redraw an answered question as unanswered, keep notes typed during a send, and keep a second open question visible after you answer the first.

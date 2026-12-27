@@ -8,7 +8,9 @@ import { queuedLabel, QUEUED_MAX, type QueuedMessages } from "../core/prompt.js"
 import { isErrno, isObject } from "../core/atomic-json.js";
 import { effectiveDashboardShortcuts } from "../core/config.js";
 import { supportsHistoricalFork, forkPublisher, type ForkSdk, type Source } from "./historical-fork.js";
-import { conversationPicture, conversationText, conversationToken, cutText, firstTask, ITEM_BYTES, lastAssistantText, liveText, lastPrompt, questionCallArguments, readConversation, toolDetail, type ConversationRead } from "../core/conversation.js";
+import { conversationPicture, conversationText, conversationToken, firstTask, ITEM_BYTES, lastWords, liveText, questionCallArguments, readConversation, toolDetail, type ConversationRead, type ToolSoFar } from "../core/conversation.js";
+import { conversationNotice } from "../core/turn.js";
+import type { TurnEnd } from "../core/types.js";
 import { captionError, HELD_IDLE, LAST_MESSAGE_CHARS, RETURNED_BYTES_MAX, RETURNED_CHANGED, RETURNED_MOVED, RETURNED_UNKNOWN, SKILL_DESCRIPTION_CHARS, SKILL_LIST_MAX, SKILL_NAME, OPTION_PREVIEW_BYTE_CAP, INTERACTION_BYTE_CAP, INTERACTION_TIMEOUT_MS, DELIVERY_UNCONFIRMED, IMAGE_FRAME_CAP, IMAGE_FRAME_PREFIX, IMAGES_UNAVAILABLE, interactionSocketPath, probeSocket, isWriteRequest, parseInteractionRequest, parsePendingQuestions, responseCap, sameInteractionTarget, sessionModels, thinkingLevels, type ForkDelivery, type InteractionRequest, type InteractionResponse, type InteractionResult, type InteractionTarget, type MessageDelivery, type ReplyImage, type PendingQuestion, type PiModelInfo, type SessionInteractionState, type SessionSkill, type ReturnedOffer, type StopResult, type ThinkingLevelName } from "../core/session-interaction.js";
 
 function boundedPreview(source: string, bytes: number): string | undefined {
@@ -34,14 +36,18 @@ export interface InteractionAdapter {
   writing?(): unknown;
   /** How long a tool call ran, by Pi's call id, when this extension saw it run. */
   toolMs?(toolCallId: string): number | undefined;
-  /** Messages waiting in Pi's queue, in the order Pi takes them; a parent's bridge only. */
+  /** A call of the current step, by Pi's call id: its start while it runs, then its time until Pi records the step's results. */
+  toolSoFar?(toolCallId: string): ToolSoFar | undefined;
+  /** Messages waiting in Pi's queue, in the order Pi takes them. */
   queued?(): readonly WaitingMessage[];
-  /** Messages sent from Hub that Pi has not taken yet; a parent's bridge only. */
+  /** Messages sent from Hub that Pi has not taken yet. */
   held?: Pick<ReturnType<typeof heldMessages>, "add" | "get" | "why" | "edit" | "remove" | "restore" | "move">;
   /** When something last happened, also while text is written; a parent's bridge only. */
   eventAt?(): number | undefined;
   /** The running tool call's whole text, bounded, and its start as the heartbeat gives it; a parent's bridge only. */
   runningCall?(): { at: number; text: string } | undefined;
+  /** How the last turn ended when it did not finish; a parent's bridge only. */
+  turnEnd?(): TurnEnd | undefined;
   forkVersion?: string;
   forkManager?: Source;
   forkSdk?: ForkSdk;
@@ -69,8 +75,8 @@ export interface InteractionAdapter {
   /** Pi's `setModel`: false when the provider has no credentials. */
   setModel(model: PiModelInfo): Promise<boolean>;
   setThinkingLevel(level: ThinkingLevelName): void;
-  /** A mirrored subagent: answer `state`, `read`, `tool` and `identify`; refuse every write. */
-  readOnly?: boolean;
+  /** A mirrored subagent: it answers only `SUBAGENT_KINDS`. */
+  subagent?: boolean;
 }
 
 /** Loaded skills that `/skill:<name>` runs. Pi runs an extension command first, so a skill it shadows is left out. */
@@ -122,8 +128,17 @@ const COMPACTING = "Pi is compacting; send this again when it finishes";
 /** Captions of the newest image messages sent to a working agent, kept to say when a Stop dropped their pictures. */
 const IMAGE_CAPTIONS_KEPT = 8;
 const TAKEN_KEPT = 8;
-/** What a read-only (subagent) bridge answers; every other kind, including the model list, is refused. */
-const READ_ONLY_KINDS = new Set<InteractionRequest["kind"]>(["state", "read", "tool", "identify"]);
+/** What a subagent's bridge answers. Forks, pictures, images and dashboard shortcuts are refused. */
+const SUBAGENT_KINDS = new Set<InteractionRequest["kind"]>(["state", "read", "tool", "identify",
+  "send-message", "stop", "take-back", "read-queued", "change-queued", "models", "set-model", "submit-answer"]);
+/**
+ * Pi reads as idle while a one-shot subagent closes, and can even start a run for a message sent then. Only one that is
+ * still there after this long has taken it. Under the client's timeout.
+ */
+const SUBAGENT_CLOSE_MS = 1_000;
+
+/** Another live Pi still answers for this session. */
+export const ENDPOINT_OCCUPIED = "Interaction endpoint occupied";
 
 export async function startSessionInteraction(adapter: InteractionAdapter) {
   const target: InteractionTarget = { managedId: adapter.managedId, piSessionId: adapter.piSessionId, instanceId: randomUUID() };
@@ -133,7 +148,7 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
   try {
     const old = await lstat(path);
     if (!old.isSocket()) throw new Error("Interaction endpoint occupied by a non-socket");
-    if (await probeSocket(path) !== "refused") throw new Error("Interaction endpoint occupied");
+    if (await probeSocket(path) !== "refused") throw new Error(ENDPOINT_OCCUPIED);
     const current = await lstat(path);
     if (current.ino !== old.ino || current.dev !== old.dev) throw new Error("Interaction endpoint changed");
     await unlink(path);
@@ -147,7 +162,7 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
   let returned: { token: string; whole: string; draft: string; text?: string; images?: number } | undefined;
   /** Messages already given to a page, by Stop: the same claim can ask again after a lost answer, also after another Stop. */
   const taken = new Map<string, { claim: string; text: string }>();
-  const imageInput = () => !adapter.readOnly && Boolean(adapter.listModels().current?.input?.includes("image"));
+  const imageInput = () => !adapter.subagent && Boolean(adapter.listModels().current?.input?.includes("image"));
   const questionnaires = new Map<string, PendingQuestion>();
   const unsupported = new Set<string>();
   let questionProtocol = false;
@@ -169,7 +184,7 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
     }),
   ];
   const pendingQuestions = () => [...questionnaires.values()].filter(p => !unsupported.has(p.toolCallId));
-  const unavailableReason = () => legacyProducer ? "Update rpiv-ask-user-question to 2.15+ to answer from Hub"
+  const unavailableReason = () => legacyProducer && (!adapter.subagent || adapter.uiPromptOpen()) ? "Update rpiv-ask-user-question to 2.15+ to answer from Hub"
     : unsupported.size || adapter.uiPromptOpen() && !questionnaires.size ? "This prompt can only be answered in Pi" : undefined;
   const clients = new Set<Socket>();
   const cancellations = new Set<() => void>();
@@ -235,7 +250,7 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
     const generation = branchId;
     const checkRequest = () => { check(); if (generation !== branchId) throw new Error("Conversation branch changed"); };
     checkRequest();
-    if (adapter.readOnly && !READ_ONLY_KINDS.has(request.kind)) throw new Error("Subagents are read only");
+    if (adapter.subagent && !SUBAGENT_KINDS.has(request.kind)) throw new Error("Not available for a subagent");
     if (request.kind === "identify") return { piSessionId: target.piSessionId, instanceId: target.instanceId };
     if (request.kind === "models") {
       const { current, thinking, models } = adapter.listModels();
@@ -260,7 +275,7 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       if (request.thinking) adapter.setThinkingLevel(request.thinking);
       return { accepted: true };
     }
-    const forks = !adapter.readOnly && supportsHistoricalFork(adapter.forkVersion ?? "");
+    const forks = !adapter.subagent && supportsHistoricalFork(adapter.forkVersion ?? "");
     if (request.kind === "check-fork") { publisher.select(request); return { accepted: true }; }
     if (request.kind === "deliver-fork") {
       if (!forks) return { delivery: "unsupported" };
@@ -275,7 +290,7 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       if (request.branchId !== undefined && request.branchId !== branchId) throw new Error("Conversation branch changed");
       const branch = [...adapter.getBranch()];
       checkRequest();
-      const page = readConversation(branch, { forks, branchId: generation, before: request.before, limit: request.limit, ...(request.tools ? { tools: true, cwd: adapter.cwd, toolMs: adapter.toolMs } : {}), ...(request.live ? { live: true } : {}) });
+      const page = readConversation(branch, { forks, notice: adapter.subagent ? undefined : conversationNotice(adapter.turnEnd?.()), branchId: generation, before: request.before, limit: request.limit, ...(request.tools ? { tools: true, cwd: adapter.cwd, toolMs: adapter.toolMs, toolSoFar: adapter.toolSoFar } : {}), ...(request.live ? { live: true } : {}) });
       // The reader already holds this newest page: answer without the items, so nothing large is serialised.
       const result: ConversationRead = request.since === conversationToken(page) ? { branchId: page.branchId, revision: page.revision, unchanged: true } : page;
       const live = request.live && request.before === undefined ? liveText(branch, adapter.writing?.()) : undefined;
@@ -300,7 +315,7 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
     }
     if (request.kind === "state") {
       const pending = structuredClone(pendingQuestions());
-      const state: SessionInteractionState = { answerChannel: "rpiv-events", questionProtocol, pending, questionUnavailableReason: unavailableReason(), shortcutDisabledReason: disabled(pending), messageDelivery: adapter.isIdle() ? "idle" : "busy", ...(imageInput() ? { imageInput: true as const } : {}), ...(!adapter.readOnly && adapter.eventAt?.() !== undefined ? { eventAt: adapter.eventAt!() } : {}), ...(returnedOffer() ? { returned: returnedOffer() } : {}) };
+      const state: SessionInteractionState = { answerChannel: "rpiv-events", questionProtocol, pending, questionUnavailableReason: unavailableReason(), shortcutDisabledReason: disabled(pending), messageDelivery: adapter.isIdle() ? "idle" : "busy", ...(imageInput() ? { imageInput: true as const } : {}), ...(!adapter.subagent && adapter.eventAt?.() !== undefined ? { eventAt: adapter.eventAt!() } : {}), ...(returnedOffer() ? { returned: returnedOffer() } : {}), ...(adapter.subagent ? { takesWrites: true as const } : {}) };
       // Include the full response envelope, including the caller's ID, in the preview budget.
       let budget = INTERACTION_BYTE_CAP - Buffer.byteLength(JSON.stringify({ version: 1, id: request.id, ...target, ok: true, result: state })) - 1;
       const branch = adapter.getBranch();
@@ -333,23 +348,32 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
           });
         });
       }
-      // The questionnaire comes first, then your prompt's short line, whole or not at all; the latest message takes what the frame has left.
-      // A subagent's read-only bridge never sends it: the web reads only a parent's preview, and the child's prompt is its parent's task.
-      const prompt = adapter.readOnly ? undefined : lastPrompt(branch);
-      const promptBytes = prompt === undefined ? 0 : Buffer.byteLength(JSON.stringify(prompt)) + 14;
-      if (prompt !== undefined && promptBytes <= budget) { state.lastPrompt = prompt; budget -= promptBytes; }
-      const queued = adapter.readOnly || !adapter.queued ? undefined : queuedMessages(adapter.queued(), budget - QUEUED_FIELD_BYTES);
-      if (queued) { state.queued = queued; budget -= Buffer.byteLength(JSON.stringify(queued)) + 10; }
-      const call = adapter.readOnly ? undefined : adapter.runningCall?.();
-      const callBytes = call ? Buffer.byteLength(JSON.stringify(call)) + 8 : 0;
-      if (call && callBytes <= budget) { state.call = call; budget -= callBytes; }
-      const task = adapter.readOnly ? firstTask(branch) : undefined;
-      const taskBytes = task === undefined ? 0 : Buffer.byteLength(JSON.stringify(task)) + 8;
-      if (task !== undefined && taskBytes <= budget) { state.task = task; budget -= taskBytes; }
-      const live = request.live ? liveText(branch, adapter.writing?.(), true)?.text.trim() : undefined;
-      const lastMessage = live ? cutText(live, LAST_MESSAGE_CHARS) : lastAssistantText(branch, LAST_MESSAGE_CHARS);
-      const fitted = lastMessage && boundedPreview(lastMessage, budget - 16 - (live ? 15 : 0));
-      if (fitted) { state.lastMessage = fitted; if (live) state.writing = true; }
+      /** Adds a field with its name and comma, whole or not at all. */
+      const add = <K extends keyof SessionInteractionState>(key: K, value: SessionInteractionState[K]): boolean => {
+        const bytes = Buffer.byteLength(JSON.stringify({ [key]: value })) - 1;
+        if (value === undefined || bytes > budget) return false;
+        state[key] = value;
+        budget -= bytes;
+        return true;
+      };
+      // The questionnaire comes first, then your prompt's short line; the latest message takes what the frame has left.
+      // A subagent's prompt is its parent's task, which goes on its own.
+      const { lastPrompt, lastPromptAt, lastMessage, lastMessageAt, writing, turn, previousMessage } = lastWords(branch, generation, LAST_MESSAGE_CHARS, request.live ? liveText(branch, adapter.writing?.()) : undefined);
+      if (!adapter.subagent && add("lastPrompt", lastPrompt)) add("lastPromptAt", lastPromptAt);
+      const queued = !adapter.queued ? undefined : queuedMessages(adapter.queued(), budget - QUEUED_FIELD_BYTES);
+      if (queued) add("queued", queued);
+      if (!adapter.subagent) add("call", adapter.runningCall?.());
+      if (adapter.subagent) add("task", firstTask(branch));
+      /** The text cut to what is left beside `name` and the marks around it. */
+      const fitted = (text: string, name: string) => boundedPreview(text, budget - Buffer.byteLength(name));
+      const message = lastMessage && fitted(lastMessage, `"lastMessage":,${writing ? '"writing":true,' : ""}`);
+      if (message && add("lastMessage", message)) {
+        if (writing) add("writing", writing);
+        add("lastMessageAt", lastMessageAt);
+        add("turn", turn);
+      }
+      const earlier = !adapter.subagent && previousMessage && fitted(previousMessage.text, '"previousMessage":{"text":,"at":0000000000000},');
+      if (earlier) add("previousMessage", { ...previousMessage, text: earlier });
       return state;
     }
     if (request.kind === "submit-answer") {
@@ -431,8 +455,9 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
     }
     if (request.kind === "send-message") {
       const builtIn = /^\/(compact|reload)(?:\s+([\s\S]*))?$/.exec(request.text.trim());
-      // An extension command of the same name is the user's own, and runs as any command does.
-      if (builtIn && !adapter.getCommands().some((command) => command.name === builtIn[1])) {
+      if (adapter.subagent && builtIn?.[1] === "reload") throw new Error("Run /reload in Pi; it cannot run from this page");
+      // An extension command of the same name is the user's own, and runs as any command does; not in a subagent.
+      if (builtIn && (adapter.subagent || !adapter.getCommands().some((command) => command.name === builtIn[1]))) {
         if (!adapter.isIdle()) throw new Error(`/${builtIn[1]} runs only while Pi is idle`);
         checkRequest();
         if (builtIn[1] === "compact") {
@@ -452,12 +477,19 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       checkRequest();
       const message = hold(request.text, request.delivery, []);
       if (message) return { accepted: true, message };
+      const resting = adapter.subagent && adapter.isIdle();
+      const asked = () => adapter.getBranch().filter((entry) => isObject(entry) && isObject(entry.message) && entry.message.role === "user").length;
+      const before = resting ? asked() : 0;
       adapter.sendUserMessage(request.text, {
         deliverAs: request.delivery === "followUp" ? "followUp" : "steer",
         // Busy messages are text, so slash commands cannot bypass the chosen queue. A loaded skill no extension
         // command shadows (checked now, not when the draft began) only becomes the skill's text in that queue.
-        expandPromptTemplates: request.delivery === "send" || queuedSkill(request.text, adapter.getCommands()),
+        expandPromptTemplates: request.delivery === "send" && !adapter.subagent || queuedSkill(request.text, adapter.getCommands()),
       });
+      if (resting) {
+        await new Promise((resolve) => setTimeout(resolve, SUBAGENT_CLOSE_MS));
+        if (!active || adapter.isIdle() && asked() === before) throw new Error(DELIVERY_UNCONFIRMED);
+      }
       return { accepted: true };
     }
     const shortcuts = await effectiveDashboardShortcuts(adapter.env);
@@ -490,7 +522,7 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       const end = newline < 0 ? chunk.length : newline;
       if (size + end > INTERACTION_BYTE_CAP && !imageSlot) {
         const head = Buffer.concat([...chunks, chunk]).subarray(0, IMAGE_PREFIX.length);
-        if (adapter.readOnly || !head.equals(IMAGE_PREFIX) || imageFrames >= IMAGE_FRAMES_IN_FLIGHT) { socket.destroy(); return; }
+        if (adapter.subagent || !head.equals(IMAGE_PREFIX) || imageFrames >= IMAGE_FRAMES_IN_FLIGHT) { socket.destroy(); return; }
         imageSlot = true;
         imageFrames++;
       }

@@ -46,6 +46,60 @@ test("calls that ran together show only a measured time: Pi stores their results
   assert.deepEqual(lines(branch, { toolMs: (id: string) => id === "c1" ? 12 : undefined }).map((line) => line.ms), [12, undefined]);
 });
 
+test("a call that runs carries its own start, which no later read changes; an ended one never does", () => {
+  const branch = [says("a", [call("c1", "bash", { command: "one" }), call("c2", "bash", { command: "two" }), call("c3", "bash", { command: "three" })])];
+  const starts: Record<string, number> = { c1: START, c2: START + 58_000 };
+  const read = () => readConversation(branch, { branchId: "b", tools: true, toolSoFar: (id) => starts[id] === undefined ? undefined : { at: starts[id] } });
+  assert.deepEqual(read().items[0]!.tools!.map((line) => line.at), [START, START + 58_000, undefined]);
+  assert.equal(read().revision, read().revision);
+  branch.push(result("c1", "bash", "x", {}, 72));
+  assert.deepEqual(read().items[0]!.tools!.map((line) => [line.pending, line.at]), [[undefined, undefined], [true, START + 58_000], [true, undefined]]);
+});
+
+test("a running call's words say its time so far; an unknown start or a stopped call has none", () => {
+  const line = { tool: "bash", call: "a:0", pending: true as const, at: START };
+  const words = [0, 14_000, 72_000, 4_320_000, -5_000].map((ms) => callResult(line, true, START + ms).text);
+  assert.deepEqual(words, ["Running", "Running 14s", "Running 1m 12s", "Running 1h 12m", "Running"]);
+  assert.equal(callResult({ ...line, at: undefined }, true, START + 9_000).text, "Running");
+  assert.deepEqual(callResult(line, false, START + 9_000), { state: "stopped", text: "No result" });
+});
+
+test("a call that ended before the one beside it keeps its time while Pi has not recorded it, and claims no success", () => {
+  const branch = [says("a", [call("c1", "bash", { command: "same" }), call("c2", "bash", { command: "same" })])];
+  const read = () => readConversation(branch, { branchId: "b", tools: true, toolMs: () => 58_000, toolSoFar: (id) => id === "c1" ? { ms: 58_000 } : { at: START } }).items[0]!.tools!;
+  assert.deepEqual(read().map((line) => callResult(line, true, START + 60_000)), [{ text: "58s" }, { state: "running", text: "Running 1m 0s" }]);
+  assert.equal(callResult(read()[0]!, false, START).text, "No result");
+  branch.push(result("c1", "bash", "x", { isError: true }, 60));
+  assert.deepEqual(callResult(read()[0]!, true, START), { state: "failed", text: "Failed 58s" });
+});
+
+test("a long tool name gives way to a running call's time on a narrow pane", () => {
+  const reader = new ConversationReader(() => START + 4_320_000);
+  reader.accept(readConversation([entry("u", { role: "user", content: "Go" }), says("a", [call("c", "a_very_long_tool_name", { query: "x" })])], { branchId: "b", tools: true, toolSoFar: () => ({ at: START }) }));
+  reader.now = { text: "x" };
+  reader.render(30, 20); reader.step(1); reader.toggle();
+  assert.ok(reader.render(30, 20).some((row) => /Running 1h 12m$/u.test(stripAnsi(row).trimEnd())));
+});
+
+test("the terminal times each of several running calls at every redraw, and the rest of the line stays", () => {
+  let now = START + 9_000;
+  const reader = new ConversationReader(() => now);
+  const long = "npm run check -- --only a-very-long-name-of-a-check --and another";
+  const branch = [entry("u", { role: "user", content: "Go" }), says("a", [call("c1", "bash", { command: long }), call("c2", "read", { path: "b.ts" }), call("c3", "read", { path: "c.ts" })])];
+  reader.accept(readConversation(branch, { branchId: "b", tools: true, toolSoFar: (id) => ({ c1: { at: START }, c2: { at: START + 5_000 } })[id] }));
+  reader.now = { text: "b.ts" };
+  const draw = () => reader.render(60, 20).map((row) => stripAnsi(row).trimEnd());
+  draw(); reader.step(1); reader.toggle();
+  const rows = () => draw().filter((row) => row.includes("│"));
+  const [one, two, three] = rows();
+  assert.match(one!, / Running 9s$/u); assert.match(two!, / Running 4s$/u); assert.match(three!, / Running$/u);
+  now += 63_000;
+  const later = rows();
+  assert.match(later[0]!, / Running 1m 12s$/u); assert.match(later[1]!, / Running 1m 7s$/u); assert.equal(later[2], three);
+  assert.equal(later[0]!.split(/ +Running/u)[0], one!.split(/ +Running/u)[0], "a cut command keeps its cut");
+  for (const width of [30, 44, 90]) assert.ok(reader.render(width, 20).every((row) => visibleWidth(row) <= width));
+});
+
 test("every call of a long run has its own line: past thirty they go on in an item of their own", () => {
   const calls = Array.from({ length: 65 }, (_, index) => call(`c${index}`, "bash", { command: `call ${index}` }));
   const page = readConversation([says("a", [{ type: "text", text: "Look" }, ...calls])], { branchId: "b", tools: true });
@@ -93,8 +147,8 @@ test("text between two terminal links stays, and an older bridge's command claim
   const link = (name: string) => `\x1b]8;;file:///${name}\x1b\\${name}\x1b]8;;\x1b\\`;
   assert.equal(only(call("c", "bash", { command: "x" }), [result("c", "bash", `${link("a.ts")} one\nIMPORTANT\n${link("b.ts")} end`)]).sections[1]!.text, "a.ts one\nIMPORTANT\nb.ts end");
   assert.equal(only(call("c", "bash", { command: "x" }), [result("c", "bash", "\x1b(B\x1b[mplain\x1b7\x1b=\0 <b>text</b>")]).sections[1]!.text, "plain <b>text</b>");
-  assert.deepEqual(callResult({ tool: "bash", detail: "npm test" }, false), { text: "" });
-  assert.equal(callResult({ tool: "bash", call: "a:0" }, false).state, "done");
+  assert.deepEqual(callResult({ tool: "bash", detail: "npm test" }, false, 0), { text: "" });
+  assert.equal(callResult({ tool: "bash", call: "a:0" }, false, 0).state, "done");
 });
 
 test("a long output keeps its start and end in whole lines and counts the middle", () => {
@@ -143,8 +197,8 @@ test("the bridge opens one call of the shown branch, also of a helper and past t
   // Quotes and line breaks double as JSON: the worst case for the frame.
   const worst = "\"\n".repeat(60_000);
   const branch = [says("a", [call("c", "bash", { command: worst })]), result("c", "bash", worst)];
-  for (const readOnly of [false, true]) {
-    const b = await bridge({ getBranch: () => branch, readOnly });
+  for (const subagent of [false, true]) {
+    const b = await bridge({ getBranch: () => branch, subagent });
     try {
       const { branchId } = await b.request({ kind: "read", tools: true }) as ConversationPage;
       const detail = await b.request({ kind: "tool", branchId, call: "a:0" }) as ToolDetail;
@@ -167,10 +221,10 @@ test("the web opens a call of the exact conversation and bridge, uncached, for a
   const asked: unknown[] = [];
   let fail: string | undefined;
   const answer: ToolDetail = { sections: [{ label: "Output", lines: 1, text: "OUTPUT" }] };
-  const branch = [says("a", [call("c", "bash", { command: "npm test" })]), result("c", "bash", "OUTPUT", { isError: true }, 2)];
+  const branch = [says("a", [call("c", "bash", { command: "npm test" })]), result("c", "bash", "OUTPUT", { isError: true }, 2), says("b", [call("d", "read", { path: "x" })], 3)];
   const deps = {
     staticDir: ".", sessions: () => [managedSession("a", { piSessionId: "pi-a", status: "running", interaction: { version: 1, instanceId: "i-a" } }), managedSession("child", { kind: "subagent", parentId: "a", status: "running" })],
-    loadState: async () => ({ questionProtocol: true, answerChannel: "rpiv-events", pending: [] }), loadConversation: async () => readConversation(branch, { branchId: "b", tools: true }),
+    loadState: async () => ({ questionProtocol: true, answerChannel: "rpiv-events", pending: [] }), loadConversation: async () => readConversation(branch, { branchId: "b", tools: true, toolSoFar: (id) => id === "d" ? { at: START } : undefined }),
     identify: async () => ({ piSessionId: "pi-c", instanceId: "i-c" }),
     async loadTool(target: unknown, branchId: string, id: string) { asked.push([target, branchId, id]); if (fail) throw new Error(fail); return answer; },
   } as unknown as WebServerDeps;
@@ -183,7 +237,7 @@ test("the web opens a call of the exact conversation and bridge, uncached, for a
   try {
     const list = await (await fetch(root)).text();
     assert.equal(list.includes("OUTPUT"), false, "the list never carries output");
-    assert.deepEqual((JSON.parse(list) as { conversation: ConversationPage }).conversation.items[0]!.tools, [{ tool: "bash", detail: "npm test", call: "a:0", failed: true, ms: 2000 }]);
+    assert.deepEqual((JSON.parse(list) as { conversation: ConversationPage }).conversation.items[0]!.tools, [{ tool: "bash", detail: "npm test", call: "a:0", failed: true, ms: 2000 }, { tool: "read", detail: "x", call: "b:0", pending: true, at: START }]);
     const ok = await fetch(`${root}/tool?${own}&branch=b&call=a:0`);
     assert.equal(ok.headers.get("cache-control"), "no-store");
     assert.deepEqual(await ok.json(), answer);
@@ -242,7 +296,7 @@ test("the terminal shows a running turn in order with what happens now last, kee
   reader.step(1); reader.step(1); reader.toggle(); draw(); reader.step(1); reader.toggle();
   assert.match(draw(), /npm test +Running/u);
   reader.showCall(reader.unread()[0]!, { detail: toolDetail(branch, "b:1")! });
-  assert.match(draw(), /Still running/u);
+  assert.match(draw(), /No result yet/u);
   assert.deepEqual(reader.unread(), []);
   branch.push(ended);
   reader.accept(page());

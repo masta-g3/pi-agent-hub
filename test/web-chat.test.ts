@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readConversation, validForkText, type ConversationItem } from "../src/core/conversation.js";
 import { readFile } from "node:fs/promises";
 import { acceptPage, newTranscript } from "../src/core/transcript.js";
-import { editablePrompt, PROMPT_LABEL_CHARS, promptHeadline, promptLabel, splitPrompt } from "../src/core/prompt.js";
+import { editablePrompt, PROMPT_LABEL_CHARS, promptHeadline, promptHistory, promptLabel, readBack, RECALL_MAX, recallText, splitPrompt } from "../src/core/prompt.js";
 
 interface Sent { localId: number; text: string; delivery: "send" | "steer" | "followUp"; status: string }
 
@@ -275,4 +275,58 @@ test("a picture's record keeps its reply when Pi noted a resize under the captio
   const item = (value: string) => ({ id: "m", role: "user", text: value }) as ConversationItem;
   assert.deepEqual(settleSent(sent, [item("look\n\n[Image: original 4000x3000, displayed at 2000x1500.]")]), []);
   assert.deepEqual(settleSent(sent, [item("look\n\nat this")]), sent);
+});
+
+test("Up recalls what you typed: never a skill's or file's body, nor Pi's notes about pictures", () => {
+  const recall = (text: string, more = {}) => recallText({ role: "user", text, ...more });
+  const skill = '<skill name="review" location="/s/SKILL.md">\nSECRET\n</skill>';
+  const file = '<file name="/a.md">\nSECRET\n</file>\n';
+  const resized = "[Image: original 4000x3000, displayed at 2000x1500. Multiply coordinates by 2.00 to map to original image.]";
+  const converted = "[Image converted from image/webp to image/png.]";
+  const omitted = "[Image omitted: could not be converted to a supported inline image format.]";
+  const pictures = { pictures: [{}] };
+  assert.equal(recall("Two\n  lines"), "Two\n  lines");
+  assert.equal(recall(skill), "/review");
+  assert.equal(recall(`${skill}\n\nfocus on\ntests`), "/review focus on\ntests");
+  assert.equal(recall(`${file}Read it`), "Read it");
+  assert.equal(recall(`${file}${skill}\n\nfocus`), "/review focus");
+  assert.equal(recall("Fix this", pictures), "Fix this");
+  assert.equal(recall(`Fix this\n\n${converted}\n${resized}`, pictures), "Fix this");
+  assert.equal(recall(`${skill}\n\n${resized}`, pictures), "/review");
+  assert.equal(recall(`Fix this\n\n${omitted}\n${resized}`, { morePictures: 1 }), "Fix this");
+  for (const [text, more] of [
+    ["", pictures], ["  \n", {}], [file, {}], [`\n\n${resized}`, pictures],
+    ["cut", { truncated: true }], ["said", { role: "assistant" }],
+    // Without the picture, or away from the end, nothing tells Pi's note from typed words.
+    [`Fix this\n\n${resized}`, {}], [`${resized}\n\nFix this`, pictures], [`Fix\n\n${resized}\n\n${resized}`, pictures],
+    // Markup that Pi's shapes do not match, or that a body closes early.
+    [`<skill name="x" location="y">\nSECRET`, {}], [`Do this\n\n${file}`, {}],
+    ['<skill name="x" location="y">\nA\n</skill>\n\nSECRET\n</skill>\n\ntyped', {}],
+  ] as const) assert.equal(recall(text, more), undefined, text);
+});
+
+test("the history is newest first, reads older pages only as far as asked, and stops at Pi's limit", async () => {
+  const user = (text: string) => ({ role: "user", text });
+  const history = promptHistory({ branchId: "b", before: "p1", items: [user("one"), { role: "assistant", text: "ok" }, user("two"), user("two")] });
+  assert.deepEqual(history, { branchId: "b", before: "p1", texts: ["two", "one"] });
+  const pages = [{ before: "p2", items: [{ role: "assistant", text: "work" }] }, { before: "p3", items: [user("zero"), user("one")] }, { before: undefined, items: [] }];
+  const asked: unknown[] = [];
+  const older = async (cursor: unknown) => { asked.push(cursor); return { branchId: "b", ...pages[asked.length - 1]! }; };
+  await readBack(history, () => 2, older);
+  assert.deepEqual(asked, [], "already read");
+  await readBack(history, () => 3, older);
+  assert.deepEqual(history.texts, ["two", "one", "zero"], "the same message across two pages counts once");
+  assert.deepEqual(asked, [{ before: "p1", branchId: "b" }, { before: "p2", branchId: "b" }]);
+  await readBack(history, () => 9, older);
+  assert.equal(asked.length, 3, "no page before the first");
+  // A read the reader let go of and its retry, both out for the same page: it counts once.
+  const twice = promptHistory({ branchId: "b", before: "p1", items: [user("new")] });
+  const answers: ((page: { branchId: string; items: { role: string; text: string }[] }) => void)[] = [];
+  const both = [1, 2].map(() => readBack(twice, () => 5, () => new Promise(resolve => { answers.push(resolve); })));
+  for (const answer of answers) answer({ branchId: "b", items: [user("old"), user("older")] });
+  await Promise.all(both);
+  assert.deepEqual(twice.texts, ["new", "older", "old"]);
+  const many = promptHistory({ branchId: "b", before: "p", items: Array.from({ length: 150 }, (_, index) => user(`m${index}`)) });
+  assert.deepEqual([many.texts.length, many.texts[0]], [RECALL_MAX, "m149"]);
+  await readBack(many, () => 101, async () => assert.fail("the limit is reached"));
 });

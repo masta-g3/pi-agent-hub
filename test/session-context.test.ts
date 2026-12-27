@@ -18,6 +18,15 @@ test("generic context accepts bounded optional fields and ignores unknown fields
   assert.deepEqual(parseSessionContext({ version: 1, updatedAt: 1 }), { version: 1, updatedAt: 1 });
 });
 
+test("a handoff keeps its bounded suggested reply; a malformed one is dropped and a question has none", () => {
+  const base = { requestId: "r1", kind: "ready", text: "Review it" };
+  const parse = (attention: object) => parseSessionContext({ version: 1, updatedAt: 1, attention })?.attention;
+  for (const kind of ["ready", "blocked"]) assert.deepEqual(parse({ ...base, kind, reply: " Yes,\n commit   it. " }), { ...base, kind, reply: "Yes, commit it." });
+  assert.equal(parse({ ...base, reply: "x".repeat(150) })?.reply?.length, 150);
+  for (const reply of ["x".repeat(151), " \n ", 5]) assert.deepEqual(parse({ ...base, reply }), base);
+  assert.deepEqual(parse({ ...base, kind: "question", reply: "Yes" }), { ...base, kind: "question" });
+});
+
 test("handoff attention accepts bounded recommendation and raw artifact fields", () => {
   const base = { requestId: "r1", kind: "ready", text: "Review it" };
   assert.deepEqual(parseSessionContext({ version: 1, updatedAt: 1, attention: { ...base, recommendation: " Commit   it ", artifact: " /tmp/agent  work/v.md " } })?.attention, {

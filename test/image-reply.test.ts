@@ -158,10 +158,10 @@ test("the bridge rechecks the model at dispatch and never sends the caption alon
     await assert.rejects(b.request({ kind: "send-images", text: "look", images: [TINY], delivery: "send" }), /Images unavailable/);
     assert.deepEqual(b.sent, []);
   } finally { await b.close(); }
-  const child = await bridge({ readOnly: true });
+  const child = await bridge({ subagent: true });
   try {
     assert.equal((await child.request({ kind: "state" }) as SessionInteractionState).imageInput, undefined);
-    await assert.rejects(child.request({ kind: "send-images", text: "look", images: [TINY], delivery: "send" }), /read only/);
+    await assert.rejects(child.request({ kind: "send-images", text: "look", images: [TINY], delivery: "send" }), /Not available for a subagent/);
     // A large image frame to a read-only bridge is closed before it is buffered.
     const frame = JSON.stringify({ kind: "send-images", ...child.server.target, version: 1, id: "x", text: "look", images: [SCREENSHOT], delivery: "send" }) + "\n";
     assert.equal(await raw(interactionSocketPath("managed", child.env), [frame]), "closed");

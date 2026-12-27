@@ -2,22 +2,24 @@ import { historicalForks, historicalForkSource } from "../core/registry.js";
 import { handoffEvidence, isCompacting } from "../core/row-lead.js";
 import { plainTerminalText } from "../core/terminal-text.js";
 import { glyphs, plainMarks } from "./glyphs.js";
-import { sessionUndo, type RegistryChange, type SessionUndo, type UndoKind } from "../core/session-undo.js";
+import { missedRestore, sessionUndo, type RemovedHelpers, type RegistryChange, type SessionUndo, type UndoKind } from "../core/session-undo.js";
 import { createUsageView, handleUsageInput, renderUsageView } from "./usage-view.js";
 import { mergeUsageSnapshots } from "../core/usage.js";
+import { failedTurn } from "../core/turn.js";
 import { ConversationReader, inGlyphs, type LiveNow, renderConversationPane, SelectedInteractionObserver } from "./conversation.js";
-import { conversationToken } from "../core/conversation.js";
+import { BRANCH_GONE, conversationToken } from "../core/conversation.js";
 import { callWords, SHELL_COMMAND } from "../core/tool-action.js";
 import { ageLabel } from "./age.js";
 import { isFinalAnswer, type HelperResult } from "../app/helper-result.js";
 import { otherChanges } from "../core/transcript.js";
 import { answerUnavailableReason, DELIVERY_UNCONFIRMED, INTERACTION_TIMEOUT_MS, LAST_MESSAGE_CHARS, piCommand, returnedText, sameInteractionTarget, type InteractionTarget, type MessageDelivery, type SessionSkill, type StopResult } from "../core/session-interaction.js";
+import { promptHistory, readBack, type PromptHistory } from "../core/prompt.js";
 import { nextSkill, skillMatches, toSkillCommand, workflowSkillSteps } from "../core/skill-reply.js";
 import { collapsedQuestion, createQuestionDialog, handleQuestionInput, renderQuestionPanel, type QuestionDialog } from "./question-dialog.js";
 import { Key, matchesKey, truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
 import { attachPlan } from "../app/actions.js";
 import type { SessionsController, SyncPiNameResult } from "../app/controller.js";
-import type { ManagedSession, RuntimeSession, SessionStatus } from "../core/types.js";
+import type { HelperEnding, ManagedSession, RuntimeSession, SessionStatus } from "../core/types.js";
 import { projectStateCwd } from "../core/multi-repo.js";
 import { allDashboardLifecycles, dashboardFilterState, parseDashboardFilter, serializeDashboardFilter } from "../core/dashboard-filter.js";
 import { formatKey } from "./dashboard-shortcuts.js";
@@ -56,11 +58,11 @@ type ChangesTarget = { managedId: string; changes: ChangesPanel };
 type PanelTarget = InteractionTarget | EvidenceTarget | ChangesTarget;
 const readsOnly = (target: PanelTarget): target is EvidenceTarget | ChangesTarget => "evidenceToken" in target || "changes" in target;
 
-/** List rows that fold: the archive disclosure, tier sections and repo headers. */
-type ListHeader = Extract<SessionListTarget, { kind: "archive-disclosure" | "section-header" | "repo-header" }>;
+/** List rows that fold: the archive disclosure, tier sections, repo headers and the lines of ended subagents. */
+type ListHeader = Extract<SessionListTarget, { kind: "archive-disclosure" | "section-header" | "repo-header" | "ended-fold" }>;
 
 function isListHeader(target: SessionListTarget): target is ListHeader {
-  return target.kind === "archive-disclosure" || target.kind === "section-header" || target.kind === "repo-header";
+  return target.kind === "archive-disclosure" || target.kind === "section-header" || target.kind === "repo-header" || target.kind === "ended-fold";
 }
 
 /** `14:02`, with the date when it is not today's. */
@@ -84,6 +86,7 @@ function listTargetKey(target: SessionListTarget): string {
     case "archive-disclosure": return target.kind;
     case "section-header": return `section:${target.section}`;
     case "repo-header": return `repo:${target.repoKey}`;
+    case "ended-fold": return `ended:${target.id}`;
     default: return `session:${target.id}`;
   }
 }
@@ -95,6 +98,8 @@ function listTargetValue(target: SessionListTarget): string {
     case "archive-disclosure": return "archive";
     case "section-header": return target.section;
     case "repo-header": return target.repoKey;
+    // Its id is the parent's, which is a row of its own.
+    case "ended-fold": return `ended:${target.id}`;
     default: return target.id;
   }
 }
@@ -104,13 +109,14 @@ function sameHeader(target: ListHeader, header: ListHeader | undefined): boolean
 }
 
 import { handlePromptInput, openFilterPrompt, promptFilterValue } from "./prompt-dialog.js";
-import { createTextInput, editTextInput, isEnterKey, type TextInputState } from "./text-input.js";
+import { charLength, createTextInput, editTextInput, isEnterKey, moveCursorEnd, moveCursorHome, type TextInputState } from "./text-input.js";
 import { handleFormDialogInput, openFormDialog, renderFormDialog } from "./form-dialogs.js";
 import { createRestartDialog, handleArchiveInput, handleLaterInput, openLaterDialog, renderLaterDialog, handleRestartDialogInput, handleConfirmInput, openArchiveDialog, openDeleteDialog, openFinishDialog, renderArchiveDialog, renderConfirmDialog, renderRestartDialog, type ConfirmationReview, type RestartDialog } from "./confirm-dialogs.js";
 import { createPickerDialog, handlePickerDialogInput, renderPickerDialog } from "./picker-dialog.js";
 import { handleNewSessionInput, openNewSessionDialog, renderNewSessionDialog } from "./new-session-dialog.js";
 import { handleFavoritesInput, renderFavoritesDialog } from "./session-favorites-dialog.js";
 import { handleWaitingInput, openWaitingDialog, renderWaitingDialog } from "./waiting-dialog.js";
+import { handleTicketMapInput, openTicketMap, renderTicketMap } from "./ticket-map-dialog.js";
 import { handleForkLinksInput, openForkLinksDialog, renderForkLinksDialog } from "./fork-links-dialog.js";
 import { handleMessageForkInput, heldForkEdit, openMessageForkDialog, renderMessageForkDialog, type MessageForkDraft } from "./message-fork-dialog.js";
 import { createThemeDialog, handleThemeDialogInput, renderThemeDialog } from "./theme-dialog.js";
@@ -131,7 +137,7 @@ const BURST_QUIET_MS = 600;
 /** Held navigation keys auto-repeat faster than BURST_GAP_MS. */
 const REPEATABLE_KEYS = new Set(["j", "k", "+", "-"]);
 /** Dialogs whose keys are choices, not text. */
-const COMMAND_DIALOGS = new Set<SessionDialog["kind"]>(["confirm", "archive", "later", "forkLinks", "help", "usage", "phoneInbox"]);
+const COMMAND_DIALOGS = new Set<SessionDialog["kind"]>(["confirm", "archive", "later", "ticketMap", "forkLinks", "help", "usage", "phoneInbox"]);
 
 interface ReplyDraft {
   target: InteractionTarget;
@@ -142,7 +148,17 @@ interface ReplyDraft {
   /** Highlighted `/` completion row and workflow chip; view state only. */
   match: number;
   pick?: number;
+  /** The request the draft last saw; until the user edits it, a new one replaces or removes the text it started with. */
+  request?: string;
+  edited?: boolean;
+  /** An earlier message shown in the editor, `at` steps back; `input` above stays the user's own until they edit this one. */
+  recall?: { history: PromptHistory; at: number; input: TextInputState };
+  /** The read an Up waits for; any other key lets go of it. */
+  reading?: { steps: number };
 }
+
+/** What the reply editor shows: a recalled message, else the draft. */
+const shownInput = (draft: ReplyDraft): TextInputState => draft.recall?.input ?? draft.input;
 
 export class SessionsView implements Component {
   private replyDrafts = new Map<string, ReplyDraft>();
@@ -162,7 +178,7 @@ export class SessionsView implements Component {
   private inlineQuestion: QuestionDialog | undefined;
   private questionDrafts = new Map<string, QuestionDialog>();
   private questionPanelInput = (data: string) => this.handleQuestion(data);
-  private conversationReader = new ConversationReader();
+  private conversationReader = new ConversationReader(() => this.actions.now?.() ?? Date.now());
   private interaction = new SelectedInteractionObserver();
   private conversationActions: DashboardCommand[] = [];
   private conversationActionRows: (string | undefined)[] = [];
@@ -182,8 +198,8 @@ export class SessionsView implements Component {
   /** Set while dashboard refreshes fail; cleared by the next successful refresh, never by Esc. */
   private refreshFailure: string | undefined;
   private flash: { text: string; expiresAt: number; refusal?: boolean } | undefined;
-  /** Most recent recorded B/A/U/a/g change; in memory only, replaced by the next one. */
-  private undo: SessionUndo | undefined;
+  /** Most recent recorded B/A/U/a/g change or removed subagents; in memory only, replaced by the next one. */
+  private undo: SessionUndo | RemovedHelpers | undefined;
   private fleetDetails = true;
   private workspaceEvidenceSessionId: string | undefined;
   private messageExpandedSessionId: string | undefined;
@@ -200,7 +216,7 @@ export class SessionsView implements Component {
   private dialogHitOwner: unknown;
   private busy = false;
   private archiveExpanded = false;
-  /** The selected archive disclosure, tier section or repo header; the release cue keeps its own flag. */
+  /** The selected archive disclosure, tier section, repo header or line of ended subagents; the release cue keeps its own flag. */
   private selectedHeader: ListHeader | undefined;
   private initialSelectionPending = true;
   private filterDisclosure: FilterDisclosure = { sections: new Set(), repos: new Set(), projectTrees: new Set(), boardTrees: new Set() };
@@ -406,6 +422,7 @@ export class SessionsView implements Component {
       else if (this.dialog.kind === "theme") this.dialog = handleThemeDialogInput(this.dialog, data, this.dialogContext());
       else if (this.dialog.kind === "new" || this.dialog.kind === "repoPicker") this.dialog = handleNewSessionInput(this.dialog, data, this.dialogContext());
       else if (this.dialog.kind === "sessionFavorites") this.dialog = handleFavoritesInput(this.dialog, data, this.dialogContext());
+      else if (this.dialog.kind === "ticketMap") this.dialog = handleTicketMapInput(this.dialog, data, this.dialogContext());
       else if (this.dialog.kind === "forkLinks") this.dialog = handleForkLinksInput(this.dialog, data, this.dialogContext());
       else if (this.dialog.kind === "waiting") this.dialog = handleWaitingInput(this.dialog, data, this.dialogContext());
       else if (this.dialog.kind === "messageFork") this.dialog = handleMessageForkInput(this.dialog, data, this.dialogContext());
@@ -508,31 +525,12 @@ export class SessionsView implements Component {
       else if (matchesKey(data, Key.up) || data === "k") this.moveSelection(-1);
       else if (isEnterKey(data)) this.toggleHeader(this.selectedHeader);
       else if (data === "i") this.toggleInfo();
+      else if (this.selectedHeader.kind === "ended-fold" && this.handleTreeKey(data)) return;
       else this.runKey(data, this.dashboardCommands(false, "select a session first"));
       return;
     }
 
-    if (matchesKey(data, Key.shift("right"))) {
-      this.setAllSubagents(true);
-      return;
-    }
-    if (matchesKey(data, Key.shift("left"))) {
-      this.setAllSubagents(false);
-      return;
-    }
-    if (matchesKey(data, Key.right)) {
-      this.setSelectedSubagents(true);
-      return;
-    }
-    if (matchesKey(data, Key.left)) {
-      this.setSelectedSubagents(false);
-      return;
-    }
-    if (this.grouping === "stage" && data === " ") {
-      this.toggleBoardSubagents();
-      return;
-    }
-    if (this.runKey(data)) return;
+    if (this.handleTreeKey(data) || this.runKey(data)) return;
 
     if (matchesKey(data, Key.down) || data === "j") {
       this.clearPendingRestart();
@@ -542,6 +540,17 @@ export class SessionsView implements Component {
       this.clearPendingRestart();
       this.moveSelection(-1);
     }
+  }
+
+  /** Keys that open and fold the selected tree, or all of them. */
+  private handleTreeKey(data: string): boolean {
+    if (matchesKey(data, Key.shift("right"))) this.setAllSubagents(true);
+    else if (matchesKey(data, Key.shift("left"))) this.setAllSubagents(false);
+    else if (matchesKey(data, Key.right)) this.setSelectedSubagents(true);
+    else if (matchesKey(data, Key.left)) this.setSelectedSubagents(false);
+    else if (this.grouping === "stage" && data === " ") this.toggleBoardSubagents();
+    else return false;
+    return true;
   }
 
   render(width: number): string[] {
@@ -614,6 +623,7 @@ export class SessionsView implements Component {
     if (this.dialog?.kind === "new" || this.dialog?.kind === "repoPicker") return this.dialogRows(renderNewSessionDialog(this.dialog, width, this.dialogContext(), hits), height, width);
     if (this.dialog?.kind === "sessionFavorites") return this.dialogRows(renderFavoritesDialog(this.dialog, width, this.dialogContext(), hits), height, width);
     if (this.dialog?.kind === "messageFork") return this.dialogRows(renderMessageForkDialog(this.dialog, width, this.dialogContext(), hits), height, width);
+    if (this.dialog?.kind === "ticketMap") return this.dialogRows(renderTicketMap(this.dialog, width, this.dialogContext(), hits), height, width);
     if (this.dialog?.kind === "forkLinks") return this.dialogRows(renderForkLinksDialog(this.dialog, width, this.dialogContext(), hits), height, width);
     if (this.dialog?.kind === "waiting") return this.dialogRows(renderWaitingDialog(this.dialog, width, this.dialogContext(), hits), height, width);
     if (this.dialog?.kind === "form") return this.dialogRows(renderFormDialog(this.dialog, width, this.dialogContext(), height, hits), height, width);
@@ -637,8 +647,10 @@ export class SessionsView implements Component {
     this.normalizeListSelection();
     const snapshot = this.controller.snapshot();
     this.reconcileCardPanel();
-    this.updateReplyPanel();
     const selected = this.controller.selected();
+    // Here and not on a key, so Enter sends the text that was on screen.
+    if (this.replyEditor && selected) this.followRequest(this.replyEditor, selected);
+    this.updateReplyPanel();
     const now = this.actions.now?.() ?? Date.now();
     const sidePaneState = this.pinState();
     const filter = (this.dialog?.kind === "prompt" ? (promptFilterValue(this.dialog) ?? snapshot.filter) : snapshot.filter)?.trim() || undefined;
@@ -677,6 +689,7 @@ export class SessionsView implements Component {
       selectedQuestion: this.interaction.state?.questionProtocol && sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? questionSummary(this.interaction.state.pending[0]?.params.questions[0]) : undefined,
       selectedMessageExpanded: selected?.id === this.messageExpandedSessionId,
       selectedPrompt: sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? this.interaction.state?.lastPrompt : undefined,
+      selectedWords: sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? this.interaction.state : undefined,
       selectedQueued: sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? this.interaction.state?.queued : undefined,
       selectedEventAt: sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? this.interaction.state?.eventAt : undefined,
       selectedMessage: this.cardAnswer(selected) ?? (sameInteractionTarget(this.interaction.target, this.readTarget(selected)) ? this.interaction.state?.lastMessage : undefined),
@@ -697,6 +710,7 @@ export class SessionsView implements Component {
       following: sidePaneState.following === true,
       archiveExpanded: this.archiveExpanded,
       archiveDisclosureSelected: this.selectedHeader?.kind === "archive-disclosure",
+      selectedEndedFold: this.selectedHeader?.kind === "ended-fold" ? this.selectedHeader.id : undefined,
       selectedSection: this.selectedHeader?.kind === "section-header" ? this.selectedHeader.section : undefined,
       collapsedSections: this.collapsedSections,
       collapsedRepos: this.collapsedRepos,
@@ -859,7 +873,7 @@ export class SessionsView implements Component {
     const reader = this.conversationReader;
     const question = this.inlineQuestion;
     return [this.interaction.target, JSON.stringify(this.interaction.state), this.interaction.error,
-      reader.items, reader.branchId, reader.before, reader.newMessages, reader.following,
+      reader.items, reader.notice, reader.branchId, reader.before, reader.newMessages, reader.following,
       question, question?.available, this.cardPanel, this.message, this.helper?.answer, this.helper?.read];
   }
 
@@ -1205,8 +1219,8 @@ export class SessionsView implements Component {
     if (this.messageExpandedSessionId === selected) { this.messageExpandedSessionId = undefined; this.cardScrollOffset = 0; return; }
     const session = this.controller.selected();
     const target = session && this.actions.interactionTarget?.(session);
-    const live = sameInteractionTarget(this.interaction.target, target) ? this.interaction.state?.lastMessage : undefined;
-    if (!live && !session?.context?.attention?.text) { this.flashMessage("no message to show; c opens the conversation"); return; }
+    const words = sameInteractionTarget(this.interaction.target, target) ? this.interaction.state : undefined;
+    if (!words?.lastMessage && !words?.previousMessage && !session?.context?.attention?.text) { this.flashMessage("no message to show; c opens the conversation"); return; }
     this.messageExpandedSessionId = selected;
     this.cardScrollOffset = 0;
   }
@@ -1343,8 +1357,11 @@ export class SessionsView implements Component {
       followDefault: Boolean(this.actions.followPreference),
       webInbox: Boolean(this.actions.webInbox),
     };
+    const foldId = this.selectedHeader?.kind === "ended-fold" ? this.selectedHeader.id : undefined;
+    const fold = foldId === undefined ? undefined : this.dashboardProjection(snapshot).endedFolds.get(foldId);
     return buildDashboardCommands({
       sessions: this.commandSessions(snapshot),
+      endedFold: fold && { parentId: foldId!, text: fold.text, endings: fold.endings },
       selectedId: selectedVisible?.id,
       deliveryResult: selectedVisible ? this.deliveryResults.get(selectedVisible.id)?.state : undefined,
       filter: snapshot.filter,
@@ -1409,7 +1426,7 @@ export class SessionsView implements Component {
   private dialogNeedsRoom(): boolean {
     if (this.lastWidth < MIN_RENDER_WIDTH) return true;
     const height = this.actions.terminalRows?.() ?? process.stdout.rows;
-    if (this.dialog?.kind === "messageFork" || this.dialog?.kind === "forkLinks" || this.dialog?.kind === "waiting") return Boolean(height && height < 10);
+    if (this.dialog?.kind === "messageFork" || this.dialog?.kind === "ticketMap" || this.dialog?.kind === "forkLinks" || this.dialog?.kind === "waiting") return Boolean(height && height < 10);
     return this.lastWidth <= NARROW_LAYOUT_MAX_WIDTH && Boolean(height && height < 10 && this.dialog
       && ["form", "new", "repoPicker", "sessionFavorites", "theme"].includes(this.dialog.kind));
   }
@@ -1479,7 +1496,7 @@ export class SessionsView implements Component {
 
   private dialogWheelKeys(): [string, string] | undefined {
     if (this.pendingRestart || this.dialog?.kind === "confirm" || this.dialog?.kind === "usage") return [PAGE_UP, PAGE_DOWN];
-    if (this.dialog?.kind === "theme" || this.dialog?.kind === "messageFork" || this.dialog?.kind === "forkLinks" || this.dialog?.kind === "waiting" || this.dialog?.kind === "picker" || this.dialog?.kind === "repoPicker"
+    if (this.dialog?.kind === "theme" || this.dialog?.kind === "messageFork" || this.dialog?.kind === "ticketMap" || this.dialog?.kind === "forkLinks" || this.dialog?.kind === "waiting" || this.dialog?.kind === "picker" || this.dialog?.kind === "repoPicker"
       || (this.dialog?.kind === "sessionFavorites" && this.dialog.mode === "picker")) return [UP, DOWN];
     return undefined;
   }
@@ -1551,6 +1568,7 @@ export class SessionsView implements Component {
         case "dismiss-result": this.deliveryResults.delete(command.targetSessionId); return;
         case "answer": this.openQuestion(); return;
         case "evidence": void this.inspectHandoff(command, command.id.slice(`action:${command.targetSessionId}:evidence:`.length)); return;
+        case "ticket-map": this.openDialog(ctx => openTicketMap(ctx, command.targetSessionId!)); return;
         case "changes": void this.openChanges(command.targetSessionId); return;
         case "copy-path": this.copyHandoffPath(command.targetSessionId); return;
         case "stop-turn": this.writeBound(command, "Stop requested", target => this.actions.stopTurn!(target)); return;
@@ -1599,7 +1617,17 @@ export class SessionsView implements Component {
         }
         case "backlog": this.backlogSelected(); return;
         case "restore": this.restoreSelectedBucket(); return;
-        case "delete": this.openDialog(openDeleteDialog); return;
+        case "delete": {
+          const row = this.controller.selected();
+          if (row?.ended) this.removeEnded(command.targetSessionId, [{ id: row.id, at: row.ended.at }], row.agentName ?? row.title);
+          else this.openDialog(openDeleteDialog);
+          return;
+        }
+        case "remove-ended": {
+          const { endings } = this.dashboardProjection(this.controller.snapshot()).endedFolds.get(command.targetSessionId)!;
+          this.removeEnded(command.targetSessionId, endings, `${endings.length} ${endings.length === 1 ? "subagent" : "subagents"}`);
+          return;
+        }
         case "close-idle-subagents": this.closeIdleSubagents(command.targetSessionId); return;
         case "finish-worktree": this.openDialog(openFinishDialog); return;
         case "skills": this.startPicker("skills"); return;
@@ -2009,16 +2037,14 @@ export class SessionsView implements Component {
     }
     let draft = this.replyDrafts.get(selected.id);
     if (!draft) {
-      const attention = visibleAttention(selected);
-      // With workflow chips the next step is the reply; the recommendation stays visible above the editor.
-      const chips = workflowSkillSteps(selected.workflow, this.interaction.state.skills ?? []);
-      draft = { target, input: createTextInput(!chips && attention?.kind === "ready" && attention.recommendation ? `Go ahead: ${stripAnsi(attention.recommendation)}` : ""),
-        delivery: this.interaction.state.messageDelivery === "busy" ? "steer" : "send", deliveryFocus: false, match: 0 };
+      draft = { target, input: createTextInput(), delivery: this.interaction.state.messageDelivery === "busy" ? "steer" : "send", deliveryFocus: false, match: 0 };
       this.replyDrafts.set(selected.id, draft);
     } else {
       draft.delivery = this.interaction.state.messageDelivery === "idle" ? "send" : draft.delivery === "send" ? "steer" : draft.delivery;
       draft.deliveryFocus = false;
+      draft.recall = draft.reading = undefined;
     }
+    this.followRequest(draft, selected);
     this.closeConversation();
     this.message = undefined;
     this.clearFlash();
@@ -2027,12 +2053,32 @@ export class SessionsView implements Component {
     this.updateReplyPanel();
   }
 
+  /** Starts an untouched draft with the shown request's suggested reply; text the user typed or edited stays. Says whether a suggestion came, went or now answers another request. */
+  private followRequest(draft: ReplyDraft, session: RuntimeSession): boolean {
+    // Without the live state the workflow chips are unknown, and nothing can be sent.
+    if (draft.submitting || !this.interaction.state) return false;
+    // After a failed turn the reply is about the failure, not the older request.
+    const attention = failedTurn(session) ? undefined : visibleAttention(session);
+    // With workflow chips the next step is the reply; the suggested one stays visible above the editor.
+    const chips = Boolean(workflowSkillSteps(session.workflow, this.replySkills(draft)));
+    const request = JSON.stringify([attention?.requestId, attention?.text, attention?.reply]);
+    // Steps that load later clear an untouched suggestion; steps that go never bring one back.
+    if (draft.request === request && !(chips && !draft.edited && draft.input.value)) return false;
+    draft.request = request;
+    if (draft.edited && draft.input.value) return false;
+    const before = draft.input.value;
+    draft.input = createTextInput(chips ? "" : stripAnsi(attention?.reply ?? ""));
+    draft.edited = false;
+    return Boolean(before || draft.input.value);
+  }
+
   private putInReply(target: InteractionTarget, text: string): string | undefined {
     if (!sameInteractionTarget(target, this.interaction.target) || this.controller.selected()?.id !== target.managedId || !this.interaction.state?.messageDelivery) return "Reply is not available now; your text stays here";
-    const kept = this.replyDrafts.get(target.managedId)?.input.value.trim();
     this.startReply();
     if (!this.replyEditor) return "Reply is not available now; your text stays here";
+    const kept = this.replyEditor.edited ? this.replyEditor.input.value.trim() : undefined;
     this.replyEditor.input = createTextInput([text.replace(/\s+/gu, " ").trim(), kept].filter(Boolean).join(" "));
+    this.replyEditor.edited = true;
     this.updateReplyPanel();
     return undefined;
   }
@@ -2044,12 +2090,13 @@ export class SessionsView implements Component {
 
   /** `/` completion rows while typing a skill name; never while delivery has focus. */
   private replyMatches(draft: ReplyDraft): SessionSkill[] {
-    return draft.deliveryFocus ? [] : skillMatches(draft.input.value, this.replySkills(draft));
+    // Closed over a recalled `/command`, so the arrows go on through the messages.
+    return draft.deliveryFocus || draft.recall ? [] : skillMatches(draft.input.value, this.replySkills(draft));
   }
 
   /** Workflow-step chips for an empty input, with the step Enter sends picked. */
   private replyChips(draft: ReplyDraft): { ids: string[]; pick: number } | undefined {
-    if (draft.deliveryFocus || draft.input.value) return undefined;
+    if (draft.deliveryFocus || shownInput(draft).value) return undefined;
     const session = this.controller.snapshot().sessions.find(row => row.id === draft.target.managedId);
     const chips = workflowSkillSteps(session?.workflow, this.replySkills(draft));
     return chips && { ids: chips.ids, pick: Math.max(0, Math.min(draft.pick ?? chips.pick, chips.ids.length - 1)) };
@@ -2069,7 +2116,7 @@ export class SessionsView implements Component {
       : chips ? [replyChipRow(chips.ids, chips.pick, this.lastWidth, this.theme)] : [];
     this.cardPanel.panel.body = [
       ["REPLY", ...(!narrow ? [title] : []), label].join(` ${glyphs.pendingStep} `),
-      draft.input,
+      shownInput(draft),
       ...skillLines,
       ...(draft.delivery === "send" || narrow ? [] : [
         `${draft.deliveryFocus ? glyphs.selected : " "} Tab Delivery: ${glyphs.left} ${label} ${glyphs.right}`,
@@ -2096,28 +2143,87 @@ export class SessionsView implements Component {
   private handleReplyInput(draft: ReplyDraft, data: string): void {
     if (matchesKey(data, Key.escape)) { this.clearCardPanel(); this.resetDetails(); this.message = undefined; return; }
     if (draft.submitting || this.deliveryResults.get(draft.target.managedId)?.state === "submitting") return;
+    const up = matchesKey(data, Key.up);
+    if (!up) draft.reading = undefined;
     const matches = this.replyMatches(draft);
     const chips = this.replyChips(draft);
     if (matches.length && (matchesKey(data, Key.up) || matchesKey(data, Key.down))) {
       draft.match = (Math.min(draft.match, matches.length - 1) + (matchesKey(data, Key.up) ? matches.length - 1 : 1)) % matches.length;
     } else if (matches.length && (matchesKey(data, Key.tab) || isEnterKey(data))) {
       draft.input = createTextInput(`/${matches[Math.min(draft.match, matches.length - 1)]!.name} `);
+      draft.edited = true;
       draft.match = 0;
     } else if (chips && (matchesKey(data, Key.left) || matchesKey(data, Key.right))) {
       draft.pick = Math.max(0, Math.min(chips.ids.length - 1, chips.pick + (matchesKey(data, Key.left) ? -1 : 1)));
     } else if (chips && isEnterKey(data)) { this.submitReply(draft, `/${chips.ids[chips.pick]}`); return; }
-    else if (matchesKey(data, Key.ctrl("u"))) draft.input = createTextInput();
+    else if (matchesKey(data, Key.ctrl("u"))) { draft.input = createTextInput(); draft.edited = true; draft.recall = undefined; }
     else if (isEnterKey(data)) { this.submitReply(draft); return; }
     else if (draft.delivery !== "send" && matchesKey(data, Key.tab)) draft.deliveryFocus = !draft.deliveryFocus;
     else if (draft.deliveryFocus) {
       if (matchesKey(data, Key.left) || matchesKey(data, Key.right)) draft.delivery = draft.delivery === "steer" ? "followUp" : "steer";
-    } else {
-      const before = draft.input.value;
-      draft.input = editTextInput(data, draft.input) ?? draft.input;
-      if (draft.input.value !== before) draft.match = 0;
+    } else if (up || matchesKey(data, Key.down)) this.recallReply(draft, up);
+    else {
+      const before = shownInput(draft);
+      const input = editTextInput(data, before) ?? before;
+      if (draft.recall && input.value === before.value) draft.recall.input = input;
+      else draft.input = input;
+      if (input.value !== before.value) { draft.match = 0; draft.edited = true; draft.recall = undefined; }
     }
     this.message = undefined;
     this.updateReplyPanel();
+  }
+
+  /**
+   * Up at the start of the reply goes back through this session's messages, Down forward and then to the draft. Up
+   * elsewhere moves to the start and Down to the end, as in Pi's editor.
+   */
+  private recallReply(draft: ReplyDraft, up: boolean): void {
+    const { recall } = draft;
+    const input = shownInput(draft);
+    const atEdge = input.cursor === 0 || (recall && input.cursor === charLength(input.value));
+    if (!atEdge || (!up && !recall)) {
+      const moved = up ? moveCursorHome(input) : moveCursorEnd(input);
+      if (recall) recall.input = moved; else draft.input = moved;
+    } else if (up) void this.recallOlder(draft);
+    else if (recall!.at) this.showRecall(draft, recall!.history, recall!.at - 1, false);
+    else draft.recall = undefined;
+  }
+
+  private showRecall(draft: ReplyDraft, history: PromptHistory, at: number, start: boolean): void {
+    // The editor has one line, as for a waiting message put back in the reply.
+    const input = createTextInput(history.texts[at]!.replace(/\s+/gu, " ").trim());
+    draft.recall = { history, at, input: start ? moveCursorHome(input) : input };
+  }
+
+  private async recallOlder(draft: ReplyDraft): Promise<void> {
+    const read = this.actions.loadConversation;
+    if (!read) return;
+    if (draft.reading) { draft.reading.steps += 1; return; }
+    const want = draft.reading = { steps: 1 };
+    const { target, recall } = draft;
+    const from = recall?.at ?? -1;
+    const shown = shownInput(draft);
+    // A new request can replace an untouched suggestion while the read is out.
+    const wanted = () => draft.reading === want && this.replyEditor === draft && shownInput(draft) === shown && sameInteractionTarget(target, this.interaction.target);
+    const page = async (cursor?: { before: string; branchId: string }) => {
+      const result = await read(target, cursor);
+      if ("unchanged" in result) throw new Error("Expected a conversation page");
+      return result;
+    };
+    try {
+      const history = recall?.history ?? promptHistory(await page());
+      await readBack(history, () => wanted() ? from + want.steps + 1 : 0, page);
+      const at = Math.min(from + want.steps, history.texts.length - 1);
+      if (wanted() && at > from) this.showRecall(draft, history, at, true);
+    } catch (error) {
+      // The session moved to another branch. Any other failed read leaves the reply as it is.
+      if (BRANCH_GONE.test(errorMessage(error)) && wanted()) draft.recall = undefined;
+    } finally {
+      if (draft.reading === want) draft.reading = undefined;
+    }
+    // The session can be gone by now, and its reply with it.
+    this.reconcileCardPanel();
+    if (this.replyEditor === draft) { this.updateReplyPanel(); this.actions.requestRender?.(); }
   }
 
   /** `>`: send the next workflow step's skill through the same guarded write and receipt as Reply. */
@@ -2144,7 +2250,15 @@ export class SessionsView implements Component {
       .finally(() => this.actions.requestRender?.());
   }
 
-  private submitReply(draft: ReplyDraft, typed = draft.input.value): void {
+  private submitReply(draft: ReplyDraft, typed = shownInput(draft).value): void {
+    const session = this.controller.selected();
+    const recalled = Boolean(draft.recall);
+    // A recalled message is no suggestion: only the draft behind it follows the request.
+    if (session?.id === draft.target.managedId && this.followRequest(draft, session) && !recalled) {
+      this.message = "Request changed; check your reply";
+      this.updateReplyPanel();
+      return;
+    }
     if (!typed.trim()) { this.message = "message is required"; return; }
     const text = toSkillCommand(typed, this.replySkills(draft));
     const command = this.dashboardCommands().find(command => command.id === `action:${draft.target.managedId}:send`);
@@ -2153,10 +2267,14 @@ export class SessionsView implements Component {
     draft.submitting = true;
     void this.writeInteraction(draft.target, label, () => {
       if (!command?.enabled) throw new Error(command?.disabledReason ?? "reply target is no longer available");
+      // Sending it makes it the user's: a refused reply stays.
+      if (!recalled) draft.edited = true;
       if (busyRace) throw new Error("Pi started working; choose Steer now or Queue for later");
       return this.actions.sendMessage!(draft.target, text, draft.delivery);
     }, piCommand(text)).then(() => {
-      draft.input = createTextInput();
+      // A recalled message was never the draft: that stays for the next reply.
+      if (recalled) draft.recall = undefined;
+      else { draft.input = createTextInput(); draft.edited = false; }
       draft.pick = undefined;
       draft.delivery = "send";
       draft.deliveryFocus = false;
@@ -2438,7 +2556,7 @@ export class SessionsView implements Component {
     }
     if (target.kind === "ended-fold") {
       this.lastMouseClick = undefined;
-      this.toggleEnded(target.id);
+      this.toggleHeader(target);
       return;
     }
     const targetKey = listTargetKey(target);
@@ -2457,10 +2575,12 @@ export class SessionsView implements Component {
     const { x, y } = event;
     const lane = x === undefined || y === undefined ? undefined : this.hits?.lanes.find((area) => y > area.top && y <= area.bottom && spans(area, x));
     if (!lane) { this.moveSelection(event.delta); return; }
-    const index = lane.ids.indexOf(this.controller.snapshot().selectedId ?? "");
+    const targets = this.visibleListTargets().filter((target) => "id" in target && lane.ids.includes(target.id));
+    const index = targets.findIndex((target) => this.isSelected(target));
     const under = this.hits!.cells.find((cell) => cell.row === y! - 1 && spans(cell, x!))?.target ?? this.hits!.rowTargets[y! - 1];
-    const id = index >= 0 ? lane.ids[index + event.delta] : under && "id" in under ? under.id : lane.ids[0];
-    if (id !== undefined) this.selectSessionRow(id);
+    const next = index >= 0 ? targets[index + event.delta] : under ?? targets[0];
+    if (next?.kind === "ended-fold") this.selectListTarget(next);
+    else if (next && "id" in next) this.selectSessionRow(next.id);
   }
 
   private selectSessionRow(id: string): void {
@@ -2776,12 +2896,15 @@ export class SessionsView implements Component {
     this.revealedSessionId = undefined;
     const targets = this.visibleListTargets();
     if (!targets.length) return;
-    const previousId = this.controller.snapshot().selectedId;
-    const index = Math.max(0, targets.findIndex((target) => target.kind === "release-cue" ? this.releaseCueSelected
-      : isListHeader(target) ? sameHeader(target, this.selectedHeader)
-      : !this.releaseCueSelected && !this.selectedHeader && target.id === previousId));
+    const index = Math.max(0, targets.findIndex((target) => this.isSelected(target)));
     const next = targets[(index + delta + targets.length) % targets.length];
     if (next) this.selectListTarget(next);
+  }
+
+  private isSelected(target: SessionListTarget): boolean {
+    return target.kind === "release-cue" ? this.releaseCueSelected
+      : isListHeader(target) ? sameHeader(target, this.selectedHeader)
+      : !this.releaseCueSelected && !this.selectedHeader && target.id === this.controller.snapshot().selectedId;
   }
 
   private selectListTarget(next: SessionListTarget): boolean {
@@ -2797,19 +2920,21 @@ export class SessionsView implements Component {
   }
 
   private visibleListTargets(): SessionListTarget[] {
-    if (this.grouping === "stage") return this.boardRows().map((row) => ({ kind: "session", id: row.id }));
     const projection = this.dashboardProjection(this.controller.snapshot());
+    const rowTargets = (rows: readonly RuntimeSession[]) => rows.flatMap((row): SessionListTarget[] => [{ kind: "session", id: row.id },
+      ...(projection.endedFoldAfter.has(row.id) ? [{ kind: "ended-fold" as const, id: projection.cockpitOwnerById.get(row.id)! }] : [])]);
+    if (this.grouping === "stage") return rowTargets(projection.boardProjection.rows);
     if (this.fleetGrouping === "repo") {
       const targets: SessionListTarget[] = [];
       for (const repo of projection.repoSections) {
         targets.push({ kind: "repo-header", repoKey: repo.key });
-        if (!repo.collapsed) targets.push(...repo.rows.map((row) => ({ kind: "session" as const, id: row.id })));
+        if (!repo.collapsed) targets.push(...rowTargets(repo.rows));
       }
       const archived = projection.visible.filter((row) => projection.cockpitTierById.get(row.id) === "archived");
       const allArchived = projection.allRows.some((row) => projection.cockpitTierById.get(row.id) === "archived");
       if (allArchived) {
         targets.push({ kind: "section-header", section: "archived" });
-        targets.push(...archived.map((row) => ({ kind: "session" as const, id: row.id })));
+        targets.push(...rowTargets(archived));
         if (projection.archiveDisclosureVisible) targets.push({ kind: "archive-disclosure" });
       }
       return targets;
@@ -2823,7 +2948,7 @@ export class SessionsView implements Component {
       if (!allTierRows.length) continue;
       if (!alwaysExpanded(tier)) targets.push({ kind: "section-header", section: tier });
       const rows = visibleRows.filter((row) => projection.cockpitTierById.get(row.id) === tier);
-      targets.push(...rows.map((row) => ({ kind: "session" as const, id: row.id })));
+      targets.push(...rowTargets(rows));
       if (tier === "needs-you" && this.releaseCueAvailable()) {
         targets.push({ kind: "release-cue" });
         releaseCueTargetAdded = true;
@@ -2881,6 +3006,7 @@ export class SessionsView implements Component {
   private toggleHeader(header: ListHeader): void {
     if (header.kind === "repo-header") this.toggleRepo(header.repoKey);
     else if (header.kind === "section-header") this.toggleSection(header.section);
+    else if (header.kind === "ended-fold") this.toggleEnded(header.id);
     else this.toggleArchiveDisclosure();
   }
 
@@ -3206,11 +3332,41 @@ export class SessionsView implements Component {
     this.flashMessage(`z Undo ${glyphs.pendingStep} ${label}`, RECEIPT_TTL_MS);
   }
 
+  /** Takes ended subagents off the list at once; no file is touched, and `z` brings them back. */
+  private removeEnded(sessionId: string, endings: readonly HelperEnding[], name: string): void {
+    const projection = this.dashboardProjection(this.controller.snapshot());
+    const owner = projection.cockpitOwnerById.get(sessionId);
+    const tree = this.visibleListTargets().filter((target) => target.kind !== "release-cue" && "id" in target && projection.cockpitOwnerById.get(target.id) === owner);
+    const at = tree.findIndex((target) => this.isSelected(target));
+    const removed = this.controller.removeEnded(endings);
+    this.viewStateRevision += 1;
+    if (!removed.length) { this.flashMessage("no longer in the list"); return; }
+    // The next row of the same tree, else the one before; never the line, whose `d` takes more.
+    const shown = new Set(this.visibleListTargets().flatMap((target) => target.kind === "session" ? [target.id] : []));
+    const next = [...tree.slice(at + 1), ...tree.slice(0, Math.max(0, at)).reverse()].find((target) => target.kind === "session" && shown.has(target.id));
+    if (next) this.selectListTarget(next);
+    this.undo = { sessionId: owner ?? sessionId, label: `Removed ${name}`, removed };
+    this.flashMessage(`z Undo ${glyphs.pendingStep} ${this.undo.label}`, RECEIPT_TTL_MS);
+  }
+
+  private restoreRemoved({ sessionId, label, removed }: RemovedHelpers): void {
+    const restored = this.controller.restoreEnded(removed);
+    this.viewStateRevision += 1;
+    if (restored.length) {
+      this.revealSession(removed.length === 1 ? restored[0]!.id : sessionId);
+      const fold = this.visibleListTargets().find((target) => target.kind === "ended-fold" && target.id === sessionId);
+      if (removed.length > 1 && fold) this.selectListTarget(fold);
+    }
+    const missed = missedRestore(removed.length, restored.length, this.controller.snapshot().sessions.some((session) => session.id === sessionId));
+    this.flashMessage(missed ?? `Undone ${glyphs.pendingStep} ${label}`, RECEIPT_TTL_MS);
+  }
+
   private undoLastChange(): void {
     const undo = this.undo;
     this.undo = undefined;
     // The catalog keeps `z` disabled with "nothing to undo" while no entry exists.
     if (!undo) return;
+    if ("removed" in undo) { this.restoreRemoved(undo); return; }
     this.clearPendingRestart();
     this.clearFlash();
     this.runAction(() => this.actions.undoChange ? this.actions.undoChange(undo) : this.controller.undoChange(undo), "undoing...", () => {

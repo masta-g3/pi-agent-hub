@@ -3549,3 +3549,152 @@
   - agent-work/plans/web-next-000.md
   plan_file: agent-work/history/20261225_web-next-010_flow_check.md
   completed_at: '2026-12-25'
+- id: feedback-001
+  status: done
+  title: Failed turns
+  subtitle: Show failed and cut-off turns
+  description: User sees when a main agent turn failed or a session was cut off, with
+    the reason, on the dashboard and web.
+  priority: 1
+  created_at: '2026-12-26'
+  plan_file: agent-work/history/20261226_feedback-001_failed_turns.md
+  completed_at: '2026-12-26'
+- id: feedback-002
+  status: done
+  title: Suggested reply
+  subtitle: Offer a reply in your voice
+  description: User can start a reply from text the agent suggested in the user voice
+    when it handed work back.
+  priority: 2
+  created_at: '2026-12-26'
+  plan_file: agent-work/history/20261226_feedback-002_suggested_reply.md
+  completed_at: '2026-12-26'
+- id: feedback-003
+  status: done
+  title: Reply history
+  subtitle: Recall earlier messages with arrows
+  description: User can recall earlier messages of a session with Up and Down in the
+    web and dashboard reply boxes.
+  priority: 2
+  created_at: '2026-12-26'
+  depends_on:
+  - feedback-002
+  plan_file: agent-work/history/20261226_feedback-003_reply_history.md
+  completed_at: '2026-12-26'
+- id: feedback-004
+  status: done
+  title: Model search
+  subtitle: Search models and see frequent ones
+  description: User can search every model at once in the web model panel and sees
+    the most used models first.
+  priority: 2
+  created_at: '2026-12-26'
+  plan_file: agent-work/history/20261226_feedback-004_model_search.md
+  completed_at: '2026-12-26'
+- id: feedback-005
+  status: done
+  title: Running call time
+  subtitle: Show how long a call runs
+  description: User sees the elapsed time of each running tool call in the web and
+    dashboard conversation.
+  priority: 3
+  created_at: '2026-12-26'
+  depends_on:
+  - feedback-001
+  plan_file: agent-work/history/20261226_feedback-005_running_call_time.md
+  completed_at: '2026-12-26'
+- id: feedback-006
+  status: done
+  title: Overview order
+  subtitle: Show messages and work by time
+  description: User can tell from the overview what was said first, what came after
+    and what the agent is doing now.
+  priority: 1
+  created_at: '2026-12-26'
+  depends_on:
+  - feedback-001
+  - feedback-002
+  plan_file: agent-work/history/20261226_feedback-006_overview_order.md
+  completed_at: '2026-12-26'
+- id: feedback-007
+  status: done
+  title: Question design
+  subtitle: Redesign web questions and their answers
+  description: User can read, answer and look back at agent questions in a clear,
+    carefully designed web layout.
+  priority: 2
+  created_at: '2026-12-26'
+  depends_on:
+  - feedback-001
+  - feedback-002
+  plan_file: agent-work/history/20261226_feedback-007_question_design.md
+  completed_at: '2026-12-26'
+- id: feedback-008
+  status: done
+  title: Session guard
+  subtitle: Keep agents from closing every session
+  description: User keeps every session when an agent runs a tmux command that would
+    shut down the live tmux server.
+  priority: 1
+  created_at: '2026-12-26'
+  completed_at: '2026-12-26'
+  plan_file: agent-work/history/20261226_feedback-008_session_guard.md
+- id: feedback-009
+  status: done
+  title: Remove finished subagents
+  subtitle: Clear finished subagents from the list
+  description: User can remove one finished subagent or all of them from the list,
+    with undo and without deleting saved files.
+  priority: 3
+  created_at: '2026-12-26'
+  depends_on:
+  - feedback-001
+  plan_file: agent-work/history/20261226_feedback-009_remove_finished_subagents.md
+  completed_at: '2026-12-26'
+- id: feedback-010
+  status: done
+  title: Sidebar wording
+  subtitle: Say waiting the same way everywhere
+  description: User reads one wording for sessions waiting on subagents and sees the
+    whole run on orchestrator rows.
+  priority: 2
+  created_at: '2026-12-26'
+  depends_on:
+  - feedback-001
+  plan_file: agent-work/history/20261226_feedback-010_sidebar_wording.md
+  completed_at: '2026-12-26'
+- id: feedback-011
+  status: done
+  title: Subagent page
+  subtitle: Work with subagents like main sessions
+  description: User can reply to, steer, stop, answer and switch the model of a running
+    subagent on a page like a main session page.
+  priority: 2
+  created_at: '2026-12-26'
+  depends_on:
+  - feedback-001
+  - feedback-002
+  - feedback-007
+  plan_file: agent-work/history/20261226_feedback-011_subagent_page.md
+  completed_at: '2026-12-26'
+- id: phone-tap-001
+  status: done
+  title: First tap
+  subtitle: Request buttons act on first tap
+  description: User can press a request button in the phone conversation once while
+    the reply box has focus.
+  priority: 4
+  created_at: '2026-12-26'
+  completed_at: '2026-12-26'
+  plan_file: agent-work/history/20261226_feedback-006_overview_order.md
+- id: nested-subagents-001
+  status: pending
+  created_at: '2026-12-26'
+  title: Nested subagents
+  subtitle: Show subagents of subagents on the web
+  priority: 2
+  depends_on:
+  - feedback-009
+  - feedback-011
+  description: User can see, open and remove a subagent of a subagent on the web,
+    listed under the one that started it, as the dashboard already does.

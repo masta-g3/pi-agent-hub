@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { callWords } from "./tool-action.js";
-import type { RuntimeSession, SessionAction, SessionActivity, SessionAttention } from "./types.js";
+import type { RuntimeSession, SessionAction, SessionActivity, SessionAttention, TurnEnd, WorkflowLens, WorkflowRuntimeSnapshot } from "./types.js";
+import { turnEndOf } from "./turn.js";
 import { visibleAttention } from "./unread.js";
 
 export interface HandoffEvidence {
@@ -46,6 +47,7 @@ export function handoffEvidence(session: RuntimeSession): HandoffEvidence | unde
     attention.title ?? null,
     attention.text,
     attention.recommendation ?? null,
+    attention.reply ?? null,
     attention.artifact,
   ])).digest("hex").slice(0, 24);
   return { kind: site ? "site" : "file", token, label };
@@ -101,7 +103,7 @@ export interface HelperWait { helpers: { name: string; doing?: string }[] }
  */
 export function waitingForHelpers(session: RuntimeSession, family: readonly RuntimeSession[]): HelperWait | undefined {
   if (session.status !== "waiting" && session.status !== "idle") return undefined;
-  if (session.ended || session.bucket === "archived" || isCompacting(session.activity) || session.statusEvidence?.reason === "heartbeat-stale" || visibleAttention(session)) return undefined;
+  if (session.ended || session.bucket === "archived" || isCompacting(session.activity) || session.statusEvidence?.reason === "heartbeat-stale" || turnEndOf(session) || visibleAttention(session)) return undefined;
   const helpers = family.filter((child) => child.kind === "subagent" && child.parentId === session.id && !child.ended && (child.status === "running" || child.status === "starting"))
     .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1))
     .map((child) => { const doing = helperDoing(child); return { name: child.agentName ?? child.title, ...(doing ? { doing } : {}) }; });
@@ -117,7 +119,36 @@ function helperDoing(child: RuntimeSession): string | undefined {
 export const waitedFor = ({ helpers }: HelperWait): string => helpers.length === 1 ? helpers[0]!.name : `${helpers.length} subagents`;
 /** The state as a word, where a surface else says Working, Waiting or Idle. */
 export const waitingWord = ({ helpers }: HelperWait): string => `Waiting for ${helpers.length === 1 ? "subagent" : "subagents"}`;
-/** A declared orchestration's run. Its ticket line names its runners, so a wait for them never replaces it. */
+/** What a list row or board card says after `Waiting`: `for 3 subagents`, or the one by name and what it does. */
+export const waitWords = (wait: HelperWait): { whom: string; doing?: string } => {
+  const doing = wait.helpers.length === 1 ? wait.helpers[0]!.doing : undefined;
+  return { whom: `for ${waitedFor(wait)}`, ...(doing ? { doing } : {}) };
+};
+/** Running direct and nested subagents apart, such as `2 direct, 1 nested running`; only when both exist. */
+export function helperSplit(id: string, descendants: readonly Pick<RuntimeSession, "kind" | "parentId" | "status">[]): string | undefined {
+  const running = descendants.filter((child) => child.kind === "subagent" && (child.status === "running" || child.status === "starting"));
+  const direct = running.filter((child) => child.parentId === id).length;
+  return direct && direct < running.length ? `${direct} direct, ${running.length - direct} nested running` : undefined;
+}
+/** A session that declared a ticket run. */
+export const orchestrates = (session: Pick<RuntimeSession, "orchestration">): boolean => Boolean(session.orchestration?.ticketIds.length);
+/** The lens DOING for a list row. An orchestrator inside its own plan step only plans, whatever that step's lens says (Rules before December 2026). */
+export function rowDoing(session: { workflow?: WorkflowRuntimeSnapshot; lens?: WorkflowLens }, orchestrator: boolean): string | undefined {
+  const { workflow } = session;
+  if (orchestrator && workflow && !workflow.currentStepComplete && workflow.steps[workflow.activeIndex]?.id === "plan-md") return "Planning";
+  return (workflow?.lens ?? session.lens)?.doing;
+}
+/** An orchestrator's committed tickets, such as `2 of 7 done`, also from Rules that sent only the tally; one ticket has no count. */
+export function runCount(session: RuntimeSession): string | undefined {
+  const lens = orchestrates(session) ? session.workflow?.lens ?? session.lens : undefined;
+  const run = lens?.run;
+  const states = run?.tickets?.length ? run.tickets.map((ticket) => ticket.state === "committed") : run?.nodes.filter((node) => !node.gate).map((node) => node.state === "done");
+  const tally = states ? { completed: states.filter(Boolean).length, total: states.length } : lens?.progress?.unit === "committed" ? lens.progress : undefined;
+  return tally && tally.total > 1 ? `${tally.completed} of ${tally.total} done` : undefined;
+}
+/** Whether the run's count follows this lead: a request, a fault, silence, a cut-off turn and a compaction stand alone. */
+export const leadTakesCount = (lead: RowLead | undefined): boolean => !lead || !["request", "error", "turn-end", "stale", "compacting"].includes(lead.kind);
+/** A declared orchestration's run without a workflow position, as the card, the board recap and the ticket table read it. */
 export const declaredRun = (session: RuntimeSession) => !session.workflow && session.orchestration?.ticketIds.length ? session.lens?.run : undefined;
 
 /** The facts a list row may lead with, as each front end reads them from its own session shape. */
@@ -126,22 +157,26 @@ export interface RowLeadFacts {
   attention?: SessionAttention;
   /** The session reports an error: its fault text, already plain; empty means none. */
   error?: string;
+  /** How the last turn ended when it did not finish (`turnEndOf()`). */
+  turnEnd?: TurnEnd;
   /** Pi stopped reporting while its pane lives: how long ago it last reported, as the front end words an age. */
   stale?: string;
   /** The agent works now (starting or running). */
   live: boolean;
   /** `activity.compaction` running takes the line of a live row: no tool runs meanwhile. */
   activity?: SessionActivity;
-  /** The helpers it waits for (`waitingForHelpers()`), except for a declared run, whose line names them. */
+  /** The helpers it waits for (`waitingForHelpers()`); a wait outranks the step's name and a declared run. */
   waiting?: HelperWait;
-  /** The row can draw a stepper: the nodes of the session's current workflow step. */
+  /** The row can draw a stepper: the nodes of the session's current workflow step. An orchestrator's list row never does. */
   stepper?: boolean;
-  /** The producer lens's DOING. */
+  /** The producer lens's DOING; a list row takes `rowDoing()`. */
   doing?: string;
   /** The first running subagent, when the row should name it. */
   child?: { agentName: string; taskPreview?: string };
   /** The context's handoff, also once read. */
   said?: SessionAttention;
+  /** An orchestrator's published goal: while it works, this leads between its calls. */
+  runGoal?: string;
   /** The ticket copy, else the goal. */
   task?: string;
 }
@@ -150,6 +185,7 @@ export interface RowLeadFacts {
 export type RowLead =
   | { kind: "request"; attention: SessionAttention }
   | { kind: "error"; text: string }
+  | { kind: "turn-end"; end: TurnEnd }
   | { kind: "stale"; age: string }
   | { kind: "compacting" }
   | { kind: "waiting"; wait: HelperWait }
@@ -162,19 +198,25 @@ export type RowLead =
   | { kind: "task"; text: string };
 
 /**
- * The one precedence for a list row's status: the request, the fault, a Pi that stopped reporting, a running compaction, a wait for helpers, the stepper, the lens DOING,
- * the live (or last) tool call, the running subagent, a handoff already read, then the task.
+ * The one precedence for a list row's status: a failed turn, the request, the fault, a Pi that stopped reporting, an interrupted turn, a running compaction, a wait for helpers, the stepper, the lens DOING,
+ * the live tool call, a working orchestrator's goal, the last call, the running subagent, a handoff already read, then the task.
  */
 export function rowLead(facts: RowLeadFacts): RowLead | undefined {
-  const action = facts.live ? facts.activity?.current ?? facts.activity?.recent?.[0] : undefined;
+  const current = facts.live ? facts.activity?.current : undefined;
+  const last = facts.live ? facts.activity?.recent?.[0] : undefined;
+  // The failure put the row in HEALTH; an older request stays on the card.
+  if (facts.turnEnd?.kind === "failed") return { kind: "turn-end", end: facts.turnEnd };
   if (facts.attention) return { kind: "request", attention: facts.attention };
   if (facts.error) return { kind: "error", text: facts.error };
   if (facts.stale) return { kind: "stale", age: facts.stale };
+  if (facts.turnEnd) return { kind: "turn-end", end: facts.turnEnd };
   if (facts.live && isCompacting(facts.activity)) return { kind: "compacting" };
   if (facts.waiting) return { kind: "waiting", wait: facts.waiting };
   if (facts.stepper) return { kind: "stepper" };
   if (facts.doing) return { kind: "doing", text: facts.doing };
-  if (action) return { kind: "now", action, live: Boolean(facts.activity?.current) };
+  if (current) return { kind: "now", action: current, live: true };
+  if (facts.live && facts.runGoal) return { kind: "task", text: facts.runGoal };
+  if (last) return { kind: "now", action: last, live: false };
   if (facts.child) return { kind: "sub", child: facts.child };
   if (facts.said) return { kind: "said", attention: facts.said };
   if (facts.task) return { kind: "task", text: facts.task };
