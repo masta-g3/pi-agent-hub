@@ -1,10 +1,10 @@
-import { basename } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 
 /** `/tmp` is a link to `/private/tmp` on macOS, and `$TMUX` holds the resolved path. */
-const real = (path: string) => path.replace(/^\/private(?=\/tmp\/)/u, "");
+const real = (path: string) => resolve(path).replace(/^\/private(?=\/tmp(?:\/|$))/u, "");
 const PREFIX = /^(?:\$\{?\w+(?:\[@\])?\}?|if|then|else|elif|do|while|until|!|command|exec|sudo|nohup|time|timeout|-\S+|\d+\w?)$/u;
 
-type Environment = { unset: boolean; privateDir: boolean };
+type Environment = { unset?: boolean; dir?: string; exported?: boolean };
 
 /**
  * Whether a shell command would close the tmux server this process runs in, and every session with it. `$TMUX` decides
@@ -24,14 +24,18 @@ export function closesLiveTmux(command: string, tmux: string | undefined): boole
     let i = 0;
     for (; i < words.length; i++) {
       const word = words[i]!;
+      const redirect = /^\d*(?:>>?|<)(.*)$/u.exec(word);
+      if (redirect) { if (!redirect[1]) i++; continue; }
       if (unset || (env && word.startsWith("-u"))) {
         const name = unset ? word : word.slice(2) || words[++i];
         if (name === "TMUX") local.unset = true;
-        if (name === "TMUX_TMPDIR") local.privateDir = false;
+        if (name === "TMUX_TMPDIR") { local.dir = undefined; local.exported = false; }
       } else if (!persist && /^(?:\/\S*\/)?env$/u.test(word)) env = true;
-      else if (env && word === "-i") { local.unset = true; local.privateDir = false; }
-      else if (word.startsWith("TMUX_TMPDIR=")) local.privateDir = word !== "TMUX_TMPDIR=";
-      else if (word.startsWith("TMUX=")) local.unset = word === "TMUX=";
+      else if (env && word === "-i") { local.unset = true; local.dir = undefined; local.exported = false; }
+      else if (word.startsWith("TMUX_TMPDIR=") || (words[0] === "export" && word === "TMUX_TMPDIR")) {
+        if (word.includes("=")) local.dir = word.slice("TMUX_TMPDIR=".length);
+        if (!persist || words[0] === "export") local.exported = true;
+      } else if (word.startsWith("TMUX=")) local.unset = word === "TMUX=";
       else if (!persist && !/^\w+=/u.test(word) && !PREFIX.test(word)) break;
     }
     if (i >= words.length) return false;
@@ -40,7 +44,8 @@ export function closesLiveTmux(command: string, tmux: string | undefined): boole
     if (program === "eval") return scan(args.join(" "), local);
     if (program === "trap") return scan(args[args[0] === "--" ? 1 : 0] ?? "", local);
     if (/^(?:ba|z|da)?sh$/u.test(program)) {
-      const script = /^-\w*c/u.test(args[0] ?? "") ? args[1] : body;
+      const option = args.findIndex((arg) => /^-\w*c/u.test(arg));
+      const script = option < 0 ? body : args[option + 1];
       return !!script && scan(script, local);
     }
     if (program === "pkill" || program === "killall") return args.includes("tmux");
@@ -48,7 +53,7 @@ export function closesLiveTmux(command: string, tmux: string | undefined): boole
     const kill = args.findIndex((arg) => /^kill-ser/u.test(arg));
     if (kill < 0) return false;
     const socket = /(?:^|\s)-([SL])\s*(\S+)/u.exec(args.slice(0, kill).join(" "));
-    const elsewhere = local.unset && local.privateDir;
+    const elsewhere = local.unset && local.exported && local.dir && real(local.dir) !== dirname(dirname(real(live)));
     if (!socket) return !elsewhere;
     return socket[1] === "S" ? real(socket[2]!) === real(live) : socket[2] === basename(live) && !elsewhere;
   };
@@ -130,9 +135,9 @@ export function closesLiveTmux(command: string, tmux: string | undefined): boole
     };
     // If quoting confused the scanner, still protect obvious command lines independently.
     return list(shell) || (unbalanced && text.split("\n").some((line) => line.includes("kill-ser") && line.includes("tmux")
-      && check(line.trim().replace(/["']/gu, "").split(/\s+/u), { unset: false, privateDir: false })));
+      && check(line.trim().replace(/["']/gu, "").split(/\s+/u), {})));
   };
-  return scan(command, { unset: false, privateDir: false });
+  return scan(command, {});
 }
 
 export const TMUX_GUARD_REASON = "Blocked: this would close the tmux server that holds this session and every other Hub session. "
