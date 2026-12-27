@@ -58,6 +58,8 @@ test("finished subagents fold under one line on the fleet and the board; failed,
     return { ids: new Set([...layout.rowTargets, ...layout.cells.map((cell) => cell.target)].flatMap((target) => target?.kind === "session" ? [target.id] : [])), text: layout.lines.map(stripAnsi).join("\n") };
   };
   for (const grouping of ["project", "stage"] as const) for (const width of [60, 120, 200]) {
+    const nested = ids({ grouping, width }, [parent, ended, { ...live, parentId: ended.id }]);
+    assert.deepEqual([...nested.ids].sort(), ["live", "p"], `live descendant of folded helper: ${grouping} ${width}`);
     const folded = ids({ grouping, width });
     assert.deepEqual([...folded.ids].sort(), ["failed", "live", "p"], `${grouping} ${width}`);
     assert.match(folded.text, /▸ 2 finished/);

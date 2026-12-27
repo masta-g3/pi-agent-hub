@@ -429,7 +429,7 @@ export function buildDashboardProjection(input: DashboardProjectionInput): Dashb
   if (input.selectedId) foldedIds.delete(input.selectedId);
   const unfolded = (row: RuntimeSession) => !foldedIds.has(row.id);
   const boardProjection = projectExpandedBoardRows(
-    projectBoardRows(activeRows.filter(unfolded), allRows), input.expandedBoardParentIds ?? new Set(), revealFilterMatches,
+    projectBoardRows(activeRows, allRows), input.expandedBoardParentIds ?? new Set(), revealFilterMatches, foldedIds,
   );
   // A filter that only picks lifecycles keeps the archive preview; a search shows every archived match.
   const parsedFilter = parseDashboardFilter(input.filter);
@@ -944,6 +944,7 @@ function projectExpandedBoardRows<T extends BoardLaneRow>(
   projection: BoardProjection<T>,
   expandedParentIds: ReadonlySet<string>,
   revealAll: boolean,
+  foldedIds: ReadonlySet<string>,
 ): BoardProjection<T> {
   const tree = createSessionTreeIndex(projection.rows);
   const topLevelParentId = (row: T): string | undefined => tree.trace(row).owner?.id;
@@ -952,7 +953,7 @@ function projectExpandedBoardRows<T extends BoardLaneRow>(
     rows: lane.rows.filter((row) => {
       if (row.kind !== "subagent" || revealAll) return true;
       const parentId = topLevelParentId(row);
-      return parentId ? expandedParentIds.has(parentId) : false;
+      return parentId ? expandedParentIds.has(parentId) && !foldedIds.has(row.id) : false;
     }),
   }));
   return { ...projection, rows: lanes.flatMap((lane) => lane.rows), lanes };
