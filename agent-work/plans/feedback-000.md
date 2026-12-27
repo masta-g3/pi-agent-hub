@@ -38,7 +38,7 @@ Already done: queued messages expand in the web preview (`4095650`). The `/sessi
 
 ## Finish, user 2026-12-26
 
-When all tickets are merged: review the whole integration branch with GPT-6.3 Astra (`openai-codex/gpt-6.3-astra`), fix high-impact findings, run the full checks, then merge into `main`. This replaces "no merge to `main`" below. Then install Hub globally from the merged `main`, and clean up the epic's worktrees, branches and subagents (user, 2026-12-26); after that the user reviews it with the parent and gives feedback. Session restarts and the Rules merge and deploy still need the user. `/reload` stays refused on a subagent's page (user agreed).
+When all tickets are merged: review the whole integration branch with GPT-6.3 Astra (`openai-codex/gpt-6.3-astra`), fix high-impact findings, run the full checks, then merge into `main`. This replaces "no merge to `main`" below. Then install Hub globally from the merged `main`, and clean up the epic's worktrees, branches and subagents (user, 2026-12-26); after that the user reviews it with the parent and gives feedback. Also merge the two Rules changes (`feedback-002`, contained in `feedback-010`) into Rules `main` and deploy them with Rules' own sync, after Hub is installed (user, 2026-12-26). Session restarts still need the user. `/reload` stays refused on a subagent's page (user agreed).
 
 ## Limits while the user is away
 
