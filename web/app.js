@@ -198,13 +198,24 @@ const previewIn = (hash) => (PREVIEW_ROUTE.exec(hash) ?? BOARD_ROUTE.exec(hash))
 /** The selected parent. A subagent's view keeps its parent here, so the list and every parent path stay on the parent. */
 const route = () => CHAT_ROUTE.exec(location.hash)?.[1] ?? previewRoute();
 const previewRoute = () => previewIn(location.hash);
-/** The open subagent, read only, under `route()`. */
+/** The open subagent, under `route()`. */
 const childRoute = () => CHAT_ROUTE.exec(location.hash)?.[2];
 /** What the detail shows: the parent, or `parent/child`. */
 const viewKey = () => route() && (childRoute() ? `${route()}/${childRoute()}` : route());
 /** The dashboard's views as page routes: `#/board`, with its chosen card while that shows beside it, and `#/usage`. */
 const pageView = () => location.hash === "#/usage" ? "usage" : onBoard() && (!boardPick() || roomy.matches) ? "board" : undefined;
 const clock = () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+/**
+ * A subagent's page and routes sit under its parent (`parentId`), a session's under its own id. Every write, read and late
+ * answer names both through the session it was made for, never through the address, which may have changed since. State
+ * by session (drafts, receipts, pending) uses the subagent's own id.
+ */
+const viewOf = ({ id, parentId }) => parentId ? `${parentId}/${id}` : id;
+const apiOf = ({ id, parentId }) => parentId ? `/api/sessions/${parentId}/agents/${id}` : `/api/sessions/${id}`;
+/** What a control keeps of the session it was drawn for. */
+const bindingOf = ({ id, parentId, piSessionId, instanceId }) => ({ id, parentId, piSessionId, instanceId });
+/** The transcript on screen, only while it is this session's own conversation. */
+const chatOf = (session) => state.chat?.id === viewOf(session) && state.chat.piSessionId === (session.parentId ? `${session.piSessionId}:${session.instanceId}` : session.piSessionId) ? state.chat : undefined;
 const draftKey = (session) => `${session.id}:${session.piSessionId ?? ""}`;
 const formKey = (session, request) => `${draftKey(session)}:${request.toolCallId}`;
 
@@ -541,6 +552,8 @@ function dropSpent() {
   for (const key of state.spent) if (!open.has(key)) state.spent.delete(key);
   // A replaced conversation or bridge cannot show the retired questionnaire again.
   for (const [key, entry] of state.retired) {
+    // A subagent has no row of its own; the bridge is part of the key, so another one's question is another entry.
+    if (entry.parentId) { if (!rows().some((session) => session.id === entry.parentId)) state.retired.delete(key); continue; }
     const row = rows().find((session) => session.id === entry.id);
     if (row?.piSessionId !== entry.piSessionId || row.instanceId !== entry.instanceId) state.retired.delete(key);
   }
@@ -551,7 +564,7 @@ const spentRequest = (row) => Boolean(row.attention?.requestId && state.spent.ha
 let readCount = 0;
 const retiredKey = (session, request) => JSON.stringify([session.id, session.piSessionId, session.instanceId, request.toolCallId]);
 /** An accepted answer retires its exact questionnaire: this session, conversation, bridge and tool call, under the request it answered. */
-const retire = (session, request, requestId) => state.retired.set(retiredKey(session, request), { id: session.id, piSessionId: session.piSessionId, instanceId: session.instanceId, toolCallId: request.toolCallId, requestId, at: readCount });
+const retire = (session, request, requestId) => state.retired.set(retiredKey(session, request), { ...bindingOf(session), toolCallId: request.toolCallId, requestId, at: readCount });
 /**
  * A read begun after the answer that no longer lists the call, or is of another bridge, settles its retirement at that
  * read's number. The entry stays until the bridge changes (`dropSpent()`), so an older read that lands later never shows it.
@@ -662,7 +675,7 @@ async function loadDetail() {
         if (error.status !== 404 && !(expect && error.status === 409)) { if (current()) readFailed(id, `Could not load · ${error.message}`); continue; }
         missing = true;
       } finally { clearTimeout(slow); if (detailAbort === controller) detailAbort = undefined; }
-      if (!child && !missing) settleRetired(data, seq);
+      if (!missing) settleRetired(data, seq);
       if (!current()) continue;
       if (state.readFail?.id === id && !state.readFail.retry) state.readFail = undefined;
       if (missing || !data?.session || (expect && data.session.piSessionId !== expect.piSessionId)) state.detail = { id, missing: true };
@@ -708,6 +721,9 @@ function applyDetail(id, data, preview = false) {
   if (data.parent && data.session.status === "stopped" && state.chat?.id === id && shown?.identity) {
     state.detail = { id, data: { ...data, identity: shown.identity } };
     const chat = state.chat;
+    // What it had not recorded by its end is not known to have reached it.
+    chat.queued = chat.queuedMore = chat.waiting = undefined;
+    state.sent = state.sent.map((entry) => entry.status === "accepted" ? { ...entry, status: "unknown" } : entry);
     if (chat.live && data.result?.final) {
       // It can close before a read holds its recorded message: the saved answer takes the place of the live text.
       const answer = { id: "answer", role: "assistant", text: data.result.text };
@@ -720,7 +736,10 @@ function applyDetail(id, data, preview = false) {
   // A subagent read that failed this once keeps the bridge and transcript the last good read confirmed.
   if (data.parent && !data.identity && state.chat?.id === id && state.detail?.data?.identity) {
     const reason = data.unavailable;
-    data = { ...data, identity: state.detail.data.identity };
+    const { identity, interaction, readOnly, seq, session: { canInteract } } = state.detail.data;
+    data = { ...data, identity, interaction: interaction && { ...interaction, queued: undefined }, readOnly, seq, session: { ...data.session, ...identity, canInteract } };
+    // What waits in Pi is not known until the next good read.
+    state.chat.queued = state.chat.queuedMore = state.chat.waiting = undefined;
     delete data.unavailable;
     delete data.result;
     state.detail = { id, data };
@@ -750,7 +769,7 @@ function applyDetail(id, data, preview = false) {
     state.chat = { id, piSessionId, kept: new Set(), starts: new Set(), adopted: new Map(), openNotes: new Set(), openGroups: new Set(), openCalls: new Set(), calls: new Map(), blocks: new Map(), tiles: new Map(), opening: true, ...newTranscript() };
     state.sent = [];
   }
-  if (!data.parent) noteReturned(data.session, data.interaction);
+  noteReturned(data.session, data.interaction);
   if (!data.conversation) return;
   const chat = state.chat;
   if (data.parent) noteHelper(chat, id, data.conversation);
@@ -930,7 +949,7 @@ async function write(session, action, body, what, { onAccepted, onRejected, time
   const awaited = action === "reply" && body.delivery === "send" && awaitedCommand(session.id, body.text);
   if (awaited) state.awaits.set(session.id, awaited);
   render();
-  const answer = await post(`/api/sessions/${session.id}/${action}`, body, { timeout, type });
+  const answer = await post(`${apiOf(session)}/${action}`, body, { timeout, type });
   if (answer.kind === "rejected") onRejected?.(answer.data);
   const receipt = (answer.kind === "accepted" && onAccepted?.(answer.data)) || receiptOf(answer, what);
   state.pending.delete(session.id);
@@ -946,9 +965,9 @@ async function write(session, action, body, what, { onAccepted, onRejected, time
   if (origin && receipt.kind === "accepted" && spend) advancePane(origin);
   render();
   // Work started from a long answer's first line, by a key or a command, is followed from the end.
-  if (receipt.kind === "accepted" && ["next", "shortcut", "reply"].includes(action) && state.chat?.id === session.id && atAnswer(state.chat)) goToEnd();
+  if (receipt.kind === "accepted" && ["next", "shortcut", "reply"].includes(action) && state.chat?.id === viewOf(session) && atAnswer(state.chat)) goToEnd();
   // An accepted delete leaves nothing to read: the route is on its way back to the list.
-  if (viewKey() === session.id && !(gone && receipt.kind === "accepted")) void loadDetail();
+  if (viewKey() === viewOf(session) && !(gone && receipt.kind === "accepted")) void loadDetail();
   // The right pane's own read, in place of one that began before the write.
   else if (paneRequest()?.id === session.id) { if (state.paneDetail) state.paneDetail.loading = undefined; loadPaneDetail(paneRequest(), true); }
   // After the caller's own work on the accepted answer (a cleared draft or form), which runs before this timer.
@@ -1017,7 +1036,7 @@ const stopTurn = (session) => write(session, "stop", target(session), "Stop requ
   if (!returned) return undefined;
   // Replies shown as queued did not go out; without the text nothing says which.
   const all = returned.text === undefined ? undefined : `\n\n${returned.text}\n\n`;
-  if (state.chat?.id === session.id) {
+  if (state.chat?.id === viewOf(session)) {
     state.chat.returned = returned.token;
     state.sent = state.sent.map((entry) => entry.delivery === "send" ? entry : { ...entry,
       status: all?.includes(`\n\n${entry.text.replace(/\r\n?/gu, "\n").replace(/\t/gu, "    ")}\n\n`) ? "returned" : all ? entry.status : "unknown" });
@@ -1076,7 +1095,7 @@ async function takeBack(session, { token, claim = crypto.randomUUID() }) {
     // Saved before the claim is let go, so a reload at any moment finds the text in one of them.
     joinDraft(key, text);
     setClaim(key);
-    if (state.chat?.id === session.id) state.sent = state.sent.filter((entry) => entry.status !== "returned");
+    if (state.chat?.id === viewOf(session)) state.sent = state.sent.filter((entry) => entry.status !== "returned");
     return { kind: "accepted", text: "In the reply box · Nothing was sent" };
   },
   // Only the bridge's own refusal says this claim holds nothing; a refusal on the way there keeps it.
@@ -1090,7 +1109,7 @@ function joinDraft(key, text) {
 }
 function focusReply(session) {
   const key = draftKey(session);
-  if (viewKey() !== session.id && paneRequest()?.id !== session.id) return;
+  if (viewKey() !== viewOf(session) && paneRequest()?.id !== session.id) return;
   const box = showComposer(session.id);
   if (box?.dataset.draft === key) { box.value = draftOf(key); box.dispatchEvent(new Event("input")); box.focus(); }
 }
@@ -1199,10 +1218,10 @@ function liveUndo() {
 function undoable(sessionId) {
   return (data) => data.undo && offerUndo(sessionId, { token: data.undo.token, label: data.undo.label, undone: data.undo.undone });
 }
-/** `send` undoes a change the server keeps no token for; `text` is what a refused Undo can still put in the reply box. */
+/** `send` undoes a change the server keeps no token for; `text` is what a refused Undo can still put in the reply box of `session`. */
 function offerUndo(sessionId, change) {
   dropUndo();
-  const undo = { ...change, sessionId, title: rows().find((row) => row.id === sessionId)?.title, until: Date.now() + UNDO_TOKEN_MS };
+  const undo = { ...change, sessionId, title: (rows().find((row) => row.id === sessionId) ?? change.session)?.title, until: Date.now() + UNDO_TOKEN_MS };
   state.undo = undo;
   undoTimer = setTimeout(() => { dropUndo(); render(); }, UNDO_TOKEN_MS);
   return { kind: "accepted", text: undo.label, undo: undo.token };
@@ -1222,15 +1241,16 @@ async function undoLast() {
   // Not a session path: the token names the change.
   const answer = await (undo.send ? undo.send() : post("/api/undo", { token: undo.token }));
   state.pending.delete(undo.sessionId);
-  const receipt = answer.kind === "accepted" ? { kind: "accepted", text: undo.undone } : { ...receiptOf(answer), ...(answer.kind === "rejected" && undo.text ? { put: undo.text, conversation: undo.conversation } : {}) };
+  const receipt = answer.kind === "accepted" ? { kind: "accepted", text: undo.undone } : { ...receiptOf(answer), ...(answer.kind === "rejected" && undo.text ? { put: undo.text, session: undo.session } : {}) };
   // An undone Mark read brings the request back.
   if (answer.kind === "accepted") for (const key of state.spent) if (key.startsWith(`${undo.sessionId}:`)) state.spent.delete(key);
   state.receipts.set(undo.sessionId, receipt);
   render();
   // `z` and the palette reach a change on another session: the short line names it, as its dock is not in view.
-  if (viewKey() !== undo.sessionId) showStatus(`${undo.title} · ${receipt.text}`);
+  const here = viewKey() === viewOf(undo.session ?? { id: undo.sessionId });
+  if (!here) showStatus(`${undo.title} · ${receipt.text}`);
   else announce(`Receipt: ${receipt.text}`);
-  if (viewKey() === undo.sessionId) void loadDetail();
+  if (here) void loadDetail();
   return answer.kind;
 }
 
@@ -1257,13 +1277,13 @@ function receiptLine(sessionId, named = false, next) {
   if (!receipt) return undefined;
   // An undoable change reads "<what happened> · Undo" while its token is fresh.
   const undo = receipt.undo && state.undo?.token === receipt.undo ? state.undo : undefined;
-  const session = rows().find((row) => row.id === sessionId);
+  const session = rows().find((row) => row.id === sessionId) ?? receipt.session;
   const title = named && session?.title;
   // Not a live region: the page's announcer speaks each receipt once.
   return h("div", { class: `receipt ${receipt.kind}` }, title && `${title} · `, receipt.text, next && ` · Next: ${next.title}`,
     undo && [" · ", h("button", { class: "link-btn undo-key", type: "button", "data-focus": `undo:${sessionId}`, onclick: () => undoLast() }, "Undo")],
     // Never into the draft of another conversation that took this session's place.
-    receipt.put && session && draftKey(session) === receipt.conversation && [" · ", h("button", { class: "link-btn undo-key", type: "button", onclick: () => {
+    receipt.put && draftKey(session) === draftKey(receipt.session) && [" · ", h("button", { class: "link-btn undo-key", type: "button", onclick: () => {
       state.receipts.set(sessionId, { kind: "accepted", text: "In the reply box · Nothing was sent" });
       putInReply(session, receipt.put);
       render();
@@ -2708,10 +2728,10 @@ function composer(session, interaction, blocked, keys) {
   let busy = interaction?.messageDelivery === "busy";
   const key = draftKey(session);
   // Read live, so a new step or skill list never rebuilds the box under the user's edit.
-  const live = () => state.detail?.id === session.id ? state.detail.data?.interaction : state.paneDetail?.data?.session.id === session.id ? state.paneDetail.data.interaction : undefined;
+  const live = () => state.detail?.id === viewOf(session) ? state.detail.data?.interaction : state.paneDetail?.data?.session.id === session.id ? state.paneDetail.data.interaction : undefined;
   const skills = () => live()?.skills ?? [];
   // A loaded skill of the same name wins, as it does when sent.
-  const commands = () => busy ? skills() : [...skills(), ...PI_COMMANDS.filter((command) => !skills().some((skill) => skill.name === command.name))];
+  const commands = () => busy ? skills() : [...skills(), ...PI_COMMANDS.filter((command) => !(session.parentId && command.name === "reload") && !skills().some((skill) => skill.name === command.name))];
   // Messages, not a form: without this, iOS offers saved contact details such as a phone number.
   // The completion highlight, a list closed with Esc until the text changes, and a step pick moved with the arrows.
   let match = 0;
@@ -2763,14 +2783,16 @@ function composer(session, interaction, blocked, keys) {
     textChanged();
     box.setSelectionRange(0, 0);
   };
-  const shownChat = () => state.chat?.id === session.id && state.chat.piSessionId === session.piSessionId ? state.chat : undefined;
+  const shownChat = () => chatOf(session);
+  /** The conversation this box writes to; the routes refuse the read of any other. */
+  const bound = session.parentId ? new URLSearchParams(target(session)) : `expectedPi=${encodeURIComponent(session.piSessionId)}`;
   /** The newest messages of the live branch; a transcript on screen gives those it holds once the bridge confirms it. */
   const newestHistory = async () => {
     const chat = shownChat();
     const seen = chat?.branchId;
     const held = chat?.revision === undefined ? undefined : { ...chat, following: true };
-    const { session: row, conversation } = await getJson(`/api/sessions/${session.id}?expectedPi=${encodeURIComponent(session.piSessionId)}${held ? `&since=${encodeURIComponent(`${held.branchId}:${held.revision}`)}` : ""}`);
-    if (!conversation || row.instanceId !== session.instanceId) return undefined;
+    const { session: row, conversation } = await getJson(`${apiOf(session)}?${bound}${held ? `&since=${encodeURIComponent(`${held.branchId}:${held.revision}`)}` : ""}`);
+    if (!conversation || row.piSessionId !== session.piSessionId || row.instanceId !== session.instanceId) return undefined;
     if (held && !conversation.unchanged) acceptPage(held, conversation);
     return { ...promptHistory(held ?? conversation), seen };
   };
@@ -2785,7 +2807,7 @@ function composer(session, interaction, blocked, keys) {
       const history = recall?.history ?? await newestHistory();
       if (!history) return;
       await readBack(history, () => wanted() ? from + want.steps + 1 : 0, ({ before, branchId }) =>
-        getJson(`/api/sessions/${session.id}/conversation?before=${encodeURIComponent(before)}&branch=${encodeURIComponent(branchId)}&expectedPi=${encodeURIComponent(session.piSessionId)}`));
+        getJson(`${apiOf(session)}/conversation?before=${encodeURIComponent(before)}&branch=${encodeURIComponent(branchId)}&${bound}`));
       const at = Math.min(from + want.steps, history.texts.length - 1);
       if (wanted() && at > from && !leftBranch(history)) showRecall(history, at, "start");
     } catch (error) {
@@ -2907,7 +2929,7 @@ function composer(session, interaction, blocked, keys) {
     const wire = toSkillCommand(text, skills());
     // Pi runs a slash command, and records a skill expanded, not as typed, so only the receipt reports those.
     const reply = (delivery === "send" && text.startsWith("/")) || wire !== text || text.startsWith("/skill:") ? undefined : { localId: localId += 1, text, delivery, status: "sending" };
-    if (reply && state.chat?.id === session.id) {
+    if (reply && state.chat?.id === viewOf(session)) {
       state.sent = [...state.sent, reply];
       state.chat.following = true;
     }
@@ -3985,13 +4007,13 @@ const summaryChevron = () => h("span", { class: "ro-chev", "aria-hidden": "true"
 function renderDetail() {
   // A snapshot can land after the address changed and before its `hashchange` runs: the detail held is then the last screen's.
   const detail = state.detail?.id === viewKey() ? state.detail : undefined;
-  // A subagent's view: read only, under its parent, which the band names.
+  // A subagent's page, under its parent, which the band names.
   const parent = childRoute() ? detail?.data?.parent : undefined;
   // The list snapshot is fresher than the last detail fetch for everything it carries.
   const session = detail?.data && (parent ? detail.data.session : openRow() ?? detail.data.session);
   // The readout is synced inside the band after it: a reading never rebuilds the band, the transcript or the composer.
-  const context = session && [session.ticketId, session.branch && `${nerd.worktree} ${session.branch}`, session.subtitle, parent && session.group].filter(Boolean).join(" · ");
-  const project = parent ? "" : session?.group;
+  const context = session && [session.ticketId, session.branch && `${nerd.worktree} ${session.branch}`, session.subtitle].filter(Boolean).join(" · ");
+  const project = (parent ?? session)?.group;
   const head = session && [project, session.title, parent?.title];
   const band = ["band", JSON.stringify([state.stale, state.stale ? ageSince(state.snapshotAt) : "", head, roomy.matches, sideOff, pad.matches]), () => h("header", { class: "band chat-band" },
     // The list's own band hides it; this one brings it back.
@@ -3999,13 +4021,13 @@ function renderDetail() {
       // The whole identity opens the card, as a chat's header opens its info.
       session ? h(parent ? "div" : "button", parent ? { class: "band-id" } : { class: "band-id", type: "button", "aria-label": `${[project, session.title].filter(Boolean).join(", ")}, session card`, onclick: () => toggleSummary(detail.id) },
         project && h("span", { class: "band-project", title: project }, project),
-        h("span", { class: "band-name-row" }, parent && h("span", { class: "crumb" }, h("span", { class: "crumb-name" }, parent.title), h("span", { class: "crumb-sep" }, " /")),
-          h("span", { class: "band-name", title: session.title }, session.title), !parent && h("span", { class: "intro" }), !parent && pad.matches && summaryChevron()),
-        parent && h("span", { class: "intro" }))
+        h("span", { class: "band-name-row" }, h("span", { class: "band-name", title: session.title }, session.title),
+          parent && h("span", { class: "crumb" }, "Subagent of ", h("a", { class: "crumb-name", href: `#/s/${parent.id}`, title: parent.title, onclick: openParent }, parent.title)),
+          h("span", { class: "intro" }), !parent && pad.matches && summaryChevron()))
         : h("span", { class: "band-fill" }),
       session && !parent && h("button", { class: "link-btn all-actions", type: "button", "data-focus": "chat-actions", onclick: () => openPalette() }, "Actions"),
       // Synced in place: a request elsewhere never rebuilds the band under a press.
-      h("span", { class: "next-slot" }),
+      h("span", { class: "next-slot" }), parent && h("span", { class: "step-slot" }),
       searchKey()),
     staleBanner(),
     session && h("div", { class: parent ? "readout preview-readout" : "readout" }))];
@@ -4014,7 +4036,8 @@ function renderDetail() {
     // A snapshot can render before the route's first read starts, with no detail and no failure yet.
     const fail = detail && state.readFail?.id === detail.id ? state.readFail.text : "";
     sync(app, [band, ["empty", JSON.stringify([detail?.missing, fail]), () => h("main", { class: "detail" },
-      fail ? readState(detail.id)[2]() : h("p", { class: "empty" }, detail?.missing ? childRoute() ? "This subagent is no longer listed." : "This session is no longer in the inbox." : "Loading…"))]]);
+      fail ? readState(detail.id)[2]() : h("p", { class: "empty" }, detail?.missing ? childRoute() ? "This subagent is no longer listed." : "This session is no longer in the inbox." : "Loading…"),
+      detail?.missing && childRoute() && unsentPart(childRoute())[2]?.())]]);
     renderCardSheet();
     return;
   }
@@ -4031,14 +4054,21 @@ function renderDetail() {
   const intro = header.querySelector(".intro");
   if (intro.textContent !== context) { intro.textContent = context; intro.title = context.replace(`${nerd.worktree} `, ""); }
   const { unavailable } = detail.data;
-  // A subagent's view has no form; a parent's questionnaires only from a read of the conversation and bridge on screen.
-  let interaction = parent ? detail.data.interaction : answerable(session, detail.data);
+  // Questionnaires only from a read of the conversation and bridge on screen.
+  let interaction = answerable(session, detail.data);
   // The state and the conversation are two reads: a question whose answer is already loaded is no longer open.
   const answered = new Set((state.chat?.id === detail.id ? state.chat.items : []).flatMap((item) => item.exchange ? [item.toolCallId] : []));
   if (interaction?.pending?.some((pending) => answered.has(pending.toolCallId))) interaction = { ...interaction, settling: true, pending: interaction.pending.filter((pending) => !answered.has(pending.toolCallId)) };
   const others = requestRows().filter((row) => row.id !== route()).length;
   sync(header.querySelector(".next-slot"), [nextRequestPart(pad.matches && others)]);
-  if (parent) syncStatusLine(header.querySelector(".readout"), session, detail.data.card);
+  // Pi waits for the reader: here with a form, or with a prompt only Pi can answer.
+  const asks = Boolean(parent && interaction && (interaction.pending.length || interaction.answerUnavailable));
+  if (parent) {
+    const { place } = detail.data.card.helper;
+    sync(header.querySelector(".step-slot"), [["step", JSON.stringify([parent.id, place]), place.of > 1 && (() => h("span", { class: "helper-step" }, helperStep(parent.id, place.previous, "Previous subagent", "back"),
+      h("span", { class: "count", "aria-label": `Subagent ${place.at} of ${place.of}` }, `${place.at}/${place.of}`), helperStep(parent.id, place.next, "Next subagent", "right")))]]);
+    syncStatusLine(header.querySelector(".readout"), session, detail.data.card, { asking: asks, writable: true });
+  }
   else syncReadout(header.querySelector(".readout"), session, detail.data.card, detail.id, true, showsForm(session, interaction), others);
   const placed = placedCard();
   if (placed) syncCard(placed, "place");
@@ -4047,7 +4077,6 @@ function renderDetail() {
   const read1 = state.chat?.id === detail.id ? state.chat : undefined;
   // A helper's transcript shows under its fold.
   const chat = parent && !helperFolds(detail.id).has("conversation") ? undefined : read1;
-  // A subagent's view has nothing to answer: its request shows on the parent.
   const open = session.canInteract && !unavailable;
   // Skills, steps and Next come from the last detail read: wait for a fresh one when the live list names another target.
   const read = detail.data.session;
@@ -4152,9 +4181,9 @@ function renderDetail() {
       }
     }
   }
-  // A subagent's view has nothing to answer: its request shows on the parent. The footer reads the reply that ends the transcript.
+  // The footer reads the reply that ends the transcript.
   const last = shown.at(-1);
-  const request = parent ? undefined : requestBlock(session, interaction, detail.data.card,
+  const request = parent ? asks && helperRequest(session, interaction, detail.data.card, blocked) : requestBlock(session, interaction, detail.data.card,
     { reply: last?.role === "assistant" && !last.interim ? last : undefined, canRead: session.unread && !writing, blocked });
   // Mark read under an answer that was written on screen: the page stays where it is, and the row is a short scroll away.
   body.hubStill = request?.tone === "read" && !body.hubParts?.has("request") && Boolean(last) && chat.adopted.has(last.id);
@@ -4164,7 +4193,10 @@ function renderDetail() {
   const held = heldWords(body);
   const sent = chat ? state.sent : [];
   const local = (reply) => [`l:${reply.localId}`, reply.status, () => localTurn(reply)];
+  const requestPart = ["request", request ? request.tone : "", request && (() => h("section", { class: `block ${request.tone}` }))];
   sync(body, [
+    // On a subagent's page a question comes first, as on a preview: its conversation is folded.
+    ...(parent ? [requestPart] : []),
     ["helper", "helper", parent && (() => h("section", { class: "preview-body helper-page", "aria-label": "Overview" }))],
     ["earlier", String(state.earlier), chat?.before && !unavailable && !(parent && session.status === "stopped") && !startKey && (() => h("button", { class: "btn earlier", type: "button", disabled: state.earlier, onclick: () => loadEarlier() }, "Earlier messages"))],
     ...turns,
@@ -4172,14 +4204,15 @@ function renderDetail() {
     ...sent.filter((reply) => reply.delivery === "send").map(local),
     // Where the agent is: after what it answers, before what waits.
     ["live", JSON.stringify(now), now && !lineLive && (() => h("div", { class: "turn-line live-line" }, liveFace(now)))],
-    ...(parent ? [] : waitingParts(session, chat, sent.filter((reply) => reply.delivery !== "send"))),
+    // With its conversation folded, a subagent's page lists them in its overview.
+    ...(parent && !chat ? [] : waitingParts(session, chat, sent.filter((reply) => reply.delivery !== "send"))),
     ["queued-more", chat?.queuedMore, chat?.queuedMore && (() => h("p", { class: "turn-state queued-more" }, `${chat.queuedMore} more waiting`))],
-    ["request", request ? request.tone : "", request && (() => h("section", { class: `block ${request.tone}` }))],
+    ...(parent ? [] : [requestPart]),
     readState(detail.id),
   ]);
   if (writing) writeLive(body.hubParts.get(`t:${writing.id}`).el, writing);
   updateWaitEditors(body);
-  if (parent) syncHelper(body.hubParts.get("helper").el, session, detail.data, read1);
+  if (parent) syncHelper(body.hubParts.get("helper").el, session, { ...detail.data, interaction }, read1, asks);
   for (const line of lines) {
     syncFold(body.hubParts.get(line.part).el, { chat, ...line });
     if (!line.calls || !line.open) continue;
@@ -4196,20 +4229,21 @@ function renderDetail() {
     body.querySelector(".block .option input")?.focus();
   }
   if (parent) {
-    const { place } = detail.data.card.helper;
-    // Read only: no composer, chips or lifecycle; the strip where a reply box would go leads on.
-    sync(dock, [
+    if (open) syncSessionDock(dock, body, session, { chat, interaction, open, blocked });
+    // Ended, or not to be written to: the strip where the reply box would go leads on.
+    else sync(dock, [
       pillPart(chat),
-      ["readonly", JSON.stringify([parent.id, place]), () => h("div", { class: "readonly" },
-        place.of > 1 && h("span", { class: "helper-step" }, helperStep(parent.id, place.previous, "Previous subagent", "back"),
-          h("span", { class: "count", "aria-label": `Subagent ${place.at} of ${place.of}` }, `${place.at}/${place.of}`), helperStep(parent.id, place.next, "Next subagent", "right")),
+      ["receipt", receiptKey(session.id), state.receipts.has(session.id) && (() => receiptLine(session.id))],
+      unsentPart(session.id),
+      ["readonly", JSON.stringify([parent.id, detail.data.readOnly]), () => h("div", { class: "readonly" },
+        detail.data.readOnly && h("span", { class: "grow" }, "Read only. Run /reload in Pi to write from here."),
         h("button", { class: "btn", type: "button", onclick: (event) => { stampOpen(route()); openParent(event); } }, "Open parent"))],
     ]);
     if (state.helperFocus) {
       const side = state.helperFocus;
       state.helperFocus = undefined;
       // At either end the key that got here is off: the other one takes over.
-      if (document.activeElement === document.body) (dock.querySelector(`[data-focus="helper:${side}"]:not(:disabled)`) ?? dock.querySelector(".helper-step button:not(:disabled)"))?.focus({ preventScroll: true });
+      if (document.activeElement === document.body) (header.querySelector(`[data-focus="helper:${side}"]:not(:disabled)`) ?? header.querySelector(".helper-step button:not(:disabled)"))?.focus({ preventScroll: true });
     }
     followTranscript(body);
     renderCardSheet();
@@ -4266,6 +4300,7 @@ function syncSessionDock(dock, body, session, { chat, interaction, unavailable, 
       : h("p", { class: "notice" }, session.status === "starting" ? "Session is starting…" : `${unavailable ?? "Session is not running"}. Open it in the terminal dashboard.`))],
     ["form", "form", () => h("div", { class: "dock-form" })],
     chat ? editRows(session) : ["edits", "", undefined],
+    session.parentId ? unsentPart(session.id, session, interaction?.pending) : ["unsent", "", undefined],
     edit ? ["composer", edit, () => editComposer(session.id, edit)] : ["composer", `${draftKey(session)}:${session.instanceId}`, open && (() => composer(session, interaction, blocked, strip))],
   ]);
   if (edit) dock.hubParts.get("composer").el.hubEdit();
@@ -4756,7 +4791,7 @@ function popPanel(className, label, onClose) {
 async function heldText({ session, id }) {
   try {
     const query = new URLSearchParams({ piSessionId: session.piSessionId ?? "", instanceId: session.instanceId ?? "", message: id });
-    const response = await fetch(`/api/sessions/${session.id}/queued?${query}`, { signal: AbortSignal.timeout(WRITE_TIMEOUT_MS) });
+    const response = await fetch(`${apiOf(session)}/queued?${query}`, { signal: AbortSignal.timeout(WRITE_TIMEOUT_MS) });
     const data = await response.json().catch(() => ({}));
     return response.ok ? { text: data.text } : response.status === 409 ? { gone: data.error } : {};
   } catch { return {}; }
@@ -4789,7 +4824,7 @@ async function askGone(edit) {
 
 async function editWaiting(session, message) {
   if (state.waitEdits.has(message.id)) return;
-  const edit = { id: message.id, key: draftKey(session), session: { id: session.id, ...target(session) }, images: message.images };
+  const edit = { id: message.id, key: draftKey(session), session: bindingOf(session), images: message.images };
   const { text, gone } = await heldText(edit);
   if (text === undefined) { showStatus(gone ?? "Could not open the message \u00b7 Try again"); return; }
   if (state.waitEdits.has(message.id)) return;
@@ -4809,7 +4844,7 @@ async function saveWaiting(edit) {
   if (!edit.text.trim()) { edit.error = "A message needs words \u00b7 Delete removes it"; render(false); return; }
   if (edit.text === edit.original) { closeWaitEdit(edit); return; }
   const { session, id } = edit;
-  const skills = state.detail?.id === session.id ? state.detail.data?.interaction?.skills : undefined;
+  const skills = state.detail?.id === viewOf(session) ? state.detail.data?.interaction?.skills : undefined;
   const text = edit.images ? edit.text : toSkillCommand(edit.text, skills ?? []);
   edit.saving = true;
   edit.error = undefined;
@@ -4885,8 +4920,8 @@ function openWaitMenu(session, message, key) {
     item("Delete", () => void write(session, "queued", changeWaiting(session, message.id, { change: "delete" }), undefined, { onAccepted: ({ text }) => {
       state.sent = state.sent.filter((entry) => entry.message !== message.id);
       state.waitEdits.delete(message.id);
-      return offerUndo(session.id, { token: `wait:${message.id}`, label: "Message deleted", undone: "Message waits again", text, conversation: draftKey(session),
-        send: () => post(`/api/sessions/${session.id}/queued`, changeWaiting(session, message.id, { change: "restore" })) });
+      return offerUndo(session.id, { token: `wait:${message.id}`, label: "Message deleted", undone: "Message waits again", text, session: { ...bindingOf(session), title: session.title },
+        send: () => post(`${apiOf(session)}/queued`, changeWaiting(session, message.id, { change: "restore" })) });
     } })),
   ];
   if (entry.host === "pop") {
@@ -4931,8 +4966,7 @@ function modelPart(session, card, writable) {
 /** Open the panel for the displayed conversation and read its model list; nothing is cached. */
 async function openModels(session) {
   if (!route()) holdPane(session);
-  const shown = { id: session.id, piSessionId: session.piSessionId, instanceId: session.instanceId };
-  const entry = { ...shown, host: panelHost(), filter: "", all: false };
+  const entry = { ...bindingOf(session), host: panelHost(), filter: "", all: false };
   state.models = entry;
   if (entry.host === "pop") {
     placeModelPop();
@@ -4943,7 +4977,7 @@ async function openModels(session) {
   }
   renderModels();
   try {
-    const data = await getJson(`/api/sessions/${session.id}/models?piSessionId=${encodeURIComponent(session.piSessionId ?? "")}&instanceId=${encodeURIComponent(session.instanceId ?? "")}`);
+    const data = await getJson(`${apiOf(session)}/models?piSessionId=${encodeURIComponent(session.piSessionId ?? "")}&instanceId=${encodeURIComponent(session.instanceId ?? "")}`);
     if (state.models !== entry) return;
     entry.data = data;
     const current = data.models.find((model) => model.provider === data.current?.provider && model.id === data.current?.id) ?? data.models[0];
@@ -5025,7 +5059,7 @@ async function applyModel(entry) {
   if (!changed || state.pending.has(entry.id) || state.stale || !shownModels(entry).some((model) => sameModel(model, chosen))) return;
   entry.sent = true;
   // One write; the readout changes from the next heartbeat, never here. The receipt names the full model id.
-  const sent = await write({ id: entry.id }, "model", { piSessionId: entry.piSessionId, instanceId: entry.instanceId, provider: chosen.provider, model: chosen.id, thinking: level }, [chosen.id, level].filter(Boolean).join(" · "));
+  const sent = await write(bindingOf(entry), "model", { ...target(entry), provider: chosen.provider, model: chosen.id, thinking: level }, [chosen.id, level].filter(Boolean).join(" · "));
   if (sent === "accepted" && state.models === entry) closeModels();
   else renderModels();
 }
@@ -5068,7 +5102,7 @@ function renderModels() {
   const pane = paneRequest();
   const detail = pane ? state.paneDetail : state.detail;
   const live = pane ?? (previewRoute() ? openRow() : detail?.data?.session);
-  if ((route() ?? pane?.id) !== entry.id || !live?.canInteract || live.piSessionId !== entry.piSessionId || live.instanceId !== entry.instanceId) { closeModels(); return; }
+  if ((viewKey() ?? pane?.id) !== viewOf(entry) || !live?.canInteract || live.piSessionId !== entry.piSessionId || live.instanceId !== entry.instanceId) { closeModels(); return; }
   if (entry.host === "sheet" && !entry.open?.()) { state.models = undefined; return; }
   // Across the tablet step the panel's host changes: close rather than leave a popover on a phone or a sheet on a tablet.
   if (entry.host !== panelHost()) { closeModels(); return; }
@@ -5149,6 +5183,37 @@ function toggleHelperFold(name) {
   render(false);
 }
 
+/** A subagent's own question, without the parts that act on a session: Mark read, Later and its fleet request. */
+function helperRequest(session, interaction, card, blocked) {
+  const own = { ...session, attention: undefined, snooze: undefined };
+  const { parts } = interaction.pending.length ? requestBlock(own, interaction, card, { blocked, preview: true }) : { parts: [["unavailable", interaction.answerUnavailable, () => h("p", { class: "notice" }, `${interaction.answerUnavailable}.`)]] };
+  return { tone: "request", parts };
+}
+
+/**
+ * What the reader wrote for a subagent and no field here holds any more: its end, a replaced conversation, a question that
+ * closed or its leaving the list turns drafts, answers and changed waiting messages into text to copy. `session` and its
+ * `pending` questions are those the page still has fields for. Nothing sends this text, and a lost answer can leave a
+ * message here that did arrive, so its words never say it was not sent.
+ */
+function unsentTexts(id, session, pending = []) {
+  const shown = session ? [draftKey(session), ...pending.map((request) => formKey(session, request))] : [];
+  const lost = (key) => key.startsWith(`${id}:`) && !shown.includes(key);
+  const saved = tabStore((store) => Object.keys(store)) ?? [];
+  const keys = (held, prefix) => [...new Set([...held.keys(), ...saved.filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length))])].filter(lost);
+  const answers = (key) => state.forms.get(key) ?? tabStore((store) => JSON.parse(store.getItem(FORM_STORE + key) ?? "null")) ?? [];
+  return [
+    ...keys(state.drafts, DRAFT_STORE).map((key) => ["Your message", draftOf(key)]),
+    ...keys(state.forms, FORM_STORE).flatMap((key) => answers(key).flatMap((entry) => [["Your answer", entry.text], ["Your note", entry.notes]])),
+    ...[...state.waitEdits.values()].filter((edit) => lost(edit.key) && edit.text !== edit.original).map((edit) => ["Your changed message", edit.text]),
+  ].filter(([, text]) => text?.trim());
+}
+const unsentPart = (id, session, pending) => {
+  const texts = unsentTexts(id, session, pending);
+  return ["unsent", JSON.stringify(texts), texts.length ? () => h("section", { class: "unsent", "aria-label": "Your text" }, texts.map(([name, text]) => h("div", {},
+    h("p", { class: "said-meta" }, `${name} stays here`, " ", copyKey(name.toLowerCase(), text)), h("p", { class: "pre" }, text)))) : undefined];
+};
+
 /** How a helper's run ended, or for how long it works: `Finished 14:02, took 5m`. */
 function helperTime({ run, ended }) {
   const took = run?.until !== undefined && runTime(run.since, run.until);
@@ -5159,10 +5224,10 @@ function helperTime({ run, ended }) {
 
 /**
  * A helper's page above its transcript, in the preview's look. While it works: its task, its latest words, the call in
- * flight. Once its run is over: how it ended when it failed or was stopped, then its answer in full. The rest folds.
+ * flight, and what waits for it. Once its run is over: how it ended when it failed or was stopped, then its answer in full. The rest folds.
  */
-function syncHelper(root, session, data, chat) {
-  const { card, result, unavailable } = data;
+function syncHelper(root, session, data, chat, asks) {
+  const { card, result, unavailable, interaction } = data;
   const { helper } = card;
   const id = viewKey();
   const memo = cardMemo(id);
@@ -5172,9 +5237,15 @@ function syncHelper(root, session, data, chat) {
   const broken = ended === "failed" || ended === "stopped" || session.status === "error";
   // Saved, else what ended the conversation this page holds.
   const answer = live ? undefined : result?.text !== undefined ? result : chat?.answer && { text: chat.answer.text, at: chat.answer.at, said: true };
-  const words = live ? chat?.writes ?? chat?.words : undefined;
+  // Its bridge's words, with their time and count; an older one leaves the transcript's.
+  const said = !answer && interaction?.lastMessage ? interaction : undefined;
+  const words = live && !said ? chat?.writes ?? chat?.words : undefined;
+  if (memo.earlier && !(said?.turn?.branchId === memo.earlier.turn.branchId && said.turn.user === memo.earlier.turn.user)) memo.earlier = undefined;
+  // With its conversation open they stand there, where they will be recorded.
+  const waiting = waitingField(session, interaction?.queued, memo, []);
   const running = card.running;
-  const now = !live || running ? undefined : session.work?.compacting || session.compacting ? "Compacting\u2026" : chat?.writes ? "Writing\u2026" : chat ? "Waiting for the model" : undefined;
+  const now = !live || running || asks ? undefined : session.work?.compacting || session.compacting ? "Compacting\u2026" : chat?.writes || interaction?.writing ? "Writing\u2026" : chat ? "Waiting for the model" : undefined;
+  const nowLines = live || session.wait ? nowParts(session, { call: running, callText: running?.detail, now, step: card.step && stepWords(card.step) }, memo) : [];
   const used = [helper.spend?.cost !== undefined && dollars(helper.spend.cost), helper.spend?.tokens !== undefined && `${tokenCount(helper.spend.tokens)} tokens`].filter(Boolean).join(", ");
   const place = whereField(session, card);
   const details = [
@@ -5190,11 +5261,9 @@ function syncHelper(root, session, data, chat) {
     data.details && cardField("Status", detailsLine(data.details)),
   ].filter(Boolean);
   const facts = [
-    ["running", JSON.stringify(running), running && (() => cardField("Running", runningCall(running, running.detail, memo)))],
-    ["wait", JSON.stringify(session.wait), session.wait && (() => cardField("Now", waitFact(session.wait)))],
-    ["now", now, now && (() => cardField("Now", now))],
+    ["now", true, nowLines.length > 0 && (() => cardField("Now"))],
     ["doing", card.doing, live && card.doing && (() => cardField("Doing", card.doing))],
-    ["step", JSON.stringify(card.step), live && card.step && (() => cardField("Step", `${card.step.at} of ${card.step.of}: ${card.step.label}${card.step.done ? ", complete" : ""}`))],
+    ...(folds.has("conversation") ? [] : [waiting.part]),
   ].filter(([, , build]) => build);
   const keys = [
     ["task", "Task", !live && helper.task],
@@ -5207,6 +5276,7 @@ function syncHelper(root, session, data, chat) {
       h("p", { class: ended === "stopped" ? "preview-headline" : "preview-headline fault" }, helperTime(helper) ?? "Failed"), card.error && h("p", { class: "pre preview-copy preview-fault" }, card.error)))],
     ["task", JSON.stringify([helper.task, memo.task]), live && helper.task && (() => taskField(helper.task, memo))],
     ["said", true, words && (() => saidSection(memo))],
+    ["agent", true, said && (() => cardField("Agent", h("div", { class: "agent-said" })))],
     ["answer", JSON.stringify([answer?.at, answer?.final, answer?.text]), answer && (() => savedAnswer(answer))],
     ["none", unavailable ?? "", unavailable && !answer && (() => h("p", { class: "notice" }, unavailable))],
     ["facts", true, facts.length > 0 && (() => h("section", { class: "preview-facts", "aria-label": "Facts" }))],
@@ -5216,7 +5286,13 @@ function syncHelper(root, session, data, chat) {
   ]);
   const part = (name) => root.hubParts.get(name)?.el;
   if (part("said")) showSaid(part("said"), words, Boolean(chat.writes), true);
-  if (part("facts")) sync(part("facts"), facts);
+  if (part("agent")) syncAgent(part("agent").querySelector(".agent-said"), session, memo, said, true);
+  if (part("facts")) {
+    sync(part("facts"), facts);
+    const line = part("facts").hubParts.get("now")?.el.querySelector(".card-value");
+    if (line) sync(line, nowLines);
+    waiting.draw(part("facts"));
+  }
   if (part("folds")) {
     sync(part("folds"), keys.map(([name, label]) => [name, name, () => h("button", { class: `fold-key ${name}-key`, type: "button", ...(name === "conversation" ? {} : { "aria-controls": `fold-${name}` }), onclick: () => toggleHelperFold(name) }, label)]));
     for (const [name] of keys) part("folds").hubParts.get(name).el.setAttribute("aria-expanded", String(opened(name)));
@@ -5693,6 +5769,8 @@ function activateEvidence(token) {
 /** A direct key on the open session: the commands route decides, so the key and the palette never disagree. */
 let keyBusy = false;
 async function directKey(name) {
+  // A subagent's page has the reply key; every other one acts on a session.
+  if (name === "send" && childRoute() && !state.edit) { showComposer(childRoute())?.focus(); return; }
   const row = openRow();
   // A write in flight for this session holds its keys, also the ones that only open a step.
   if (!row || keyBusy || state.pending.has(row.id)) return;
@@ -6009,7 +6087,7 @@ function paletteItems(entry) {
   const undo = !entry.passive && entry.shown && entry.actions && liveUndo() ? [{ name: "web:undo", label: `Undo: ${state.undo.label}`, hint: "undo the last lifecycle, group or read change", key: "z", enabled: true }] : [];
   const actions = entry.shown ? [...listed, ...undo, ...commands.filter((action) => action.name === "delete")].filter((action) => hit(action.label, action.hint)).map((action) => ({
     group: "actions", id: `a:${action.name}:${action.index ?? ""}`, label: action.label, hint: action.hint, key: action.key, reason: action.enabled ? undefined : action.reason,
-    detail: action.name === "web:undo" && state.undo.sessionId !== entry.shown.id ? rows().find((row) => row.id === state.undo.sessionId)?.title : undefined,
+    detail: action.name === "web:undo" && state.undo.sessionId !== entry.shown.id ? state.undo.title : undefined,
     danger: action.name === "delete",
     run: () => runAction(action, entry.shown),
   })) : [];
@@ -6180,7 +6258,7 @@ const CONFIG_USAGE = "https://github.com/masta-g3/pi-agent-hub/blob/main/docs/CO
 function openView(view) {
   if (afterSheet(() => openView(view))) return;
   // A write in flight holds its conversation, as the direct keys do: its answer may open another screen.
-  if (route() && (keyBusy || state.pending.has(route()))) return;
+  if (route() && (keyBusy || state.pending.has(childRoute() ?? route()))) return;
   if (pageView() === view) { closeView(); return; }
   // On a phone a chosen card covers the board it came from.
   if (view === "board" && boardPick()) { leavePick(); return; }
@@ -6685,6 +6763,14 @@ function runningCall(call, full, memo, lead) {
   return h("div", {}, h("div", { class: "run-line" }, h("span", { class: "run-words" }, lead, h("span", { class: "live" }, call.text), " ", h("span", { class: "log-age", "data-at": String(call.at) }, ageShort(call.at))), key), text);
 }
 
+const stepWords = ({ at, of, label, done }) => `${at} of ${of}: ${label}${done ? ", complete" : ""}`;
+/** What a working session or subagent does, under its one Now label. */
+const nowParts = (session, { call, callText, now, step }, memo) => [
+  ["running", JSON.stringify([call, callText]), call && (() => runningCall(call, callText, memo, "Running "))],
+  ["words", JSON.stringify([session.wait, now]), (session.wait || now) && (() => h("span", {}, session.wait ? waitFact(session.wait) : now))],
+  ["step", step, step && (() => h("span", { class: "muted" }, `Step ${step}`))],
+].filter(([, , build]) => build);
+
 /** The agent's message as Markdown. While it works, about four lines and a key for the rest; `memo.said` keeps it open. */
 function saidSection(memo, label = "Latest message") {
   const text = h("div", { class: "preview-copy md" });
@@ -6736,20 +6822,20 @@ async function readEarlier(session, memo, words, older = false) {
   const { chat, turn } = earlier;
   Object.assign(earlier, { loading: true, error: undefined, older, seen: words.turn.messages });
   render(false);
-  const expected = `expectedPi=${encodeURIComponent(session.piSessionId)}`;
+  const expected = session.parentId ? new URLSearchParams(target(session)) : `expectedPi=${encodeURIComponent(session.piSessionId)}`;
   try {
     if (!older) {
-      const { session: row, conversation, unavailable } = await getJson(`/api/sessions/${session.id}?${expected}${chat.revision === undefined ? "" : `&since=${encodeURIComponent(`${chat.branchId}:${chat.revision}`)}`}`);
+      const { session: row, conversation, unavailable } = await getJson(`${apiOf(session)}?${expected}${chat.revision === undefined ? "" : `&since=${encodeURIComponent(`${chat.branchId}:${chat.revision}`)}`}`);
       if (memo.earlier !== earlier) return;
       if (!conversation) throw new Error(unavailable ?? "Session is not running");
-      if (row.instanceId !== session.instanceId || conversation.branchId !== turn.branchId) throw new Error("The conversation changed");
+      if (row.piSessionId !== session.piSessionId || row.instanceId !== session.instanceId || conversation.branchId !== turn.branchId) throw new Error("The conversation changed");
       if (!conversation.unchanged) acceptPage(chat, conversation);
     }
     // A page can hold tool calls alone, or only a newer turn: read on until this turn's latest is there and a message came
     // before it, or your own is reached.
     const { latest } = words.turn;
     for (const had = older ? earlierMessages(earlier, words).length : 0; earlierLeft(earlier) && (earlierMessages(earlier, words).length <= had || latest && !chat.items.some((item) => item.id === latest));) {
-      const page = await getJson(`/api/sessions/${session.id}/conversation?before=${encodeURIComponent(chat.before)}&branch=${encodeURIComponent(turn.branchId)}&${expected}`);
+      const page = await getJson(`${apiOf(session)}/conversation?before=${encodeURIComponent(chat.before)}&branch=${encodeURIComponent(turn.branchId)}&${expected}`);
       if (memo.earlier !== earlier) return;
       acceptPage(chat, page, true);
     }
@@ -6845,6 +6931,43 @@ function syncStatusLine(root, session, card, { interaction, asking, writable } =
   fitReadout(root);
 }
 
+/**
+ * The messages that wait in Pi, on a preview or a subagent's page: those that say more than `beside`, the rest under one
+ * key, each with its key while Hub holds it, and the open edits. `draw` fills the field once it stands in `root`.
+ */
+function waitingField(session, queued, memo, beside) {
+  const { edits, gone } = waitEditsOf(session, queued?.messages);
+  const { lines } = queuedLines(queued, beside);
+  const messages = queued?.messages ?? [];
+  // Keep an open editor even when the reader collapses the list.
+  for (const item of messages) if (edits.has(item.id) && !lines.includes(item)) lines.push(item);
+  const hidden = messages.length - lines.length;
+  if (!messages.length) memo.queueOpen = false;
+  const expanded = hidden > 0 && memo.queueOpen;
+  const more = queued?.more && `${queued.more} more not shown by Pi`;
+  const editLine = (edit) => [`e:${edit.id}`, true, () => h("li", {}, waitEditor(edit))];
+  const parts = [...gone.map(editLine), ...(expanded ? messages : lines).map((item, index) => edits.has(item.id) ? editLine(edits.get(item.id))
+    : [item.id ? `q:${item.id}` : `q:${index}`, JSON.stringify(item), () => h("li", { class: "queued-message" }, h("span", { class: "queued-text" }, item.text), h("span", { class: "muted" }, QUEUED_SENT[item.delivery]), item.id && waitKey(session, item))]),
+    ["toggle", true, hidden > 0 && (() => h("li", {}, h("button", { type: "button", class: "link-btn queue-toggle",
+      onpointerdown: (event) => event.preventDefault(), onclick: () => { memo.queueOpen = !memo.queueOpen; render(false); } })))],
+    ["more", more, more && (() => h("li", { class: "muted" }, more))]];
+  return {
+    part: ["queued", true, parts.some(([, , build]) => build) && (() => cardField("Queued", h("ul", { class: "preview-queued", "aria-label": "Waiting messages" })))],
+    draw(root) {
+      const list = root.querySelector(".preview-queued");
+      if (!list) return;
+      sync(list, parts);
+      const toggle = list.querySelector(".queue-toggle");
+      if (toggle) {
+        toggle.setAttribute("aria-expanded", String(Boolean(expanded)));
+        const label = expanded ? "Show fewer" : queuedRest(lines.length, hidden);
+        if (toggle.textContent !== label) toggle.textContent = label;
+      }
+      updateWaitEditors(list);
+    },
+  };
+}
+
 function syncPreview(root, session, data, { passive = false, error } = {}) {
   // The same conversation and bridge whose request just left (an answer, Mark read): its text stays until the fresh read,
   // without the request's form, and every control waits for that read. Any other change shows nothing of the old read.
@@ -6917,32 +7040,15 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const prompt = words.lastPrompt;
   const beside = [session.title, goal, card?.doing, headline ?? outcome, copy?.text, copy?.recommendation, ...(interaction?.pending ?? []).flatMap((request) => request.questions.map((item) => item.ask))];
   const showPrompt = prompt && !repeatsText(prompt, beside);
-  // Never kept through a failed read: a message that no longer waits must not stay.
-  const { edits, gone: goneEdits } = waitEditsOf(session, interaction?.queued?.messages);
-  const { lines } = queuedLines(interaction?.queued, [...beside, prompt, message]);
-  const messages = interaction?.queued?.messages ?? [];
-  // Keep an open editor even when the reader collapses the list.
-  for (const item of messages) if (edits.has(item.id) && !lines.includes(item)) lines.push(item);
   // What is unfolded lives with this body: another request or conversation starts closed.
   const memo = body.hubMemo ??= { folds: new Set() };
-  const hidden = messages.length - lines.length;
-  if (!messages.length) memo.queueOpen = false;
-  const expanded = hidden > 0 && memo.queueOpen;
-  const visible = expanded ? messages : lines;
-  const overflow = interaction?.queued?.more ?? 0;
-  const waitingMore = overflow && `${overflow} more not shown by Pi`;
-  const editLine = (edit) => [`e:${edit.id}`, true, () => h("li", {}, waitEditor(edit))];
-  const waitingLines = [...goneEdits.map(editLine), ...visible.map((item, index) => edits.has(item.id) ? editLine(edits.get(item.id))
-    : [item.id ? `q:${item.id}` : `q:${index}`, JSON.stringify(item), () => h("li", { class: "queued-message" }, h("span", { class: "queued-text" }, item.text), h("span", { class: "muted" }, QUEUED_SENT[item.delivery]), item.id && waitKey(session, item))]),
-    ["toggle", true, hidden > 0 && (() => h("li", {}, h("button", { type: "button", class: "link-btn queue-toggle",
-      onpointerdown: (event) => event.preventDefault(), onclick: () => { memo.queueOpen = !memo.queueOpen; render(false); } })))],
-    ["more", waitingMore, waitingMore && (() => h("li", { class: "muted" }, waitingMore))]];
+  // Never kept through a failed read: a message that no longer waits must not stay.
+  const waiting = waitingField(session, interaction?.queued, memo, [...beside, prompt, message]);
   const request = data && requestBlock(session, interaction, card, { canRead: session.unread, blocked, preview: true });
 
   const promptAt = ordinary || question ? words.lastPromptAt : undefined;
   const you = ["you", [showPrompt ? prompt : "", promptAt], showPrompt && (() => cardField("You",
     promptAt !== undefined && h("p", { class: "said-meta" }, agoSpan(promptAt)), h("span", { class: "prompt-text", title: prompt }, prompt)))];
-  const queuedPart = ["queued", true, waitingLines.some(([, , build]) => build) && (() => cardField("Queued", h("ul", { class: "preview-queued", "aria-label": "Waiting messages" })))];
   const list = !card?.run && card?.list;
   const progress = !card?.run && (list?.progress ?? session.progress);
   // A run's one ticket shows also once it is committed.
@@ -6959,12 +7065,8 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     : session.status === "running" && interaction ? "Waiting for the model" : undefined);
   // A parent whose turn ended waits for its subagents: the work goes on.
   const active = working || Boolean(session.wait);
-  const step = card?.step && `${card.step.at} of ${card.step.of}: ${card.step.label}${card.step.done ? ", complete" : ""}`;
-  const nowLines = [
-    ["running", JSON.stringify([call, callText]), working && call && (() => runningCall(call, callText, memo, "Running "))],
-    ["words", JSON.stringify([session.wait, now]), (session.wait || now) && (() => h("span", {}, session.wait ? waitFact(session.wait) : now))],
-    ["step", step, step && (() => h("span", { class: "muted" }, `Step ${step}`))],
-  ].filter(([, , build]) => active && build);
+  const step = card?.step && stepWords(card.step);
+  const nowLines = active ? nowParts(session, { call: working && call, callText, now, step }, memo) : [];
   const childWords = (child) => child.compacting ? "Compacting…" : child.doing ?? child.task ?? child.last;
   const progressFacts = [
     ["tasks", JSON.stringify([progress, item, session.steps?.length]), progress && (() => cardField("Tasks", h("span", { class: "list-head" }, meter(progress.completed, progress.total), h("span", { class: "count" }, taskCount(progress, session))), item && h("span", {}, item)))],
@@ -6994,14 +7096,14 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ["agent", true, message && (() => cardField("Agent", h("div", { class: "agent-said" })))],
     ...(outcomeBefore ? [] : [outcomePart]),
     ["now", true, nowLines.length > 0 && (() => cardField("Now"))],
-    ...progressFacts, queuedPart,
+    ...progressFacts, waiting.part,
   ];
   const goalFact = ["goal", goal, goal && (() => cardField("Goal", goal))];
   const artifact = attention?.artifact;
   const proof = session.evidence && !spentRequest(session) ? session.evidence : undefined;
-  const facts = (ordinary ? timeline() : question ? [queuedPart] : session.status === "error" ? [] : copy ? [
-    ["evidence", [artifact, proof?.token], artifact && (() => evidenceFact(session, proof))], goalFact, you, queuedPart,
-  ] : [...(headline ? [goalFact] : []), ...work(), you, queuedPart]).filter(([, , build]) => build);
+  const facts = (ordinary ? timeline() : question ? [waiting.part] : session.status === "error" ? [] : copy ? [
+    ["evidence", [artifact, proof?.token], artifact && (() => evidenceFact(session, proof))], goalFact, you, waiting.part,
+  ] : [...(headline ? [goalFact] : []), ...work(), you, waiting.part]).filter(([, , build]) => build);
 
   if (card?.run) facts.unshift(["run", true, () => h("section", { class: "preview-run", "aria-label": "Run" })]);
 
@@ -7077,17 +7179,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     if (fact("before")) syncAgent(fact("before").firstChild, session, memo.before ??= {}, { lastMessage: previous.text, lastMessageAt: previous.at }, true);
     if (fact("agent")) syncAgent(fact("agent").firstChild, session, memo, words, active);
     if (card?.run) syncTickets(part("facts").hubParts.get("run").el, session, card.run);
-    const list = part("facts").querySelector(".preview-queued");
-    if (list) {
-      sync(list, waitingLines);
-      const toggle = list.querySelector(".queue-toggle");
-      if (toggle) {
-        toggle.setAttribute("aria-expanded", String(Boolean(expanded)));
-        const label = expanded ? "Show fewer" : queuedRest(lines.length, hidden);
-        if (toggle.textContent !== label) toggle.textContent = label;
-      }
-      updateWaitEditors(list);
-    }
+    waiting.draw(part("facts"));
   }
   if (part("folds")) {
     sync(part("folds"), folds.map(([name]) => [name, name, () => foldKey(name)]));
@@ -8423,11 +8515,11 @@ document.addEventListener("keydown", (event) => {
     ...(onBoard() ? { h: () => stepLane(-1), l: () => stepLane(1) } : {}), "/": () => openPalette(), ":": () => openPalette(),
     // The open conversation's next or previous prompt, with a mouse or trackpad; touch has Jump to turn.
     J: () => { if (desk.matches) stepTurn(1); }, K: () => { if (desk.matches) stepTurn(-1); },
-    // A subagent's view is read only, as its band says; next request starts from its parent's screen.
+    // Not from a subagent's page: next request starts from its parent's screen.
     "]": () => { if (!childRoute()) openNextRequest(); },
     n: () => { if (!state.stale) void openNewSession(); },
     // The page's own Undo: the token it holds names the change, not the open session.
-    z: () => { if (state.undo && !childRoute()) void undoLast(); },
+    z: () => { if (state.undo && (!childRoute() || viewOf(state.undo.session ?? {}) === viewKey())) void undoLast(); },
     // With the summary open, `i` folds its Details, as the dashboard's `i`; otherwise it opens the summary.
     i: () => {
       if (!turnsShown()) return;

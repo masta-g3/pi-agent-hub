@@ -197,8 +197,8 @@ test("the bridge opens one call of the shown branch, also of a helper and past t
   // Quotes and line breaks double as JSON: the worst case for the frame.
   const worst = "\"\n".repeat(60_000);
   const branch = [says("a", [call("c", "bash", { command: worst })]), result("c", "bash", worst)];
-  for (const readOnly of [false, true]) {
-    const b = await bridge({ getBranch: () => branch, readOnly });
+  for (const subagent of [false, true]) {
+    const b = await bridge({ getBranch: () => branch, subagent });
     try {
       const { branchId } = await b.request({ kind: "read", tools: true }) as ConversationPage;
       const detail = await b.request({ kind: "tool", branchId, call: "a:0" }) as ToolDetail;

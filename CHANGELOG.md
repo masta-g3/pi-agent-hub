@@ -35,6 +35,7 @@ Use this section while developing. Move entries into a versioned section before 
 - Stay on the session after a reply in the web app. **Mark read** and answers still move on to the next request.
 - Show the agent's message while it writes it, in the web conversation and overview and on the dashboard's card. The text grows about once a second, and the finished message takes its place without moving the page. Reload running sessions to use it.
 - Show messages that wait while the agent works, on the web preview and conversation and on the dashboard's card, with when each is sent, also when typed in the terminal. Reload running sessions to use it.
+- Work with a running subagent on its web page as with a session: send, steer and queue messages, change what waits, stop its turn, change its model and answer its questions. Text you had not sent when it ends stays there to copy. Run `/reload` in running subagents to use it.
 - Read finished subagents: one that ended stays under its parent with how it ended and its last saved answer, on the dashboard (`c` or `Enter`) and the web. A subagent's card and web page also show its whole task, agent, model, run time, cost and latest calls, and the web steps to the next or previous helper. The whole task needs children started since the update.
 - A finished turn's closed line names its failed tool calls, Review diff says how many other files changed, and an answer form's keys work without focus in it.
 - Show your latest prompt as `YOU` on the selected card when it has rows to spare.

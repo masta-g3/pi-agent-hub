@@ -30,14 +30,14 @@
 
 ## Acceptance Criteria
 
-- [ ] A live subagent's page sends, steers and queues; shows, edits and removes waiting messages; stops the current turn; changes model and thinking level; and answers its questions, on phone and desktop.
-- [ ] The page says it is a subagent, links to its parent, and offers no rename, archive, restart, fork, delete or image input. The server refuses each of them for a subagent, whatever the page sends.
-- [ ] Every write names the exact subagent and running Pi that the page showed. A replaced or ended one is refused and nothing is delivered.
-- [ ] A finished subagent shows its saved answer and has no reply box. Text not yet sent stays on the page, can be copied, and is never sent by itself.
-- [ ] After a user stop, the subagent stays open and can be replied to. A stop while Pi waits to retry may count as a failure, which stays open until its idle limit.
-- [ ] A draft, queued message, stop, answer or model change on a subagent's page never reaches its parent or a sibling, and the reverse, also when the reader moves while a write is on its way.
-- [ ] A subagent whose Pi runs an older Hub extension keeps today's read-only page and says to reload.
-- [ ] Main sessions, the dashboard, tiers, counts and notifications do not change.
+- [x] A live subagent's page sends, steers and queues; shows, edits and removes waiting messages; stops the current turn; changes model and thinking level; and answers its questions, on phone and desktop.
+- [x] The page says it is a subagent, links to its parent, and offers no rename, archive, restart, fork, delete or image input. The server refuses each of them for a subagent, whatever the page sends.
+- [x] Every write names the exact subagent and running Pi that the page showed. A replaced or ended one is refused and nothing is delivered.
+- [x] A finished subagent shows its saved answer and has no reply box. Text not yet sent stays on the page, can be copied, and is never sent by itself.
+- [x] After a user stop, the subagent stays open and can be replied to. A stop while Pi waits to retry may count as a failure, which stays open until its idle limit.
+- [x] A draft, queued message, stop, answer or model change on a subagent's page never reaches its parent or a sibling, and the reverse, also when the reader moves while a write is on its way.
+- [x] A subagent whose Pi runs an older Hub extension keeps today's read-only page and says to reload.
+- [x] Main sessions, the dashboard, tiers, counts and notifications do not change.
 
 ## Reuse
 
@@ -76,19 +76,39 @@ These fit the approved rule (the parent sees the result, not that the user wrote
 ## Implementation Phases
 
 ### Phase 1: Bridge
-- [ ] Test and open the allowed kinds for a subagent, with every other kind still refused
-- [ ] Test the extension beside the producer's bootstrap: held messages, stop, model change, a one-shot that takes a queued message before it closes, and a late send while it closes
+- [x] Test and open the allowed kinds for a subagent, with every other kind still refused
+- [x] Test the extension beside the producer's bootstrap: held messages, stop, model change, a one-shot that takes a queued message before it closes, and a late send while it closes
 
 ### Phase 2: Web server
-- [ ] Test and add the subagent write routes over the shared handlers, with refusals for a replaced, ended or older one
-- [ ] Give the page the interaction facts it needs
+- [x] Test and add the subagent write routes over the shared handlers, with refusals for a replaced, ended or older one
+- [x] Give the page the interaction facts it needs
 
 ### Phase 3: Page
-- [ ] Write failing web checks first, with one that goes parent → subagent → sibling with three drafts and a write on its way; then reuse the composer, queue, stop, model panel and question form
-- [ ] Keep unsent text when the subagent ends, with Copy
-- [ ] Check 390 and 1440, light and dark
+- [x] Write failing web checks first, with one that goes parent → subagent → sibling with three drafts and a write on its way; then reuse the composer, queue, stop, model panel and question form
+- [x] Keep unsent text when the subagent ends, with Copy
+- [x] Check 390 and 1440, light and dark
 
 ### Phase 4: Close
-- [ ] Try it live in an isolated Pi with its own tmux socket: steer, stop, reply after stop, one-shot ending while text is unsent
-- [ ] Change the read-only rule in `AGENTS.md` and `docs/STRUCTURE.md`; update CHANGELOG, `docs/FEATURES.md` and `docs/WEB.md`
-- [ ] Run `npm test`, `npm run package:check` and the web checks, one at a time
+- [x] Try it live in an isolated Pi with its own tmux socket: steer, stop, reply after stop, one-shot ending while text is unsent
+- [x] Change the read-only rule in `AGENTS.md` and `docs/STRUCTURE.md`; update CHANGELOG, `docs/FEATURES.md` and `docs/WEB.md`
+- [x] Run `npm test`, `npm run package:check` and the web checks, one at a time
+
+## Execution notes
+
+- **Live try (2026-12-26, real Pi 1.12 and pi-tmux-subagents, scripted local model):** steer, queue, edit, stop, take back, reply after stop, stop in a retry (error, still open), question, model change, a queued message a one-shot takes before it closes, and a one-shot that ends while text is unsent. A sibling and the parent got nothing.
+- **Closing time:** a one-shot closed 55 to 85 ms after its run settled. All eight messages sent to its bridge 2 to 52 ms after settling were recorded and started a run, and all were reported as not confirmed, by the close itself. With keys held down in its terminal Pi drains for up to 1 s and it closed after 1.01 s: a message sent in the first 10 ms or so could then read as accepted. No event can replace the wait: the producer's `ctx.shutdown()` only sets a flag in Pi, extensions hear nothing before `session_shutdown`, and a closing Pi still records the message and starts a run for it.
+- **Changed from the plan:** previous and next moved from the bottom strip to the band, on every subagent's page, so they stay in one place when it ends. `/reload` is refused with "Run /reload in Pi; it cannot run from this page".
+
+## For the merge with feedback-009
+
+- Its `loadDetail()` leaves a page that is no longer listed. With text left there (`unsentTexts(childRoute()).length`) it must stay and show it. Add a web check: remove a subagent whose page holds a draft, and the draft is still there with Copy. The check "a subagent that ends keeps the unsent text" covers the unlisted page today.
+- Its Remove button goes in the `readonly` strip beside Open parent. `offerUndo()`, `undoLast()` and `write()` changed in both.
+
+- In `AGENTS.md` keep this ticket's write rule and feedback-009's "may each hide and restore ended subagents" sentence; they stand in the same line. In `docs/WEB.md`, "One that ended has **Open parent** in place of the reply box" takes its **Remove** sentence, and "It cannot reply to or stop a subagent" goes.
+
+## Reflection Candidates
+
+- A main session has the same loss a subagent's page had: a typed answer is kept but no longer shown when its question closes elsewhere. Out of this ticket's scope. No ticket from here: the parent lists it for the user.
+- Stale "read only" subagent facts in `docs/STRUCTURE.md`, `docs/WEB.md` and `README.md`: resolved.
+- The `AGENTS.md` subagent rule: resolved, worded to stand beside feedback-009's hide and restore exception.
+- Subagents of a subagent have no page: already `nested-subagents-001`.
