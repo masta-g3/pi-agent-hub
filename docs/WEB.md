@@ -88,7 +88,7 @@ A preview answers three questions: what the session wants, what the agent last s
 - Message times need a session started or reloaded with this version of Hub.
 - Back returns to the list where you left it.
 - A reply or answer shows **Submitting**, then **Accepted**, **Rejected**, or **Delivery unknown**. Nothing is sent twice on its own. A send to a session that restarted since the page loaded is rejected. An answer goes only to the question shown, and Mark read only clears the request shown.
-- Reply drafts and answers in progress (typed answers, chosen options and notes) survive a reload in the same tab. They are gone once accepted, or when the session starts a new conversation.
+- Reply drafts and answers in progress (typed answers, chosen options and notes) survive a reload in the same tab. They are gone once accepted, or when the session starts a new conversation. When a question closes before you answer it, for example because it was answered in Pi, the text you typed stays above the reply box with **Copy** and **Clear**; it is never sent by itself.
 - After 10 seconds without data the page shows **Reconnecting** in the warning color and disables sending.
 - A read that fails says why, such as **Could not load · HTTP 502**, with **Retry**. When the session's bridge cannot be read this once, the page says **Conversation unavailable** and the reason, and keeps the conversation and your draft on screen. A read still out after 8 seconds says **Still loading…**; **Retry** starts a new read, and a late answer to the old one is ignored. **Earlier messages** and **Usage** do the same.
 

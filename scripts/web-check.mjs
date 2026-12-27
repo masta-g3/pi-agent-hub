@@ -8184,6 +8184,39 @@ check("a send, Stop, model change or Undo begun on a subagent's page stays with 
   assert.ok(made.every((call) => /^[a-z-]+:k1(?::|$)/u.test(call)), JSON.stringify(made));
 });
 
+for (const [where, hash] of [["preview", "#/preview/a"], ["conversation", "#/s/a"]]) check(`a main session's typed answer stays as text in its ${where} when its question closes elsewhere, until Clear`, async (page) => {
+  writableKids();
+  world.pending.set("a", [QUESTION]);
+  await open(page, `/${hash}`);
+  await page.locator(".qform").getByLabel("Type an answer").fill("Neither, use a list");
+  assert.equal(await page.locator(".unsent").count(), 0, "it is in its field");
+  world.pending.delete("a");
+  const unsent = page.locator(".unsent");
+  await unsent.getByText("Neither, use a list").waitFor();
+  if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}-${where}.png` });
+  assert.equal(await unsent.getByRole("button", { name: /^Copy/u }).count(), 1);
+  assert.equal(await reply(page).inputValue(), "");
+  // Another question is open: the old text never fills its field.
+  world.pending.set("a", [{ ...QUESTION, toolCallId: "call-2" }]);
+  await page.locator(".qform").getByLabel("Type an answer").waitFor();
+  assert.equal(await page.locator(".qform").getByLabel("Type an answer").inputValue(), "");
+  await page.reload();
+  await unsent.getByText("Neither, use a list").waitFor();
+  await page.evaluate(() => { location.hash = "#/s/a/a/k1"; });
+  await reply(page).waitFor();
+  assert.equal(await unsent.count(), 0);
+  await page.evaluate((to) => { location.hash = to; }, hash);
+  await unsent.getByRole("button", { name: "Clear" }).click();
+  await unsent.waitFor({ state: "detached" });
+  await page.reload();
+  await page.locator(".qform").getByLabel("Type an answer").fill("Bubbles, but wider");
+  await page.keyboard.press("Enter");
+  await page.locator(".qform").waitFor({ state: "detached" });
+  await page.waitForTimeout(1_700);
+  assert.equal(await unsent.count(), 0, "an accepted answer leaves nothing");
+  assert.equal(writesMade().length, 1);
+});
+
 check("a subagent's typed answer stays as text when its question closes elsewhere, a lost answer never says the message was not sent, and a failed read keeps no waiting message", async (page) => {
   writableKids();
   world.busy.add("k1");

@@ -1163,9 +1163,10 @@ dialog:has(> .model-panel) { max-height: 60dvh; }
 .crumb { color: var(--muted); font-weight: 400; font-size: var(--t-sm); }
 .readonly { display: flex; align-items: center; justify-content: flex-end; gap: var(--s2); min-height: var(--tap); padding: 0 var(--s2); color: var(--muted); font-size: var(--t-sm); }
 .helper-step { display: flex; align-items: center; color: var(--muted); font-size: var(--t-sm); }
-/* What was written for a subagent that can no longer take it: text, never a field. */
+/* What was written for a question that closed, or for a subagent that ended: text, never a field. */
 .unsent { display: flex; flex-direction: column; gap: var(--s2); max-height: 30vh; overflow: auto; padding: var(--s2); }
 .unsent .pre { overflow-wrap: anywhere; }
+.unsent > .btn { align-self: flex-start; }
 /* A helper's page is a preview, with its transcript under a fold. */
 .helper-page { display: flex; flex-direction: column; min-width: 0; }
 .helper-page > :first-child { padding-top: 0; border-top: 0; }

@@ -4079,7 +4079,7 @@ function renderDetail() {
     const fail = detail && state.readFail?.id === detail.id ? state.readFail.text : "";
     sync(app, [band, ["empty", JSON.stringify([detail?.missing, fail]), () => h("main", { class: "detail" },
       fail ? readState(detail.id)[2]() : h("p", { class: "empty" }, detail?.missing ? childRoute() ? "This subagent is no longer listed." : "This session is no longer in the inbox." : "Loading…"),
-      detail?.missing && childRoute() && [unsentPart(childRoute())[2]?.(), h("div", { class: "readonly" }, h("button", { class: "btn", type: "button", onclick: openParent }, "Open parent"))])]]);
+      detail?.missing && childRoute() && [unsentPart(unsentTexts(childRoute()))[2]?.(), h("div", { class: "readonly" }, h("button", { class: "btn", type: "button", onclick: openParent }, "Open parent"))])]]);
     renderCardSheet();
     return;
   }
@@ -4277,7 +4277,7 @@ function renderDetail() {
     else sync(dock, [
       pillPart(chat),
       ["receipt", receiptKey(session.id), state.receipts.has(session.id) && (() => receiptLine(session.id))],
-      unsentPart(session.id),
+      unsentPart(unsentTexts(session.id)),
       ["readonly", JSON.stringify([parent.id, session.id, ended, detail.data.readOnly]), () => h("div", { class: "readonly" },
         detail.data.readOnly && h("span", { class: "grow" }, "Read only. Run /reload in Pi to write from here."),
         ended && h("button", { class: "btn", type: "button", title: "Remove from the list", onclick: () => void removeHelpers(parent.id, [{ id: session.id, at: ended.at }]) }, "Remove"),
@@ -4344,7 +4344,7 @@ function syncSessionDock(dock, body, session, { chat, interaction, unavailable, 
       : h("p", { class: "notice" }, session.status === "starting" ? "Session is starting…" : `${unavailable ?? "Session is not running"}. Open it in the terminal dashboard.`))],
     ["form", "form", () => h("div", { class: "dock-form" })],
     chat ? editRows(session) : ["edits", "", undefined],
-    session.parentId ? unsentPart(session.id, session, interaction?.pending) : ["unsent", "", undefined],
+    session.parentId ? unsentPart(unsentTexts(session.id, session, interaction?.pending)) : closedAnswerPart(session, interaction, loading),
     edit ? ["composer", edit, () => editComposer(session.id, edit)] : ["composer", `${draftKey(session)}:${session.instanceId}`, open && (() => composer(session, interaction, blocked, strip))],
   ]);
   if (edit) dock.hubParts.get("composer").el.hubEdit();
@@ -5241,22 +5241,35 @@ function helperRequest(session, interaction, card, blocked) {
  * message here that did arrive, so its words never say it was not sent.
  */
 function unsentTexts(id, session, pending = []) {
-  const shown = session ? [draftKey(session), ...pending.map((request) => formKey(session, request))] : [];
+  const shown = session ? [draftKey(session)] : [];
   const lost = (key) => key.startsWith(`${id}:`) && !shown.includes(key);
-  const saved = tabStore((store) => Object.keys(store)) ?? [];
-  const keys = (held, prefix) => [...new Set([...held.keys(), ...saved.filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length))])].filter(lost);
-  const answers = (key) => state.forms.get(key) ?? tabStore((store) => JSON.parse(store.getItem(FORM_STORE + key) ?? "null")) ?? [];
   return [
-    ...keys(state.drafts, DRAFT_STORE).map((key) => ["Your message", draftOf(key)]),
-    ...keys(state.forms, FORM_STORE).flatMap((key) => answers(key).flatMap((entry) => [["Your answer", entry.text], ["Your note", entry.notes]])),
+    ...keptKeys(state.drafts, DRAFT_STORE).filter((key) => lost(key)).map((key) => ["Your message", draftOf(key)]),
+    ...answerTexts(closedForms(id, session, pending)),
     ...[...state.waitEdits.values()].filter((edit) => lost(edit.key) && edit.text !== edit.original).map((edit) => ["Your changed message", edit.text]),
   ].filter(([, text]) => text?.trim());
 }
-const unsentPart = (id, session, pending) => {
-  const texts = unsentTexts(id, session, pending);
-  return ["unsent", JSON.stringify(texts), texts.length ? () => h("section", { class: "unsent", "aria-label": "Your text" }, texts.map(([name, text]) => h("div", {},
-    h("p", { class: "said-meta" }, `${name} stays here`, " ", copyKey(name.toLowerCase(), text)), h("p", { class: "pre" }, text)))) : undefined];
-};
+/** The keys held in this page or, after a reload, only in the tab's storage. */
+const keptKeys = (held, prefix) => [...new Set([...held.keys(), ...(tabStore((store) => Object.keys(store)) ?? []).filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length))])];
+/** The answer forms of `id` whose question is not among `pending`. */
+function closedForms(id, session, pending) {
+  const open = session ? pending.map((request) => formKey(session, request)) : [];
+  return keptKeys(state.forms, FORM_STORE).filter((key) => key.startsWith(`${id}:`) && !open.includes(key));
+}
+const answerTexts = (keys) => keys.flatMap((key) => (state.forms.get(key) ?? tabStore((store) => JSON.parse(store.getItem(FORM_STORE + key) ?? "null")) ?? [])
+  .flatMap((entry) => [["Your answer", entry.text], ["Your note", entry.notes]])).filter(([, text]) => text?.trim());
+const unsentPart = (texts, clear) => ["unsent", JSON.stringify(texts), texts.length ? () => h("section", { class: "unsent", "aria-label": "Your text" }, texts.map(([name, text]) => h("div", {},
+  h("p", { class: "said-meta" }, `${name} stays here`, " ", copyKey(name.toLowerCase(), text)), h("p", { class: "pre" }, text))),
+  clear && h("button", { class: "btn", type: "button", onclick: clear }, "Clear")) : undefined];
+/**
+ * A main session's answers to questions that closed. It stays open for days and has no Remove, so Clear drops them.
+ * Not while a write is on its way, which can be what closed the question, nor while a running session's questions are unread.
+ */
+function closedAnswerPart(session, interaction, loading) {
+  const unread = loading || !interaction && (!resumable(session) || reloading(session));
+  const keys = unread || state.pending.has(session.id) ? [] : closedForms(session.id, session, interaction?.pending ?? []);
+  return unsentPart(answerTexts(keys), () => { for (const key of keys) dropForm(key); render(); });
+}
 
 /** How a helper's run ended, or for how long it works: `Finished 14:02, took 5m`. */
 function helperTime({ run, ended }) {
