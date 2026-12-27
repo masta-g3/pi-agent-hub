@@ -9,6 +9,12 @@ import type { DetachedEntry } from "./historical-fork.js";
 const CONTEXT_ENTRY = "pi-agent-hub-context";
 const WORKFLOW_ENTRY = "workflow-runtime";
 const RESET_ENTRY = "workflow-runtime-reset";
+/** Everything a workflow package writes, or older versions of it wrote, into a session. */
+const TRACKING_ENTRIES: ReadonlySet<unknown> = new Set([CONTEXT_ENTRY, WORKFLOW_ENTRY, RESET_ENTRY, "workflow-runtime-metadata-failure", "workflow-indicator", "long-execute"]);
+const WORKFLOW_MESSAGE = "workflow-runtime-event";
+/** Set while a workflow package registers. Versions older than this marker show only by their commands. */
+const WORKFLOW_PACKAGE = Symbol.for("pi-agent-hub.workflow-reset.v1");
+const WORKFLOW_COMMAND = /^wf-(?:clear|ticket)(?::\d+)?$/u;
 
 type Entry = { type?: unknown; customType?: unknown; data?: unknown };
 
@@ -39,6 +45,37 @@ export function forkResetReady(entries: readonly unknown[], attempt: string): bo
     }
   }
   return confirmed && clearedContext(context) && clearedWorkflow(workflow);
+}
+
+/** What a compact fork is checked against. `entries` is the whole session file, other branches included. */
+export interface ForkCompactEvidence {
+  branch: readonly unknown[];
+  entries: readonly unknown[] | undefined;
+  getCommands: () => readonly { name: string; source: string }[];
+}
+
+function workflowPackagePresent(getCommands: ForkCompactEvidence["getCommands"]): boolean {
+  if (WORKFLOW_PACKAGE in globalThis) return true;
+  // Pi throws until its commands can be read: an unknown answer keeps the strict check.
+  try { return getCommands().some(({ name, source }) => source === "extension" && WORKFLOW_COMMAND.test(name)); }
+  catch { return true; }
+}
+
+function hasTracking(entries: readonly unknown[]): boolean {
+  return entries.some((entry) => isObject(entry) && (entry.type === "custom" && TRACKING_ENTRIES.has(entry.customType)
+    || entry.type === "custom_message" && entry.customType === WORKFLOW_MESSAGE));
+}
+
+/** The workflow package confirmed its reset, or there is neither such a package nor anything for it to clear. */
+export function forkCompactReady({ branch, entries, getCommands }: ForkCompactEvidence, attempt: string): boolean {
+  return forkResetReady(branch, attempt)
+    || entries !== undefined && !hasTracking(entries) && !workflowPackagePresent(getCommands);
+}
+
+/** A run names its tickets without linking one, so the cleared state alone does not show it. */
+export function forkRunStarted(branch: readonly unknown[]): boolean {
+  const workflow = [...branch].reverse().find((entry) => isObject(entry) && entry.type === "custom" && entry.customType === WORKFLOW_ENTRY);
+  return isObject(workflow) && isObject(workflow.data) && workflow.data.orchestration !== undefined;
 }
 
 const RESET_ERROR = "Cannot confirm an unlinked copy. Enable or update Rules and reload Pi.";
