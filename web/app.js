@@ -1665,13 +1665,12 @@ const hint = (key) => h("kbd", { class: "hint", "aria-hidden": "true" }, key);
  * holds focus: option(at, index), go(at), typed(at), note(at), commit(at), enter(at), and chosen(at) after a number
  * chose an option. A key pressed outside the form comes with the form's own element as `el` (`printedKey()`).
  */
-function answerKeys(card) {
+function answerKeys(at, card) {
   return (event, el = event.target) => {
     if (event.isComposing || event.keyCode === 229 || event.altKey || event.metaKey || event.ctrlKey) return;
     const role = el.dataset.role;
     // A held key acts once: its repeats would activate the control focus moved to, such as Send. Text fields keep them.
     if (event.repeat && !role && (event.key === "Enter" || event.key === " " || /^[1-9]$/u.test(event.key))) { event.preventDefault(); return; }
-    const at = Number(el.closest("[data-question]")?.dataset.question ?? 0);
     if (event.key === "Escape") {
       event.preventDefault();
       // From a field back to its question; from the question out of the card.
@@ -1679,16 +1678,16 @@ function answerKeys(card) {
       return;
     }
     if (role) {
-      if (event.key !== "Enter" || event.shiftKey) return;
+      if (event.key !== "Enter") return;
       event.preventDefault();
-      if (event.repeat) return;
+      if (event.repeat || event.shiftKey) return;
       if (role === "note") card.go(at); else card.commit(at);
       return;
     }
     // Enter on a choice moves on, or sends from the last question, as the dashboard's Enter does.
     if (event.key === "Enter" && card.enter && el.matches("input")) { event.preventDefault(); card.enter(at); return; }
     // Letters, numbers and arrows only with a hardware keyboard: a touch keyboard has no focus in the card to use them.
-    if (!desk.matches || event.shiftKey) return;
+    if (!desk.matches || event.shiftKey || el.matches("pre") && event.key.startsWith("Arrow")) return;
     const run = {
       ArrowLeft: () => card.go(at - 1), ArrowRight: () => card.go(at + 1), t: () => card.typed(at), n: () => card.note(at),
     }[event.key];
@@ -1697,6 +1696,12 @@ function answerKeys(card) {
     const option = card.option(at, Number(event.key) - 1);
     if (!option || option.disabled) return;
     event.preventDefault();
+    // A number can be pressed far down a long preview. Reveal its choice before shrinking the page.
+    const root = sessionRoot();
+    const rect = option.getBoundingClientRect();
+    if (rect.top < root.querySelector(".band").getBoundingClientRect().bottom || rect.bottom > (root.querySelector(".dock")?.getBoundingClientRect().top ?? innerHeight)) {
+      option.scrollIntoView({ block: "center" });
+    }
     option.click();
     card.chosen?.(at);
   };
@@ -1745,9 +1750,23 @@ async function sendAnswers(session, request, requestId) {
   return sent;
 }
 
+/** Soft wrap for reading; the answer and note are still single-line values. */
+function answerField(props, update) {
+  return h("textarea", { rows: 1, autocomplete: "off", ...props, oninput: ({ target }) => {
+    if (target.value.includes("\n")) {
+      // A paste can land in the middle. Assigning the cleaned value would move the caret to the end.
+      const caret = target.selectionStart;
+      target.value = target.value.replaceAll("\n", " ");
+      target.setSelectionRange(caret, caret);
+    }
+    update(target.value);
+  } });
+}
+
 /** A per-question note (8,192 UTF-16 units, as in the dashboard). It never counts as an answer. */
-const noteField = (entry, focus, busy) => h("input", { class: "field note-field", type: "text", autocomplete: "off", value: entry.notes, maxLength: 8192, placeholder: "Note for the agent", "aria-label": "Note", disabled: busy,
-  enterKeyHint: "done", "data-role": "note", "data-focus": focus, oninput: (event) => { entry.notes = event.target.value; saveDrafts(); } });
+const noteField = (entry, focus, busy) => h("label", { class: "q-note-field" }, h("span", { class: "label" }, "Note for this question"),
+  answerField({ class: "field note-field", value: entry.notes, maxLength: 8192, placeholder: "Note for the agent", "aria-label": "Note", disabled: busy,
+    enterKeyHint: "done", "data-role": "note", "data-focus": focus }, (value) => { entry.notes = value; saveDrafts(); }));
 
 /** The dashboard's `[Recommended]`: the server strips an explicit marker from the option and flags it. */
 const recommendedBadge = (option) => option.recommended && h("span", { class: "badge" }, "Recommended");
@@ -2229,9 +2248,80 @@ function answersFor(request, form) {
   return answers;
 }
 
+/** Read a preview without making a choice. Comparison has its own cursor, never an answer index. */
+function questionPreviews(question, entry, focusChoices) {
+  const options = question.options.filter((option) => option.preview);
+  if (!options.length) return;
+  const initial = options.find((option) => option.recommended) ?? options[0];
+  const preview = h("aside", { class: "q-preview", "aria-label": "Option preview" });
+  const compare = h("section", { class: "q-compare", hidden: true, "aria-label": "Compare previews" });
+  const text = (option) => h("pre", { class: "preview", tabIndex: 0, "aria-label": `${option.label} preview` }, option.preview);
+  const reveal = (el) => scrollSession(el.getBoundingClientRect().top - sessionRoot().querySelector(".band").getBoundingClientRect().bottom);
+  const close = () => {
+    compare.hidden = true;
+    compare.replaceChildren();
+    focusChoices();
+  };
+  const key = h("button", { type: "button", class: "link-btn", onclick: () => {
+    if (!compare.hidden) { close(); return; }
+    const tabs = options.map((option, index) => h("button", { type: "button", class: "link-btn", onclick: () => show(index) }, option.label));
+    const examples = options.map((option) => h("section", {}, h("strong", {}, option.label), text(option)));
+    function show(at) {
+      tabs.forEach((tab, i) => tab.setAttribute("aria-pressed", String(i === at)));
+      examples.forEach((example, i) => example.classList.toggle("current", i === at));
+    }
+    show(Math.max(0, options.indexOf(current)));
+    const back = () => h("button", { type: "button", class: "link-btn", onclick: close }, "Back to choices");
+    const first = back();
+    compare.replaceChildren(h("div", { class: "q-preview-head" }, "Compare previews", first), h("div", { class: "q-tabs" }, tabs), h("div", { class: "q-examples" }, examples), back());
+    compare.hidden = false;
+    first.focus({ preventScroll: true });
+    reveal(compare);
+  } }, "Compare");
+  const pan = h("span", { hidden: true }, "Scroll sideways");
+  const fit = new ResizeObserver(([{ target }]) => {
+    if (!target.isConnected) { fit.disconnect(); return; }
+    pan.hidden = target.scrollWidth <= target.clientWidth + 1;
+  });
+  let current;
+  function update() {
+    const picked = question.multiSelect ? [...entry.selected].at(-1) : entry.option;
+    const option = entry.text.trim() ? undefined : picked === undefined ? initial : question.options[picked];
+    if (preview.childElementCount && option === current) return;
+    current = option;
+    const label = option?.preview && h("strong", {}, option.label);
+    key.textContent = label ? "Compare" : "Compare previews";
+    const head = h("div", { class: "q-preview-head" }, label && h("span", { "aria-live": "polite" }, "Preview: ", label), options.length > 1 && key);
+    // Keep only the room needed to hold the choices still, not a whole long example's height.
+    const form = preview.closest(".qform");
+    if (form && compare.hidden) {
+      const pane = form.closest(".board-pane") ?? document.documentElement;
+      const below = pane.scrollHeight - pane.clientHeight - pane.scrollTop;
+      const keep = form.getBoundingClientRect().height - below;
+      form.style.minHeight = pane.scrollTop && keep > 0 ? `${keep}px` : "";
+    }
+    fit.disconnect();
+    preview.replaceChildren(head);
+    if (!label) return;
+    const lines = option.preview.split("\n").length;
+    const block = text(option);
+    fit.observe(block);
+    const more = `Show all ${lines} lines`;
+    block.classList.add("short");
+    const expand = lines > 4 && h("button", { type: "button", class: `link-btn q-expand${lines <= 7 ? " few" : ""}`, "aria-expanded": "false", onclick: ({ currentTarget }) => {
+      const short = block.classList.toggle("short");
+      currentTarget.textContent = short ? more : "Show less";
+      currentTarget.setAttribute("aria-expanded", String(!short));
+      reveal(short ? preview.closest(".qform") : preview);
+    } }, more);
+    preview.append(block, h("div", { class: "q-preview-foot" }, expand, pan));
+  }
+  return { preview, compare, update };
+}
+
 /**
- * The one answer form: one question at a time at every width, `Question 1 of 3` (how many are still
- * open on the last one), the question, its options as full-width radio rows with complete labels, the typed answer and a note.
+ * The one answer form: one question at a time at every width, with progress for several questions,
+ * complete option labels, a typed answer, a note and one shared preview where supplied.
  * `Back`, then `Next question` until the last question, where `Send answers` (`Send answer` for one) sends them all.
  * Choosing never moves on by itself. The page shown, the answers and the notes live in the form state, so a rebuild
  * keeps them. Returns the form; its submit sits inside it. It is rebuilt only for another page (`formStateKey()`);
@@ -2279,7 +2369,7 @@ function questionForm(session, request, requestId) {
     go(request.questions.findIndex((item, index) => !answered(item, form[index])));
   };
   const forward = () => { if (!last) go(at + 1); else if (answersFor(request, form)) void send(); };
-  const keys = answerKeys({
+  const keys = answerKeys(at, {
     option: (_, index) => radios()[index],
     go,
     typed: () => focusKey(`typed:${base}:${at}`),
@@ -2290,15 +2380,15 @@ function questionForm(session, request, requestId) {
     // A number chose a single answer: focus follows it, so Enter moves on from there.
     chosen: () => { if (!question.multiSelect) focusChoice(); },
   });
-  const typed = h("input", { class: "field", type: "text", autocomplete: "off", value: entry.text, placeholder: "Type an answer", "aria-label": "Type an answer", enterKeyHint: last ? "done" : "next",
-    "data-role": "typed", "data-focus": `typed:${base}:${at}`, disabled: busy,
-    oninput: (event) => {
-      entry.text = event.target.value;
-      // A typed answer replaces the options, so the form never shows two answers at once.
-      if (entry.text.trim()) { entry.option = undefined; entry.selected.clear(); }
-      saveDrafts();
-      root.hubPatch();
-    } });
+  const typed = answerField({ class: "field", value: entry.text, placeholder: "Type an answer", "aria-label": "Type an answer", enterKeyHint: last ? "done" : "next",
+    "data-role": "typed", "data-focus": `typed:${base}:${at}`, disabled: busy }, (value) => {
+    entry.text = value;
+    // A typed answer replaces the options, so the form never shows two answers at once.
+    if (entry.text.trim()) { entry.option = undefined; entry.selected.clear(); }
+    saveDrafts();
+    root.hubPatch();
+  });
+  const previews = questionPreviews(question, entry, () => focusChoiceOf(base, at, true));
   const options = question.options.map((option, optionIndex) => {
     const input = h("input", { type: question.multiSelect ? "checkbox" : "radio", name: `q-${base}-${at}`, disabled: busy, "data-focus": optionIndex === 0 ? `opt:${base}:${at}` : undefined,
       // Safari gives a clicked choice no focus: Enter then moves on from it, as after its number.
@@ -2313,12 +2403,11 @@ function questionForm(session, request, requestId) {
       } });
     return h("label", { class: "option" }, input, h("span", { class: "grow" },
       h("span", { class: "option-label" }, option.label), recommendedBadge(option),
-      option.description && h("div", { class: "option-desc" }, option.description),
-      option.preview && h("pre", { class: "preview" }, option.preview)), optionIndex < 9 && hint(String(optionIndex + 1)));
+      option.description && h("div", { class: "option-desc" }, option.description)), optionIndex < 9 && hint(String(optionIndex + 1)));
   });
   const typedRow = h("span", { class: "typed" }, typed, hint("t"));
-  // On the last page Send stays off while a question is open: say how many.
-  const tally = count > 1 && last && h("span", { class: "q-count" });
+  const tally = count > 1 && h("span", { class: "q-count", "aria-live": "polite" });
+  const cells = request.questions.map((_, index) => h("i", { class: index === at ? "current" : "" }));
   const noteOpen = Boolean(entry.notes) || Boolean(entry.noteOpen);
   const submit = last
     ? h("button", { class: "btn primary", type: "button", disabled: true, "data-send": request.toolCallId, "data-focus": `send:${base}`,
@@ -2329,22 +2418,34 @@ function questionForm(session, request, requestId) {
   const sendRow = h("span", { class: "q-send", "data-answer": "" },
     at > 0 && h("button", { class: "btn q-back", type: "button", disabled: busy, "data-focus": `back:${base}`, onclick: () => go(at - 1) }, "Back"),
     submit);
-  root = h("div", { class: "qform", "data-answer": "", onkeydown: keys },
-    h("section", { class: "question", "data-question": String(at) },
-      count > 1 && h("div", { class: "q-head" }, h("span", {}, `Question ${at + 1} of ${count}`), tally),
+  const hasPreviews = request.questions.some((q) => q.options.some((option) => option.preview));
+  root = h("div", { class: hasPreviews ? "qform with-previews" : "qform", "data-answer": "", onkeydown: keys },
+    h("section", { class: "question" },
+      count > 1 && h("div", { class: "q-head" }, h("span", {}, `Question ${at + 1} of ${count}`),
+        h("span", { class: "q-progress", "aria-hidden": "true" }, cells), h("span", { class: "q-topic" }, question.header), tally),
       h("p", { class: "ask pre", tabIndex: -1 }, question.ask),
       question.conditions.length ? h("ul", { class: "conditions" }, question.conditions.map((condition) => h("li", {}, condition))) : undefined,
       question.context && h("p", { class: "notice pre" }, question.context),
       question.multiSelect && h("div", { class: "label" }, "Choose any"),
       question.catchAll ? [...options.slice(0, -1), catchAllRow(options.at(-1), typedRow)] : [...options, typedRow],
       noteOpen && noteField(entry, `note:${base}:${at}`, busy)),
+    previews?.preview,
     h("div", { class: "q-foot" },
       !noteOpen && h("button", { class: "btn q-note", type: "button", disabled: busy, "data-focus": `note:${base}:${at}:open`, onclick: () => { entry.noteOpen = true; render(false); focusKey(`note:${base}:${at}`); } }, "Add a note", hint("n")),
-      h("span", { class: "q-keys", "aria-hidden": "true" }, h("span", { class: "q-choose" }, hint(`1–${Math.min(9, question.options.length)}`), " choose · "), h("span", { class: "q-go" }, !last && h("span", { class: "q-enter" }, hint("Enter"), " next · "), hint(`${MOD}Enter`), " send")), sendRow));
+      h("span", { class: "q-keys", "aria-hidden": "true" },
+        h("span", { class: "q-choose" }, hint(`1–${Math.min(9, question.options.length)}`), question.multiSelect ? " toggle" : " choose", count > 1 && [hint("← →"), " page"]),
+        h("span", { class: "q-go" }, !last && h("span", { class: "q-enter" }, hint("Enter"), " next"), hint(`${MOD}Enter`), count > 1 ? " send all" : " send")), sendRow),
+    previews?.compare);
   const inputs = options.map((option) => option.querySelector("input"));
   root.hubPatch = () => {
-    const open = request.questions.filter((item, index) => !answered(item, form[index])).length;
-    if (tally) tally.textContent = open ? `${open} unanswered` : "";
+    if (tally) {
+      const done = request.questions.map((item, index) => answered(item, form[index]));
+      cells.forEach((cell, i) => cell.classList.toggle("filled", done[i]));
+      const open = count - done.filter(Boolean).length;
+      const status = open ? `${open} unanswered` : "All answered";
+      if (tally.textContent !== status) tally.textContent = status;
+    }
+    previews?.update();
     inputs.forEach((input, index) => { input.checked = question.multiSelect ? entry.selected.has(index) : entry.option === index; });
     if (typed.value !== entry.text) typed.value = entry.text;
     if (last) submit.disabled = busy || !answersFor(request, form);
@@ -2541,11 +2642,12 @@ function requestBlock(session, interaction, card, { reply, canRead, blocked, pre
     for (const request of pending) {
       if (request !== active) {
         const count = request.questions.length;
-        parts.push([`more:${request.toolCallId}`, String(count), () => h("button", { class: "btn other-form", type: "button", onclick: () => {
+        const label = `Also open (${count}): ${request.questions[0].ask}`;
+        parts.push([`more:${request.toolCallId}`, label, () => h("button", { class: "btn other-form one-line", title: label, type: "button", onclick: () => {
           state.activeForms.set(memo, request.toolCallId);
           render(false);
           focusChoiceOf(`${session.id}:${request.toolCallId}`, Math.min(formFor(session, request).page ?? 0, count - 1));
-        } }, `Another questionnaire · ${count} ${count === 1 ? "question" : "questions"}`)]);
+        } }, label)]);
         continue;
       }
       parts.push([`form:${request.toolCallId}`, JSON.stringify([formStateKey(session, request), shownRequestId(session)]), () => questionForm(session, request, shownRequestId(session))]);
@@ -3049,28 +3151,37 @@ function attachment(part) {
     part.body && h("pre", { class: "attach-body" }, part.body));
 }
 
-/** An answered questionnaire: each question, what you chose or typed, your note, and the other options a tap away. */
+/** Keep the question under the reader's finger even at the end of the transcript. */
+function questionFold(label, body) {
+  return h("details", { class: "ex-more" }, h("summary", { onclick: (event) => {
+    if (event.target.closest("a, button")) return;
+    event.preventDefault();
+    const line = event.currentTarget;
+    keepPlace(line, () => { line.parentElement.open = !line.parentElement.open; });
+  } }, label, icon("right")), body);
+}
+
+/** Read the answers first. Opening a question recovers the meaning of every option, including the chosen ones. */
 function exchangeBody({ questions, note, cancelled }) {
-  const mark = () => h("span", { class: "ex-mark" }, h("span", { "aria-hidden": "true" }, nerd.ready), h("span", { class: "sr" }, "Chosen: "));
-  const option = ({ label, description }, badge) => h("div", { class: "ex-text" }, h("div", { class: "ex-label" }, label), badge, description && h("div", { class: "option-desc" }, description));
-  const noteLine = (text) => h("p", { class: "ex-note" }, h("span", { class: "label" }, "Note"), ": ", text);
-  return h("div", { class: "turn-body" }, h("div", { class: "turn-role" }, ROLE_LABELS.question), questions.map((q) => {
-    const chosen = q.options.filter((each) => each.chosen);
-    const others = q.options.filter((each) => !each.chosen);
-    const picked = [...chosen, ...(q.typed ? [{ label: q.typed }] : [])];
-    return h("section", { class: "ex" },
-      h("div", { class: "md" }, renderMarkdown(q.question, h)),
-      picked.length > 0 && h("ul", { class: "ex-picked" }, picked.map((each) => h("li", {}, mark(), option(each, recommendedBadge(each))))),
-      q.unanswered ? h("p", { class: "notice" }, "Not answered") : !cancelled && !picked.length && h("p", { class: "notice" }, "No options selected"),
-      q.note && noteLine(q.note),
-      others.length > 0 && h("details", { class: "ex-more" }, h("summary", { onclick: (event) => {
-        // The tapped line stays where it is, also at the end of the conversation.
-        event.preventDefault();
-        const line = event.currentTarget;
-        keepPlace(line, () => { line.parentElement.open = !line.parentElement.open; });
-      } }, plural(others.length, picked.length ? "other option" : "option"), icon("right")),
-        h("ul", { class: "ex-options" }, others.map((each) => h("li", {}, h("span", { class: "ex-mark" }), option(each, recommendedBadge(each)))))));
-  }), cancelled && h("p", { class: "notice" }, "Cancelled without an answer"), note && noteLine(note));
+  const prompt = (q) => h("div", { class: "md" }, renderMarkdown(q.question, h));
+  const options = (q) => h("ul", { class: "ex-options" }, q.options.map((option) => h("li", {},
+    h("span", { class: "ex-mark" }, option.chosen && [h("span", { "aria-hidden": "true" }, nerd.ready), h("span", { class: "sr" }, "Chosen: ")]),
+    h("div", { class: "pre" }, h("span", { class: "ex-label" }, option.label), recommendedBadge(option), option.description && h("div", { class: "option-desc" }, option.description)))));
+  const noteLine = (text) => h("div", { class: "ex-note" }, h("span", { class: "muted" }, "Note"), h("span", { class: "pre" }, text));
+  if (cancelled) return h("div", { class: "turn-body" }, h("strong", {}, "Cancelled without an answer"),
+    questionFold(`Show ${plural(questions.length, "question")}`, questions.map((q) => [prompt(q), options(q)])), note && noteLine(note));
+  const count = questions.filter((q) => !q.unanswered).length;
+  return h("div", { class: "turn-body" }, h("div", { class: "ex-head" },
+    count < questions.length ? `${count} of ${questions.length} answered` : count === 1 ? "Your answer" : "Your answers",
+    h("span", { class: "muted" }, "Open a question for options")), questions.map((q) => {
+    const picked = q.options.filter((option) => option.chosen).map((option) => option.label);
+    if (q.typed) picked.push(q.typed);
+    return questionFold(h("div", { class: "ex" }, prompt(q),
+      picked.length ? h("div", { class: "ex-picked" }, h("span", { class: "muted" }, "You"),
+        h("ul", {}, picked.map((label) => h("li", { class: "ex-label pre" }, label))))
+        : h("p", { class: "notice" }, q.unanswered ? "Not answered" : "No options selected"),
+      q.note && noteLine(q.note)), options(q));
+  }), note && noteLine(note));
 }
 
 // ---- pictures in your messages: read one at a time near the screen, drawn on canvases, page memory only ----
@@ -3177,7 +3288,7 @@ const noticeLine = ({ kind, title, text }) => kind === "failed"
   : h("p", { class: "turn-notice" }, h("strong", {}, `${title}.`), text && ` ${text}`);
 
 /** One message. Only the agent writes Markdown; what a person typed is shown as typed, minus Pi's expansions. `replaced`: the prompt an edit takes the place of. `forks`: the sessions made from this prompt. `cutOff`: a question that nothing can answer any more. */
-function turn(item, time, replaced = false, forks = [], cutOff = false) {
+function turn(item, time, replaced = false, forks = [], cutOff) {
   // A kind this page does not know yet is still shown, as plain text under its own name.
   const role = String(item.role);
   // Not a message: a rule across the transcript where Pi summarized what came before.
@@ -3186,15 +3297,18 @@ function turn(item, time, replaced = false, forks = [], cutOff = false) {
   let body;
   if (item.exchange) return h("article", { class: "turn is-exchange" }, time && h("time", { class: "stamp" }, time),
     exchangeBody(item.exchange), item.truncated && h("div", { class: "turn-state" }, "Content shortened — Open in Pi"));
-  // A question in history is the agent's own words and option list, so it reads as Markdown too.
-  if (role === "assistant" || role === "question") body = h("div", { class: "turn-body md" }, renderMarkdown(item.text, h));
+  // A question without an exchange is text only. Keep it whole; only a notice for that exact call explains why.
+  if (role === "question") return h("article", { class: `turn is-question${cutOff ? " cut-off" : ""}` }, time && h("time", { class: "stamp" }, time),
+    h("div", { class: "turn-body" }, cutOff ? noticeLine(cutOff) : h("div", { class: "turn-role" }, label),
+      questionFold("Show original question", h("div", { class: "md" }, renderMarkdown(item.text, h)))));
+  if (role === "assistant") body = h("div", { class: "turn-body md" }, renderMarkdown(item.text, h));
   else if (role === "user") {
     const { attachments, text } = splitPrompt(item.text);
     // Only an invocation, no typed words: the chip stands alone, without a bubble around it.
     body = h("div", { class: text ? "turn-body" : "turn-body bare" }, picturesPart(item), attachments.map(attachment), text && h("div", { class: "pre" }, text));
   } else body = h("div", { class: "turn-body pre" }, item.text);
   // Said on the way to a tool call: quieter than the reply that ends the turn.
-  return h("article", { class: `turn is-${role.replace(/[^a-z0-9]/giu, "")}${item.interim ? " interim" : ""}${replaced ? " replaced" : ""}${cutOff ? " cut-off" : ""}`, "data-turn": role === "user" ? item.id : undefined },
+  return h("article", { class: `turn is-${role.replace(/[^a-z0-9]/giu, "")}${item.interim ? " interim" : ""}${replaced ? " replaced" : ""}`, "data-turn": role === "user" ? item.id : undefined },
     time && h("time", { class: "stamp" }, time),
     h("div", { class: QUIET_ROLES.has(role) ? "turn-role sr" : "turn-role" }, label),
     // The pencil hangs at the bubble's left tail, so choosing a prompt moves nothing.
@@ -3958,6 +4072,8 @@ function renderDetail() {
   const now = working && !ending && (!parent || chat) ? liveNow(session, writing) : undefined;
   // It goes the moment the agent works again, also before the next read.
   const notice = working || interaction?.messageDelivery === "busy" ? undefined : chat?.notice;
+  const interrupted = notice?.kind === "interrupted" && notice.toolCallId
+    ? shown.findLast((item) => item.role === "question" && item.toolCallId === notice.toolCallId) : undefined;
   let startKey = false;        // the key of a running turn's earlier notes starts the page: it goes before Earlier messages
   let lineLive = false;        // a run of calls ends the transcript, and its line says what happens now
   for (let index = 0; index < shown.length; index += 1) {
@@ -3974,8 +4090,8 @@ function renderDetail() {
       const mark = made.map((fork) => `${fork.id}:${fork.piSessionId}`).join(" ");
       // Read as it was written, the answer keeps its element, without a time above it that would move its words.
       const adopted = chat.adopted.get(item.id);
-      const cutOff = item.role === "question" && item.toolCallId === notice?.toolCallId;
-      turns.push([`t:${item.id}`, adopted ? [item] : [item, time, replaced, mark, cutOff], adopted ? () => settleLive(adopted, item) : () => turn(item, time, replaced, made, cutOff)]);
+      const cutOff = item === interrupted ? notice : undefined;
+      turns.push([`t:${item.id}`, adopted ? [item] : [item, time, replaced, mark, JSON.stringify(cutOff)], adopted ? () => settleLive(adopted, item) : () => turn(item, time, replaced, made, cutOff)]);
       continue;
     }
     // A run of work between your message and the agent's reply: its notes, and between them each run of calls as one line.
@@ -4052,7 +4168,7 @@ function renderDetail() {
     ["helper", "helper", parent && (() => h("section", { class: "preview-body helper-page", "aria-label": "Overview" }))],
     ["earlier", String(state.earlier), chat?.before && !unavailable && !(parent && session.status === "stopped") && !startKey && (() => h("button", { class: "btn earlier", type: "button", disabled: state.earlier, onclick: () => loadEarlier() }, "Earlier messages"))],
     ...turns,
-    ["notice", JSON.stringify(notice), notice && (() => noticeLine(notice))],
+    ["notice", JSON.stringify(notice), notice && !interrupted && (() => noticeLine(notice))],
     ...sent.filter((reply) => reply.delivery === "send").map(local),
     // Where the agent is: after what it answers, before what waits.
     ["live", JSON.stringify(now), now && !lineLive && (() => h("div", { class: "turn-line live-line" }, liveFace(now)))],
@@ -6823,7 +6939,9 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ["more", waitingMore, waitingMore && (() => h("li", { class: "muted" }, waitingMore))]];
   const request = data && requestBlock(session, interaction, card, { canRead: session.unread, blocked, preview: true });
 
-  const you = ["you", showPrompt ? prompt : "", showPrompt && (() => cardField("You", h("span", { class: "prompt-text", title: prompt }, prompt)))];
+  const promptAt = ordinary || question ? words.lastPromptAt : undefined;
+  const you = ["you", [showPrompt ? prompt : "", promptAt], showPrompt && (() => cardField("You",
+    promptAt !== undefined && h("p", { class: "said-meta" }, agoSpan(promptAt)), h("span", { class: "prompt-text", title: prompt }, prompt)))];
   const queuedPart = ["queued", true, waitingLines.some(([, , build]) => build) && (() => cardField("Queued", h("ul", { class: "preview-queued", "aria-label": "Waiting messages" })))];
   const list = !card?.run && card?.list;
   const progress = !card?.run && (list?.progress ?? session.progress);
@@ -6872,7 +6990,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ["goal", goal, goal && (() => cardField("Goal", h("span", { class: "preview-goal" }, goal)))],
     ["before", true, previous && (() => cardField("Agent", h("div", { class: "agent-said" })))],
     ...(outcomeBefore ? [outcomePart] : []),
-    ["you", [showPrompt ? prompt : "", words.lastPromptAt], showPrompt && (() => cardField("You", words.lastPromptAt !== undefined && h("p", { class: "said-meta" }, agoSpan(words.lastPromptAt)), h("span", { class: "prompt-text", title: prompt }, prompt)))],
+    you,
     ["agent", true, message && (() => cardField("Agent", h("div", { class: "agent-said" })))],
     ...(outcomeBefore ? [] : [outcomePart]),
     ["now", true, nowLines.length > 0 && (() => cardField("Now"))],
@@ -6922,7 +7040,6 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   sync(body, [
     ["conversation", session.id, !pad.matches && (() => h("div", { class: "preview-open" }, way()))],
     ["lifecycle", lifecycle, lifecycle && (() => h("p", { class: "card-lifecycle muted" }, lifecycle))],
-    ["asked", true, question && showPrompt && (() => h("div", { class: "preview-asked" }))],
     ["goal", goal ?? "", !ordinary && !copy && !question && !headline && goal && (() => h("p", { class: "preview-copy preview-goal" }, goal))],
     // Before an older request: the failure is what brought the session up.
     ["fault", faultText, fault && (turnFailed(session) || !copy && !question) && (() => h("p", { class: "pre preview-copy preview-fault" }, faultText))],
@@ -6936,6 +7053,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ["said", true, !ordinary && showMessage && !folded && session.status !== "error" && (() => saidSection(memo))],
     ["held-patch", true, patch?.hubComplete && (() => patch)],
     ["request", request?.tone, (request?.parts.length || next) && (() => h("section", { class: `block ${request?.tone ?? "request"}` }))],
+    ["asked", true, question && showPrompt && (() => h("div", { class: "preview-asked" }))],
     ["quiet", true, quiet && (() => h("p", { class: "card-quiet" }))],
     ["facts", true, facts.length > 0 && (() => h("section", { class: "preview-facts", "aria-label": "Facts" }))],
     ["error", error ?? "", error && (() => h("p", { class: "notice" }, error))],

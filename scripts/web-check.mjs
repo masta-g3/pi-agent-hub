@@ -558,7 +558,8 @@ check("the session's form shows one question at a time and sends the same answer
   await form.getByText("Question 1 of 3").waitFor();
   assert.equal(await form.locator(".question").count(), 1, "one question at a time");
   assert.equal(await page.locator(".block-head, .ro-state").count(), 0);
-  assert.equal(await form.locator(".q-head").textContent(), "Question 1 of 3", "no header label, no tally");
+  assert.equal(await form.locator(".q-head .q-topic").textContent(), "Layout");
+  assert.equal(await form.locator(".q-count").textContent(), "3 unanswered");
   // Full option labels and descriptions; choosing does not move on.
   await form.getByText("Messenger style").waitFor();
   assert.equal(await form.getByRole("button", { name: "Back" }).count(), 0, "no Back on the first question");
@@ -599,6 +600,171 @@ check("the session's form shows one question at a time and sends the same answer
   assert.deepEqual(world.calls, ['answer:ask:call-3:[{"questionIndex":0,"kind":"option","optionIndex":1},{"questionIndex":1,"kind":"multi","optionIndices":[0,1],"notes":"both please"},{"questionIndex":2,"kind":"custom","text":"Ship it today"}]', "ack:ask:r1"]);
 });
 
+check("a wide questionnaire shares the header, rule and dock edges on every page in overview and conversation", async (page) => {
+  const first = { ...THREE[0], options: THREE[0].options.map((o) => ({ ...o, preview: o.label })) };
+  reset([session("ask", { status: "waiting", ...attention("question", "r1", first.question) })]);
+  world.pending.set("ask", [{ toolCallId: "call", params: { questions: [first, THREE[1]] } }]);
+  world.prompts.set("ask", "Please show me the choices");
+  say("ask", "user", "Please show me the choices");
+  say("ask", "assistant", "Here they are.");
+  await page.setViewportSize({ width: 1440, height: 960 });
+  for (const view of ["preview", "s"]) {
+    await open(page, `/#/${view}/ask`);
+    const form = page.locator("#app .qform");
+    await form.locator(".q-preview").waitFor();
+    await hubFonts(page);
+    const edges = async () => {
+      const bounds = await page.locator("#app").evaluate((app) => {
+        const selectors = [".band-row", ".block", ".dock-form", app.querySelector(".q-preview") ? ".qform" : ".question"];
+        if (app.querySelector(".preview-body")) selectors.push(".preview-asked", ".preview-folds");
+        const band = app.querySelector(".band"), rect = band.getBoundingClientRect(), css = getComputedStyle(band);
+        return [[rect.left + parseFloat(css.paddingLeft), rect.right - parseFloat(css.paddingRight)], ...selectors.map((selector) => {
+          const { left, right } = app.querySelector(selector).getBoundingClientRect();
+          return [left, right];
+        })];
+      });
+      for (const pair of bounds) assert.deepEqual(pair, bounds[0], `${view}: ${JSON.stringify(bounds)}`);
+      assert.ok(bounds[0][1] - bounds[0][0] > 900);
+      return bounds[0];
+    };
+    const start = await edges();
+    await form.getByRole("radio").last().check();
+    assert.deepEqual(await edges(), start);
+    await page.getByRole("button", { name: "Next question" }).click();
+    await form.getByText("Question 2 of 2").waitFor();
+    assert.equal(await form.locator(".q-preview").count(), 0);
+    assert.deepEqual(await edges(), start);
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    assert.deepEqual(await edges(), start);
+  }
+});
+
+for (const width of [390, 820, 1440]) check(`question previews at ${width}: read, choose and compare without sending`, async (page) => {
+  const example = (text) => [text, "x".repeat(60), ...Array.from({ length: 28 }, (_, i) => `  Step ${i + 1}`)].join("\n");
+  const options = ["Open now", "Wait (Recommended)", "Ask later"].map((label) => ({ label, description: "Keep the draft open until every check passes.", preview: example(label) }));
+  const timing = { question: "When should I open the pull request?", header: "Timing", options: [...options, { label: "Other", description: "" }] };
+  reset([session("ask", { status: "waiting", ...attention("question", "r1", timing.question) })]);
+  world.pending.set("ask", [{ toolCallId: "call", params: { questions: [timing, THREE[0]] } }]);
+  await page.setViewportSize({ width, height: 900 });
+  await open(page, "/#/preview/ask");
+  const form = page.locator("#app .qform");
+  await form.locator(".ask").waitFor();
+  await hubFonts(page);
+  const preview = form.locator(".q-preview pre");
+  const rows = form.locator(".option");
+  assert.equal(await form.locator(".q-preview strong").textContent(), "Wait");
+  assert.equal(await form.locator(":checked").count(), 0);
+  const [a, b] = await Promise.all([rows.first().boundingBox(), preview.boundingBox()]);
+  assert.ok(b.y < 800 && (width === 1440 ? b.x >= a.x + a.width : b.y >= a.y + a.height), JSON.stringify([a, b]));
+  if (width === 1440) assert.ok(await preview.evaluate((el) => el.scrollWidth <= el.clientWidth), "60 columns fit");
+  else {
+    const visibleLines = await preview.evaluate((el) => Math.round(el.clientHeight / parseFloat(getComputedStyle(el).lineHeight)));
+    assert.equal(visibleLines, width === 390 ? 4 : 7);
+    if (width === 390) await form.getByText("Scroll sideways").waitFor();
+    await form.getByRole("button", { name: "Show all 30 lines" }).click();
+    assert.ok((await preview.boundingBox()).height > b.height);
+    await form.getByRole("button", { name: "Show less" }).click();
+  }
+  await rows.first().hover();
+  assert.equal(await preview.textContent(), options[1].preview, "hover is not a choice");
+  const y = (await rows.first().boundingBox()).y;
+  await rows.first().click();
+  assert.equal(await preview.textContent(), options[0].preview);
+  assert.equal((await rows.first().boundingBox()).y, y);
+  await form.getByRole("button", { name: "Compare", exact: true }).click();
+  const compare = form.locator(".q-compare");
+  if (width === 390) await compare.getByRole("button", { name: "Ask later" }).click();
+  assert.equal(await compare.locator("pre:visible").count(), width === 390 ? 1 : 3);
+  assert.equal(await compare.locator("pre:visible").last().textContent(), options[2].preview);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await compare.getByRole("button", { name: "Back to choices" }).first().click();
+  assert.ok(await form.getByRole("radio").first().isChecked());
+  const before = (await rows.last().boundingBox()).y;
+  await rows.last().click();
+  assert.equal((await rows.last().boundingBox()).y, before, "no jump to a shorter preview");
+  assert.equal(await preview.count(), 0, "no borrowed preview");
+  await page.getByRole("button", { name: "Next question" }).click();
+  assert.equal(await form.locator(".q-preview").count(), 0);
+  assert.ok((await rows.first().boundingBox()).width >= (await form.locator(".question").boundingBox()).width - 1);
+  assert.deepEqual(world.calls, []);
+});
+
+check("preview controls page from the current question and return keyboard focus to the choices", async (page) => {
+  await desktop(page, async (wide) => {
+    await wide.setViewportSize({ width: 1440, height: 900 });
+    const options = THREE[0].options.map((o, i) => ({ ...o, preview: i ? o.label : `${o.label}\n`.repeat(160) }));
+    reset([session("ask", { status: "waiting", ...attention("question", "r1", "Three questions") })]);
+    world.pending.set("ask", [{ toolCallId: "call", params: { questions: [THREE[0], { ...THREE[1], options }, THREE[2]] } }]);
+    await open(wide, "/#/s/ask");
+    const form = wide.locator(".qform");
+    await form.getByRole("button", { name: "Next question" }).click();
+    const compare = form.getByRole("button", { name: "Compare", exact: true });
+    await compare.press("Enter");
+    await form.getByRole("button", { name: "Back to choices" }).first().press("Enter");
+    assert.ok(await form.getByRole("checkbox").first().evaluate((el) => document.activeElement === el));
+    await wide.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await wide.keyboard.press("2");
+    const picked = form.getByRole("checkbox").last();
+    assert.ok(await picked.isChecked());
+    assert.ok((await picked.boundingBox()).y >= (await wide.locator("#app .band").boundingBox()).height, "the selected option is visible again");
+    assert.ok((await form.boundingBox()).height < wide.viewportSize().height, "no placeholder for the entire example");
+    await compare.press("ArrowRight");
+    assert.equal(await form.locator(".q-head > span").first().textContent(), "Question 3 of 3");
+    assert.deepEqual(world.calls, []);
+  });
+});
+
+check("a long preview keeps choices in place without leaving empty screens; phone comparison never covers the examples", async (page) => {
+  const options = ["First", "Second", "Third"].map((label, index) => ({
+    label: `${label} ${"a long explanation ".repeat(25)}`, description: label, preview: index ? `Example ${index}` : "Line\n".repeat(150),
+  }));
+  reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") })]);
+  world.pending.set("ask", [{ toolCallId: "call", params: { questions: [{ ...THREE[0], options }] } }]);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page, "/#/s/ask");
+  const form = page.locator(".qform");
+  const last = form.locator(".option").last();
+  await last.waitFor();
+  await hubFonts(page);
+  await last.evaluate((el) => window.scrollBy(0, el.getBoundingClientRect().top - 110));
+  const top = (await last.boundingBox()).y;
+  await last.click();
+  assert.ok(Math.abs((await last.boundingBox()).y - top) < 1, "the reader's choice stayed under the pointer");
+  assert.ok(await form.evaluate((el) => el.getBoundingClientRect().bottom - el.querySelector(".q-foot").getBoundingClientRect().bottom < innerHeight));
+  await page.setViewportSize(VIEWPORT);
+  await form.getByRole("button", { name: "Compare", exact: true }).click();
+  const tabs = form.locator(".q-tabs");
+  assert.ok((await tabs.boundingBox()).height < VIEWPORT.height / 2);
+  await tabs.getByRole("button", { name: /^Second/u }).click();
+  assert.equal(await form.locator(".q-examples pre:visible").textContent(), "Example 1");
+  assert.equal(await last.locator("input").isChecked(), true);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+});
+
+check("a poll keeps the selected preview, note focus, text selection and reading position", async (page) => {
+  const options = ["Draft", "Ready"].map((label) => ({ label, description: "When all checks pass", preview: `${label}\n${"Details\n".repeat(50)}` }));
+  reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") })]);
+  world.pending.set("ask", [{ toolCallId: "call", params: { questions: [{ ...THREE[0], options }] } }]);
+  await open(page, "/#/s/ask");
+  const form = page.locator(".qform");
+  await form.getByRole("radio").last().check();
+  await form.getByRole("button", { name: "Add a note" }).click();
+  const note = form.getByLabel("Note");
+  await note.fill("Check the code and the notes.");
+  await form.locator(".q-expand").click();
+  await note.focus();
+  await note.evaluate((el) => { el.setSelectionRange(10, 14); window.scrollTo(0, 80); });
+  const read = () => note.evaluate((el) => [el.value, el.selectionStart, el.selectionEnd, el === document.activeElement, window.scrollY]);
+  const before = await read();
+  assert.ok(before[3] && before[4] > 0, JSON.stringify(before));
+  change(() => { world.sessions = [{ ...world.sessions[0], title: "New title" }]; });
+  await page.locator(".band-name", { hasText: "New title" }).waitFor();
+  assert.deepEqual(await read(), before);
+  assert.ok(await form.getByRole("radio").last().isChecked());
+  assert.equal(await form.locator(".q-preview strong").textContent(), "Ready");
+  assert.equal(await form.locator(".q-expand").getAttribute("aria-expanded"), "true");
+});
+
 check("a single question has no pager, only Send answer, which needs a choice first", async (page) => {
   reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") })]);
   world.pending.set("ask", [QUESTION]);
@@ -626,10 +792,10 @@ check("the form shows conditions; several pending questionnaires keep one open a
   await open(page, "/#/s/two");
   await page.locator(".qform").getByText(/delete every backup/u).waitFor();
   assert.equal(await page.locator(".qform").count(), 1, "one form open");
-  const other = page.getByRole("button", { name: "Another questionnaire · 2 questions" });
+  const other = page.getByRole("button", { name: /Also open \(2\): Can I proceed/u });
   await other.click();
   await page.locator(".qform").getByText("Question 1 of 2").waitFor();
-  await page.getByRole("button", { name: "Another questionnaire · 1 question" }).waitFor();
+  await page.getByRole("button", { name: /Also open \(1\): Can I proceed/u }).waitFor();
 });
 
 check("a reply posts once, shows Accepted and clears the draft", async (page) => {
@@ -1757,7 +1923,7 @@ check("a refused or unknown answer keeps the choices; a second questionnaire and
   // A new question in the same session, under a new request: it appears.
   change(() => { world.sessions = world.sessions.map((row) => row.id === "q" ? ASK("q", "Asker", attention("question", "r-q-new", "Again?")) : row); });
   world.pending.set("q", [ONE_Q("q2"), ONE_Q("q3", "Again")]);
-  await page.locator("#app").getByRole("button", { name: /Another questionnaire/u }).click();
+  await page.locator("#app").getByRole("button", { name: /Also open/u }).click();
   await form.getByText("Question for q3").waitFor();
   assert.equal(answers().length, 1);
 });
@@ -3395,22 +3561,23 @@ check("an answered question is one block: the question once, your choice and not
   await block.waitFor();
   assert.equal(await page.locator(".turn.is-question, .turn.is-answer").count(), 0);
   assert.equal(await page.getByText("Which layout?").count(), 1);
-  const [first, parts, typed] = [0, 1, 2].map((at) => block.locator(".ex").nth(at));
+  const [first, parts, typed] = [0, 1, 2].map((at) => block.locator(".ex-more").nth(at));
   assert.deepEqual(await first.locator(".ex-picked .ex-label").allTextContents(), ["Bubbles"]);
-  await first.getByText("Messenger style").waitFor();
-  await first.getByText("Note: only on phones").waitFor();
+  assert.equal(await first.getByText("Messenger style").isVisible(), false, "chosen description folded too");
+  await first.getByText("only on phones", { exact: true }).waitFor();
   assert.equal(await first.getByText("Full width").isVisible(), false);
   const more = first.locator("summary");
-  assert.equal(await more.innerText().then((text) => text.replace(/[^\w ]/gu, "").trim()), "1 other option");
+  assert.match(await more.innerText(), /Bubbles/u);
   assert.ok((await more.boundingBox()).height >= 44);
   await more.click();
-  assert.deepEqual(await first.locator(".ex-options .ex-label").allTextContents(), ["Transcript"], "only what was not chosen");
+  assert.deepEqual(await first.locator(".ex-options .ex-label").allTextContents(), ["Transcript", "Bubbles"]);
+  await first.getByText("Messenger style").waitFor();
   await first.getByText("Full width").waitFor();
   // A poll keeps it open.
   await page.waitForTimeout(1_800);
   assert.equal(await first.getByText("Full width").isVisible(), true);
   assert.deepEqual(await parts.locator(".ex-picked .ex-label").allTextContents(), ["Transcript", "Bubbles"]);
-  assert.equal(await parts.locator("summary").count(), 0);
+  assert.equal(await parts.locator("summary").count(), 1, "descriptions available even when every option was chosen");
   assert.deepEqual(await typed.locator(".ex-picked .ex-label").allTextContents(), ["Keep *my* words"]);
   // The marker is read as a small mark, only among the opened options.
   asked("a", "call-2", [MARKED.params.questions[0]], { cancelled: false, answers: [{ questionIndex: 0, question: "Which approach?", kind: "option", answer: MARKED.params.questions[0].options[0].label }] });
@@ -3426,6 +3593,36 @@ check("an answered question is one block: the question once, your choice and not
   assert.ok(await block.evaluate((el) => el.scrollWidth <= el.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth));
 });
 
+check("an answer disclosure toggles by keyboard without stealing its question's link", async (page) => {
+  reset([session("a")]);
+  const question = "Use [the guide](https://example.com/guide)?";
+  asked("a", "links", [{ ...LAYOUT_Q, question }], chose({ question }));
+  await openChat(page);
+  const fold = page.locator(".ex-more"), summary = fold.locator("summary");
+  await summary.press("Space");
+  await fold.getByText("Full width").waitFor();
+  await summary.press("Enter");
+  assert.equal(await fold.getByText("Full width").isVisible(), false);
+  await page.keyboard.press("Tab");
+  const link = fold.getByRole("link", { name: "the guide" });
+  assert.ok(await link.evaluate((a) => document.activeElement === a));
+  await link.evaluate((a) => a.addEventListener("click", (event) => event.preventDefault(), { once: true }));
+  await link.press("Enter");
+  assert.equal(await fold.evaluate((el) => el.open), false);
+});
+
+check("a partial questionnaire distinguishes missing answers, typed additions and empty selections", async (page) => {
+  reset([session("a")]);
+  const parts = { ...LAYOUT_Q, multiSelect: true, question: "Which parts?" };
+  asked("a", "partial", [LAYOUT_Q, parts, { ...parts, question: "Other parts?" }], { cancelled: false, globalNote: "Before Friday", answers: [
+    { questionIndex: 1, question: parts.question, kind: "multi", selected: [], answer: null },
+    { questionIndex: 2, question: "Other parts?", kind: "multi", selected: ["Bubbles"], answer: "and *notes*" }] });
+  await openChat(page);
+  const record = page.locator(".is-exchange");
+  await record.waitFor();
+  assert.match(await record.innerText(), /2 of 3 answered.*Not answered.*No options selected.*Bubbles.*and \*notes\*.*Before Friday/su);
+});
+
 check("a cancelled question says so, and an older bridge keeps the question and the answer", async (page) => {
   reset([session("a")]);
   say("a", "user", "Start");
@@ -3433,11 +3630,17 @@ check("a cancelled question says so, and an older bridge keeps the question and 
   await openChat(page);
   await page.locator(".turn.is-exchange").getByText("Cancelled without an answer").waitFor();
   assert.equal(await page.locator(".ex-picked").count(), 0);
+  assert.equal(await page.getByText("Which layout?").isVisible(), false);
+  await page.locator(".is-exchange summary").click();
+  await page.getByText("Which layout?").waitFor();
   reset([session("a")]);
   world.extraItems = [{ id: "q", role: "question", text: "Which layout?\n1. Transcript — Full width", toolCallId: "call-1" }, { id: "r", role: "answer", text: "Which layout?\nBubbles" }];
   await page.reload();
   await page.locator(".turn.is-answer").waitFor();
   assert.equal(await page.locator(".turn.is-question").count(), 1);
+  assert.doesNotMatch(await page.locator(".is-question").innerText(), /Full width|restarted/u);
+  await page.locator(".is-question summary").click();
+  assert.match(await page.locator(".is-question").innerText(), /Full width/u);
 });
 
 check("a question answered in the terminal never shows as a form and a block at once", async (page) => {
@@ -5141,7 +5344,7 @@ check("overview: Commands holds the finished calls with their ages, stays open t
   await assertSoon(async () => assert.deepEqual(await foldKeys(page), ["Details"]));
 });
 
-check("overview: your last prompt is a fact while the agent works, four lines at most, comes before a question, and is left out when it repeats the page", async (page) => {
+check("overview: your last prompt is a fact while the agent works, four lines at most, comes after a question, and is left out when it repeats the page", async (page) => {
   const goal = { context: { version: 1, updatedAt: 10, ticket: { id: "shop-042", subtitle: "Guest checkout for mobile shoppers" } } };
   const long = "Add guest checkout. Validate the address before payment, and keep the cart if payment fails. ".repeat(3).trim().slice(0, 160) + "…";
   reset([session("a", { status: "running", ...goal, activity: { current: { tool: "bash", detail: "npm test", at: Date.now() } } })]);
@@ -5171,21 +5374,25 @@ check("overview: your last prompt is a fact while the agent works, four lines at
   world.prompts.set("a", "Guest checkout for mobile shoppers, and keep the cart");
   change(() => { world.sessions = [...world.sessions]; });
   await factOf(page, "You").getByText("keep the cart").waitFor({ timeout: 4_000 });
-  // With a question, what you asked for leads to it.
+  // The question leads; your previous prompt follows it with the same age as in the timeline.
+  world.spoken.add("a");
+  say("a", "user", world.prompts.get("a"), Date.now() - 3 * MIN - 5_000);
+  world.prompts.delete("a");
   world.pending.set("a", [QUESTION]);
   change(() => { world.sessions = [session("a", { status: "waiting", ...goal, ...attention("question", "r1", "Which format?") })]; });
   for (const width of [390, 820, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await page.locator(".preview-body .qform").waitFor();
-    await factOf(page, "You").waitFor();
+    await factOf(page, "You").getByText("3m ago", { exact: true }).waitFor();
     const order = await page.evaluate(() => {
       const request = document.querySelector(".preview-body .block").getBoundingClientRect();
       const prompt = document.querySelector(".preview-asked").getBoundingClientRect();
       return { request: request.top, prompt: prompt.top, visible: request.top < innerHeight / 2 };
     });
-    assert.ok(order.prompt < order.request && order.visible, `prompt first at ${width}: ${JSON.stringify(order)}`);
+    assert.ok(order.prompt > order.request && order.visible, `question first at ${width}: ${JSON.stringify(order)}`);
   }
   // A prompt that repeats the request is hidden; an older bridge sends none and nothing says so.
+  world.spoken.delete("a");
   world.prompts.set("a", "Which format?");
   change(() => { world.sessions = [...world.sessions]; });
   await assertSoon(async () => assert.equal(await factOf(page, "You").count(), 0));
@@ -5699,6 +5906,44 @@ check("the form answers by key: numbers choose without moving on, Enter moves on
     await wide.keyboard.press("Enter");
     await wide.locator("#app").getByText(/^Accepted/u).waitFor();
     assert.deepEqual(answers(), ['answer:ask:call-3:[{"questionIndex":0,"kind":"option","optionIndex":1},{"questionIndex":1,"kind":"multi","optionIndices":[1]},{"questionIndex":2,"kind":"custom","text":"Ship 2","notes":"keep it short"}]']);
+  });
+});
+
+check("answer fields keep the insertion point on multiline paste; Shift+Enter and composition do not commit", async (page) => {
+  reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") })]);
+  world.pending.set("ask", [QUESTION]);
+  await open(page, "/#/s/ask");
+  const form = page.locator(".qform");
+  await form.getByRole("button", { name: "Add a note" }).click();
+  for (const role of ["typed", "note"]) {
+    const field = form.locator(`[data-role=${role}]`);
+    await field.fill("Use please");
+    await field.evaluate((el) => el.setSelectionRange(4, 4));
+    await page.keyboard.insertText("one\ncolumn ");
+    await field.press("Shift+Enter");
+    await field.dispatchEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true });
+    await field.dispatchEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true, cancelable: true });
+    assert.deepEqual(await field.evaluate((el) => [el.value, el.selectionStart, document.activeElement === el]), ["Use one column please", 15, true]);
+  }
+  await page.keyboard.press("Enter");
+  assert.deepEqual(answers(), []);
+  await form.getByLabel("Type an answer").press("Enter");
+  await page.locator("#app .receipt", { hasText: /^Accepted/u }).waitFor();
+  assert.deepEqual(answers(), ['answer:ask:call-1:[{"questionIndex":0,"kind":"custom","text":"Use one column please","notes":"Use one column please"}]']);
+});
+
+check("Enter after leaving a complete form never submits the answer", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") })]);
+    world.pending.set("ask", [QUESTION]);
+    await open(wide, "/#/s/ask");
+    const choice = wide.locator(".qform").getByRole("radio").last();
+    await choice.check();
+    await choice.press("Escape");
+    await wide.keyboard.press("Enter");
+    await wide.waitForTimeout(150);
+    assert.deepEqual(answers(), []);
+    assert.ok(await choice.isChecked());
   });
 });
 
@@ -7054,6 +7299,11 @@ check("feedback: at rest the preview shows your last prompt, with a finished ans
   // A question asked outside the request line, repeated by the prompt.
   world.pending.set("a", [QUESTION]);
   await page.locator(".preview-body .qform").waitFor();
+  await factOf(page, "You").waitFor();
+  await open(page, "/#/s/a");
+  await page.locator(".transcript .qform").waitFor();
+  assert.equal(await page.locator(".transcript .prompt-text, .transcript .preview-asked").count(), 0);
+  await open(page, "/#/preview/a");
   await factOf(page, "You").waitFor();
   world.prompts.set("a", "which layout");
   await assertSoon(async () => assert.equal(await factOf(page, "You").count(), 0));
@@ -17802,7 +18052,7 @@ check("preview: each state has its own order and words at 390, 820 and 1440", as
     for (const [id, state, project, order] of [
       ["work", line("Working", "20s"), "storefront", ["Goal", "Guest checkout for shoppers", "You", "Agent", "Words of work.", "Now", "Tasks", "Subagents", "Queued", "All tasks", "Commands", "Details"]],
       ["silent", line("Working", "3h"), "moonland", ["Goal", "Audit the game", "You", "Agent", "Words of silent.", "Now", "Details"]],
-      ["ask", "Asks you", "data", ["You", "Which layout?", "Mark read|Later…", "Latest message", "Details"]],
+      ["ask", "Asks you", "data", ["Which layout?", "Mark read|Later…", "You", "Latest message", "Details"]],
       ["ready", "Ready", "homepage", ["PRs merged", "Both are live.", "Sign in once.", "Use as reply|Mark read|Later…", "Evidence", "Goal", "You", "Latest message", "Details"]],
       ["fault", "Error 4m ago", "core", ["Find the flaky test", "provider returned 529", "Resume", "Details"]],
       ["done", "Idle", "sentiment", ["Goal", "Weave the timeline", "You", "Agent", "Words of done.", "Outcome", "Commands", "Details"]],
@@ -18534,7 +18784,11 @@ check("a conversation ends with why its turn did not finish; it appears and clea
   await page.locator(".transcript .cut-off").waitFor();
   assert.equal(await endLine(page).textContent(), "Not answered. The session restarted. Reply to continue.");
   assert.equal(await page.locator(".turn.is-question.cut-off").count(), 1);
-  assert.equal(await page.locator(".turn.is-question .turn-role").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--muted"));
+  const cut = page.locator(".turn.is-question.cut-off");
+  assert.equal(await cut.locator(".turn-notice").count(), 1);
+  assert.equal(await cut.locator(".md").isVisible(), false, "the old question is folded");
+  await cut.getByText("Show original question").click();
+  assert.ok(await cut.locator(".md").isVisible());
   assert.equal(await page.locator(".qform").count(), 0);
   await reply(page).fill("Plan only");
   await page.locator(".dock").getByRole("button", { name: "Send", exact: true }).click();
