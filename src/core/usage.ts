@@ -11,7 +11,7 @@ export interface UsageHourly extends UsageRow { hour: number }
 export interface UsageProject { day: string; project: string; sessions: number; messages: number; tokens: number; cost: number; estimatedCost: number | null }
 export interface UsageHistory { generatedAt: number; source: string; timeZone: string; firstDay?: string; providers: { id: string; label: string }[]; daily: UsageDaily[]; hourly: UsageHourly[]; projects: UsageProject[] }
 export interface UsageSnapshot { version: 1; producer: string; updatedAt: number; accounts: UsageAccount[]; history?: UsageHistory }
-export interface UsageData { accounts: UsageAccount[]; histories: UsageHistory[]; producers: string[]; updatedAt?: number; hiddenTimeZones: number }
+export interface UsageData { accounts: UsageAccount[]; histories: UsageHistory[]; producers: string[]; updatedAt?: number; hiddenTimeZones: number; /** Repository name for each project folder; a folder without one keeps its path. */ projectNames?: ReadonlyMap<string, string> }
 export type UsageCache = Map<string, { mtimeMs: number; size: number; snapshot?: UsageSnapshot }>;
 export type UsagePeriod = "24h" | "7d" | "30d" | "90d" | "all";
 export type UsageMetric = "cost" | "tokens";
@@ -166,7 +166,7 @@ export function aggregateUsage(data: UsageData, period: UsagePeriod, metric: Usa
   const providerShares = new Map<UsageBreakdownRow, Map<string, number>>();
   const projects = period === "24h" ? [] : data.histories.flatMap(h => h.projects).filter(r => Date.parse(r.day) >= start && Date.parse(r.day) < end);
   for (const row of breakdown === "projects" ? projects : current) {
-    const name = "project" in row ? row.project : breakdown === "models" ? row.model : row.provider;
+    const name = "project" in row ? data.projectNames?.get(row.project) ?? row.project : breakdown === "models" ? row.model : row.provider;
     let target = byName.get(name);
     if (!target) { target = { ...emptyTotal(), name, providers: [], sessions: 0, unpriced: true, buckets: keys.map(() => 0) }; byName.set(name, target); }
     add(target, row, metric);

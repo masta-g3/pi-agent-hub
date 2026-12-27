@@ -4,6 +4,7 @@ import { isErrno } from "../core/atomic-json.js";
 import { removeMultiRepoWorkspace } from "../core/multi-repo.js";
 import { usageDir } from "../core/paths.js";
 import { readUsageDir, type UsageData, type UsageCache } from "../core/usage.js";
+import { usageProjectNames } from "../core/usage-projects.js";
 import { loadRegistry, normalizeGroup, readRegistry, renameGroup as renameRegistryGroup, updateRegistry, withRegistryLock } from "../core/registry.js";
 import { nextUpdatedAt } from "../core/session-version.js";
 import { applySessionUndo, type RegistryChange, type SessionUndo } from "../core/session-undo.js";
@@ -42,6 +43,8 @@ export type SyncPiNameResult =
 export class SessionsController {
   private registry: SessionsRegistry;
   private usageCache: UsageCache = new Map();
+  /** Repository names already looked up for usage folders. */
+  private usageProjects = new Map<string, string>();
   private usage?: UsageData;
   private heartbeatCache: HeartbeatCache = new Map();
   private sessionContexts = new Map<string, PiAgentHubContextV1>();
@@ -96,9 +99,10 @@ export class SessionsController {
   }
 
   private async refreshOnce(now: number): Promise<void> {
-    this.usage = await readUsageDir(usageDir(), this.usageCache, now);
+    const usage = await readUsageDir(usageDir(), this.usageCache, now);
     const observed = await readRegistry();
     this.registry = observed.value;
+    this.usage = { ...usage, projectNames: await usageProjectNames(usage.histories, this.registry.sessions, this.usageProjects) };
     this.repairSelection();
     const observations = await observeSessions(this.registry.sessions, this.presence === sessionPresence
       ? { presenceSnapshot: this.presenceSnapshot, heartbeatCache: this.heartbeatCache }
