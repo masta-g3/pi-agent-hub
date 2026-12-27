@@ -1507,7 +1507,7 @@ const waitFact = ({ on }) => `Waiting for ${on}`;
 /** The lead's word at the start of a status line, in its tone. */
 const lineWord = (word, tone) => h("span", { class: `state-word${tone ? ` ${tone}` : ""}` }, word);
 
-/** One subagent under its parent: branch mark, state, name, its step, then its DOING or task. Opens read only. */
+/** One subagent under its parent: branch mark, state, name, its step, then its DOING or task. */
 function microRow(parent, child) {
   const word = rowWord(child);
   return h("li", {}, h("a", { class: child.attention === "ready" ? "micro ready" : "micro", href: `#/s/${parent.id}/a/${child.id}`, "data-focus": `child:${parent.id}:${child.id}`, onclick: (event) => openChildFromList(event, parent.id, child.id) },
@@ -2948,7 +2948,8 @@ function composer(session, interaction, blocked, keys) {
     suggestions.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
     stepSlot.querySelector(".primary")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
-  const send = (delivery, typed) => async () => {
+  const send = (delivery, typed) => () => commandSend(recall?.target ?? key, () => sendReply(delivery, typed), key);
+  const sendReply = async (delivery, typed) => {
     const text = (typed ?? box.value).trim();
     const recalled = recall;
     reading = undefined;
@@ -2959,7 +2960,7 @@ function composer(session, interaction, blocked, keys) {
     if (refuse) { noteShots(key, refuse); drawShots(); box.focus(); return; }
     if (!text) { box.focus(); return; }
     if (blocked || state.pending.has(session.id) || state.stale) return;
-    if (shots?.items.length) { await sendShots(delivery, text, shots.items.slice(), revisionOf(key), recalled); return; }
+    if (shots?.items.length) return sendShots(delivery, text, shots.items.slice(), revisionOf(key), recalled);
     // `/review rest` runs as Pi's `/skill:review rest`; the draft keeps what was typed.
     const wire = toSkillCommand(text, skills());
     // Pi runs a slash command, and records a skill expanded, not as typed, so only the receipt reports those.
@@ -2977,7 +2978,7 @@ function composer(session, interaction, blocked, keys) {
         : state.sent.filter((entry) => entry.localId !== reply.localId);
       render(false);
     }
-    if (result !== "accepted") return;
+    if (result !== "accepted") return result;
     // The pick returns to the server's next step; the chips and their hint show it before another Enter.
     stepPick = undefined;
     suggest();
@@ -3016,7 +3017,7 @@ function composer(session, interaction, blocked, keys) {
       ? state.sent.map((entry) => entry.localId === reply.localId ? { ...entry, status: result, message } : entry)
       : state.sent.filter((entry) => entry.localId !== reply.localId);
     render(false);
-    if (result !== "accepted") { if (result === "unknown") noteShots(key, "Images kept: check Pi before sending them again"); redrawShots(key); return; }
+    if (result !== "accepted") { if (result === "unknown") noteShots(key, "Images kept: check Pi before sending them again"); redrawShots(key); return result; }
     stepPick = undefined;
     dropShots(key, items.map((item) => item.id));
     redrawShots(key);
@@ -3114,7 +3115,6 @@ function composer(session, interaction, blocked, keys) {
     // A suggestion sits between the newest message and the draft, not in history.
     showRecall(recall.history, -1, "end", text);
   };
-  compose.hubTarget = () => recall?.target ?? key;
   compose.hubReady = () => Boolean(box.value.trim() || shotsOf(key)?.items.length);
   compose.hubSend = () => send(busy ? "steer" : "send")();
   return compose;
@@ -5442,7 +5442,7 @@ function openAllSubs(id) {
   if (state.detail?.id === id && state.detail.data) { state.subsAfter = undefined; openSubs(id); }
 }
 
-/** A subagent's read-only view takes the parent's history entry, so Back and Open parent both return to it. */
+/** A subagent's page takes the parent's history entry, so Back and Open parent both return to it. */
 function openChild(parentId, childId) {
   closeSubs();
   if (afterSheet(() => openChild(parentId, childId))) return;
@@ -8454,14 +8454,17 @@ window.addEventListener("scroll", () => { if (!restoring) anchor = readingAnchor
  */
 const COMMAND_GAP_MS = 1_000;
 let commandSent;
-function commandSend(target, send) {
+function commandSend(target, send, key) {
   const last = commandSent;
-  if (last && (last.at === undefined ? last.view === viewGeneration : last.target !== target && Date.now() - last.at < COMMAND_GAP_MS)) {
+  // Replies never advance the page: a different composer is one the reader chose, as deliberate as a fresh edit.
+  const changed = key && ((last?.key && key !== last.key) || revisionOf(key) > last?.edit);
+  const pause = last && !changed && (last.target !== target || last.unknown);
+  if (last && (last.at === undefined ? last.view === viewGeneration : pause && Date.now() - last.at < COMMAND_GAP_MS)) {
     if (last.at !== undefined) last.at = Date.now();
     return;
   }
-  const mine = commandSent = { target, view: viewGeneration, at: undefined };
-  void Promise.resolve(send()).finally(() => { mine.at = Date.now(); });
+  const mine = commandSent = { target, key, view: viewGeneration, edit: draftRevision, at: undefined };
+  void Promise.resolve(send()).then((result) => { mine.unknown = result === "unknown"; }).finally(() => { mine.at = Date.now(); });
 }
 
 /**
@@ -8484,7 +8487,7 @@ function commandEnter(event) {
   const answer = () => commandSend(form.dataset.tool, form.hubSubmit);
   if (answering) { if (form) answer(); }
   else if (!replying && screenUnseen()) return;
-  else if (compose?.hubReady()) commandSend(compose.hubTarget(), compose.hubSend);
+  else if (compose?.hubReady()) compose.hubSend();
   else if (!replying && form) answer();
 }
 

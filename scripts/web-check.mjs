@@ -19384,6 +19384,44 @@ check("reply history: sending a recalled message keeps the unsent draft; a refus
   });
 });
 
+for (const press of ["Enter", "Send"]) check(`reply history: a second ${press} leaves a restored draft alone but a new edit sends immediately`, async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a")]);
+    say("a", "user", "Earlier");
+    await open(wide, "/#/s/a");
+    await startDraft(wide, "unfinished");
+    await recalls(wide, "ArrowUp", "Earlier");
+    const send = () => press === "Enter" ? wide.keyboard.press(press) : dockKey(wide, press).click();
+    await send();
+    await assertSoon(async () => assert.equal(await reply(wide).inputValue(), "unfinished"));
+    await send();
+    await wide.waitForTimeout(150);
+    assert.deepEqual(sends(), ["send:a:send:Earlier"]);
+    await reply(wide).fill("finished");
+    await send();
+    await assertSoon(() => assert.deepEqual(sends(), ["send:a:send:Earlier", "send:a:send:finished"]));
+  });
+});
+
+check("reply delivery unknown: a quick repeat does not retry, a deliberate later press does", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a")]);
+    world.fail = new Error(DELIVERY_UNCONFIRMED);
+    await open(wide, "/#/s/a");
+    await reply(wide).fill("maybe sent");
+    await wide.keyboard.press("Enter");
+    await wide.locator(".dock .receipt", { hasText: "Delivery unknown" }).waitFor();
+    await wide.keyboard.press(CMD_ENTER);
+    await dockKey(wide, "Send").click();
+    await wide.waitForTimeout(1_100);
+    assert.deepEqual(sends(), ["send:a:send:maybe sent"]);
+    world.fail = undefined;
+    await dockKey(wide, "Send").click();
+    await assertSoon(async () => assert.equal(await reply(wide).inputValue(), ""));
+    assert.equal(sends().length, 2);
+  });
+});
+
 check("reply history: Use as reply over a recalled message leaves the draft underneath", async (page) => {
   await desktop(page, async (wide) => {
     const request = attention("ready", "r1", "Ready to go");
