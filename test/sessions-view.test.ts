@@ -5193,6 +5193,22 @@ test("C toggles the selected card's full message and resets when the selection m
   assert.doesNotMatch(view.render(130).map(stripAnsi).join("\n"), /C Fold/);
 });
 
+test("C opens a message from before yours, the one the card shows as EARLIER", async () => {
+  const text = Array.from({ length: 30 }, (_, line) => `Line ${line}`).join("\n\n");
+  for (const words of [{}, { previousMessage: { text } }]) {
+    const controller = new SessionsController({ version: 1, sessions: [readySession("api", "api")] });
+    controller.selectSession("api");
+    const view = new SessionsView(controller, async () => {}, { interactionTarget, loadInteractionState: async () => ({ questionProtocol: false, pending: [], lastPrompt: "Go on", ...words }) });
+    view.render(130);
+    await view.refreshInteraction();
+    const before = view.render(130).map(stripAnsi).join("\n");
+    view.handleInput("C");
+    const after = view.render(130).map(stripAnsi).join("\n");
+    if ("previousMessage" in words) { assert.match(before, /EARLIER/); assert.match(after, /C Fold/); }
+    else assert.match(after, /no message to show/);
+  }
+});
+
 test("moving the selection reads the new card's live state at once, not on the next refresh tick", async () => {
   const reads: string[] = [];
   const controller = new SessionsController({ version: 1, sessions: [readySession("api", "api"), readySession("docs", "docs")] });

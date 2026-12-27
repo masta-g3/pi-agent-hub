@@ -311,48 +311,102 @@ export function conversationPicture(branch: readonly unknown[], entryId: string,
 }
 
 /**
- * The newest assistant text since your last message on the supplied branch, read from its end; no search and
- * no file access. An agent still working on a new message has said nothing yet, so its old answer is not shown.
- */
-export function lastAssistantText(branch: readonly unknown[], maxChars: number): string | undefined {
-  for (let index = branch.length - 1; index >= 0; index -= 1) {
-    const entry = branch[index];
-    if (isObject(entry) && entry.type === "message" && isObject(entry.message) && entry.message.role === "user") return undefined;
-    if (!isObject(entry) || entry.type !== "message" || !isObject(entry.message) || entry.message.role !== "assistant" || entry.message.stopReason === "pending") continue;
-    const content = entry.message.content;
-    const body = conversationText(typeof content === "string" ? content : Array.isArray(content) ? textOf(content) : "").trim();
-    if (!body) continue;
-    return cutText(body, maxChars);
-  }
-}
-
-/**
  * What the agent has written of a message the branch does not hold yet, or undefined once Pi recorded it and for one that
- * only thinks. A message with text on both sides of a tool call becomes several items: this is the newest one's text,
- * or with `whole` all of it, as the state read shows a message.
+ * only thinks. A message with text on both sides of a tool call becomes several items: this is the newest one's text.
  */
-export function liveText(branch: readonly unknown[], message: unknown, whole = false): LiveText | undefined {
+export function liveText(branch: readonly unknown[], message: unknown): LiveText | undefined {
   if (!isObject(message) || message.role !== "assistant" || typeof message.timestamp !== "number" || !Array.isArray(message.content)) return;
   const at = message.timestamp;
-  const said = whole ? [textOf(message.content)] : messageParts(message.content).map((part) => part.text);
-  const text = said.map(conversationText).filter((part) => part.trim()).at(-1);
+  const text = messageParts(message.content).map((part) => conversationText(part.text)).filter((part) => part.trim()).at(-1);
   if (!text || branch.some((entry) => isObject(entry) && entry.type === "message" && isObject(entry.message)
     && entry.message.role === "assistant" && entry.message.timestamp === at)) return;
   return { at, text };
 }
 
+/** The agent's messages since your last one: `latest` is absent while the newest is still being written. */
+export interface TurnMessages { branchId: string; user: string; messages: number; latest?: string }
+/** What you and the agent said last on the live branch, as the overviews show it. An older bridge sends only the texts. */
+export interface LastWords {
+  /**
+   * Your latest prompt on the live branch as one bounded line (`promptHeadline()`): typed words, `/skill` or `@file`
+   * names, never an expanded body. An older bridge never sets it.
+   */
+  lastPrompt?: string;
+  lastPromptAt?: number;
+  /** The agent's latest text to the user since that prompt, bounded; shown on the selected session only. */
+  lastMessage?: string;
+  /** When Pi recorded it; while it is written, when the agent began it. */
+  lastMessageAt?: number;
+  /** `lastMessage` is the text so far of a message the agent is still writing; only for a read that asked for live text. */
+  writing?: true;
+  turn?: TurnMessages;
+  /** Only when you wrote last: the agent's message from before that. */
+  previousMessage?: { text: string; at?: number };
+}
+
 /**
- * Your latest message on the supplied branch as the overview's one prompt line (`promptHeadline()`), read from its end
- * like `lastAssistantText()`. Only a user message counts: shell output, tool results and extension messages are not
- * prompts. A message whose expansion markup cannot be read safely gives no line, never an older prompt.
+ * The agent message a card shows, and whether it is from before your latest one: the live one, else the bridge's earlier
+ * one, else the handoff you read. A turn can end with a handoff and no words: one published after your message is its answer.
  */
-export function lastPrompt(branch: readonly unknown[]): string | undefined {
-  for (let index = branch.length - 1; index >= 0; index -= 1) {
-    const entry = branch[index];
-    if (!isObject(entry) || entry.type !== "message" || !isObject(entry.message) || entry.message.role !== "user" || entry.message.stopReason === "pending") continue;
-    const content = entry.message.content;
-    return promptHeadline(conversationText(typeof content === "string" ? content : Array.isArray(content) ? textOf(content) : ""));
+export function shownMessage(words: LastWords, handoff?: { text: string; at: number }): { text: string; at?: number; earlier?: true } | undefined {
+  if (words.lastMessage) return { text: words.lastMessage, ...(words.lastMessageAt === undefined ? {} : { at: words.lastMessageAt }) };
+  const older = words.lastPromptAt !== undefined && !(handoff && handoff.at > words.lastPromptAt);
+  if (words.previousMessage && (older || !handoff)) return { ...words.previousMessage, earlier: true };
+  return handoff && { text: handoff.text, ...(older ? { earlier: true as const } : {}) };
+}
+
+/** An agent entry's parts, each with the item its text becomes: the first text keeps the entry's id, later ones are `<entryId>:t<n>`. */
+function assistantParts(entryId: string, content: readonly unknown[], at: number | undefined) {
+  let texts = 0;
+  return messageParts(content).map(({ text, calls }) => {
+    const said = item(texts ? `${entryId}:t${texts}` : entryId, "assistant", text, at);
+    if (said) texts += 1;
+    return { said, calls };
+  });
+}
+const recordedAt = (entry: RecordValue): number | undefined => {
+  const at = typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : NaN;
+  return Number.isFinite(at) ? at : undefined;
+};
+/** The recorded message of a branch entry that `readConversation()` can show, or undefined. */
+function saidBy(entry: unknown, role: "user" | "assistant"): { id: string; content: unknown[]; at?: number } | undefined {
+  if (!isObject(entry) || entry.type !== "message" || typeof entry.id !== "string" || !isObject(entry.message) || entry.message.role !== role || entry.message.stopReason === "pending") return;
+  const { content } = entry.message;
+  const at = recordedAt(entry);
+  return { id: entry.id, content: typeof content === "string" ? [{ type: "text", text: content }] : Array.isArray(content) ? content : [], ...(at === undefined ? {} : { at }) };
+}
+const saidTexts = (entry: unknown): ConversationItem[] => {
+  const message = saidBy(entry, "assistant");
+  return message ? assistantParts(message.id, message.content, message.at).flatMap(({ said }) => said ? [said] : []) : [];
+};
+
+/**
+ * The last words of the supplied branch, read from its end; no search and no file access. An agent message is a text item
+ * of `readConversation()`, so the count and ids match the conversation, and one still being written (`live`) is the
+ * latest. Only a user message counts as yours: shell output, tool results and extension messages do not. One whose
+ * expansion markup cannot be read safely gives no prompt line, never an older one.
+ */
+export function lastWords(branch: readonly unknown[], branchId: string, maxChars: number, live?: LiveText): LastWords {
+  let from = branch.length - 1;
+  let user: ReturnType<typeof saidBy>;
+  for (; from >= 0; from -= 1) {
+    user = saidBy(branch[from], "user");
+    if (user && (conversationText(textOf(user.content)).trim() || user.content.some(isPicture))) break;
   }
+  const mine = from < 0 ? undefined : user!;
+  const lastPrompt = mine && promptHeadline(conversationText(textOf(mine.content)));
+  const said = branch.slice(from + 1).flatMap(saidTexts);
+  const recorded = said.at(-1);
+  const latest = live ?? recorded;
+  let previous: ConversationItem | undefined;
+  if (!latest) for (let index = from - 1; index >= 0 && !previous; index -= 1) previous = saidTexts(branch[index]).at(-1);
+  const shown = ({ text }: { text: string }) => cutText(text.trim(), maxChars);
+  return {
+    ...(lastPrompt ? { lastPrompt, ...(mine.at === undefined ? {} : { lastPromptAt: mine.at }) } : {}),
+    ...(latest ? { lastMessage: shown(latest), ...(latest.at === undefined ? {} : { lastMessageAt: latest.at }), ...(live ? { writing: true as const } : {}),
+      ...(mine ? { turn: { branchId, user: mine.id, messages: said.length + (live ? 1 : 0), ...(live ? {} : { latest: recorded!.id }) } } : {}) } : {}),
+    ...(previous ? { previousMessage: { text: shown(previous), ...(previous.at === undefined ? {} : { at: previous.at }) } } : {}),
+  };
 }
 
 /** The helper's whole task, from the first user message of its branch; see `helperTask()`. */
@@ -601,8 +655,7 @@ export function readConversation(
     }
     if (!isObject(entry) || entry.type !== "message" || typeof entry.id !== "string" || !isObject(entry.message)) continue;
     const message = entry.message;
-    const recorded = typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : NaN;
-    const at = Number.isFinite(recorded) ? recorded : undefined;
+    const at = recordedAt(entry);
     if (message.role === "user" || message.role === "assistant") {
       if (message.stopReason === "pending") continue;
       const content = message.content;
@@ -610,18 +663,14 @@ export function readConversation(
         && content.some((block) => isObject(block) && block.type === "toolCall" && block.name !== "ask_user_question");
       if (options.tools && message.role === "assistant" && Array.isArray(content)) {
         // Text and tool calls in the order the blocks have, so a fold never shows a tool before the note it followed.
-        // The first text keeps `<entryId>`, as the notes-only page names it; later texts are `<entryId>:t<n>`.
         const id = entry.id;
         // A reply that only hands off or asks is the turn's answer, not a note on the way to work.
         const working = content.some(isWorkCall);
         const started = options.live && typeof message.timestamp === "number" ? { started: message.timestamp } : {};
         const alone = content.filter((block) => isObject(block) && block.type === "toolCall").length === 1;
-        let texts = 0;
-        messageParts(content).forEach((part, index) => {
-          const said = part.text.trim() ? item(texts ? `${id}:t${texts}` : id, "assistant", part.text, at) : undefined;
-          if (said) texts += 1;
+        assistantParts(id, content, at).forEach(({ said, calls }, index) => {
           push(said && { ...said, ...(working ? { interim: true as const } : {}), ...started });
-          pushTools(id, `${id}:w${index}`, part.calls, at, alone);
+          pushTools(id, `${id}:w${index}`, calls, at, alone);
         });
       } else {
         const body = typeof content === "string" ? content : Array.isArray(content) ? textOf(content) : "";

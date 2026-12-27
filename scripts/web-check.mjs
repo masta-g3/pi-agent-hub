@@ -56,7 +56,7 @@ await import(pathToFileURL(join(repo, "dist/test/setup-env.js")).href);
 const { FolderError } = await import(pathToFileURL(join(repo, "dist/src/core/folders.js")).href);
 const { createWebServer } = await import(pathToFileURL(join(repo, "dist/src/web/server.js")).href);
 const { buildInboxSnapshot } = await import(pathToFileURL(join(repo, "dist/src/web/inbox.js")).href);
-const { conversationPicture, liveText, readConversation, toolDetail } = await import(pathToFileURL(join(repo, "dist/src/core/conversation.js")).href);
+const { conversationPicture, lastWords, liveText, readConversation, toolDetail } = await import(pathToFileURL(join(repo, "dist/src/core/conversation.js")).href);
 const { conversationNotice } = await import(pathToFileURL(join(repo, "dist/src/core/turn.js")).href);
 const { DELIVERY_UNCONFIRMED } = await import(pathToFileURL(join(repo, "dist/src/core/session-interaction.js")).href);
 const { ORCHESTRATION_RUN_ENTRY } = await import(pathToFileURL(join(repo, "dist/test/fixtures/orchestration.js")).href);
@@ -84,7 +84,7 @@ const QUESTION = { toolCallId: "call-1", params: { questions: [{ question: "Whic
 function reset(sessions) {
   world = {
     sessions, branches: new Map(), pending: new Map(), busy: new Set(), calls: [], opens: [], hold: undefined, fail: undefined, extraItems: [],
-    skills: [], noShortcuts: false, reads: [], usage: undefined, record: false, said: new Map(), prompts: new Map(), queued: new Map(), running: new Map(), modelError: undefined, bridges: new Map(),
+    skills: [], noShortcuts: false, reads: [], usage: undefined, record: false, said: new Map(), prompts: new Map(), spoken: new Set(), queued: new Map(), running: new Map(), modelError: undefined, bridges: new Map(),
     models: [
       { provider: "anthropic", id: "claude-opus-4-5", name: "Claude Opus 4.5", levels: ["off", "minimal", "low", "medium", "high", "xhigh"] },
       { provider: "anthropic", id: "claude-sonnet-5", levels: ["off", "low", "medium", "high"] },
@@ -156,9 +156,10 @@ web = createWebServer({
   sessions: () => world.sessions,
   async loadState(target) {
     if (world.stateError) throw new Error(world.stateError);
-    const live = liveText(world.branches.get(target.managedId) ?? [], world.writing.get(target.managedId), true);
+    const live = liveText(world.branches.get(target.managedId) ?? [], world.writing.get(target.managedId));
     return { answerChannel: "rpiv-events", questionProtocol: true, pending: world.pending.get(target.managedId) ?? [], messageDelivery: world.busy.has(target.managedId) ? "busy" : "idle", skills: world.skills, ...(world.imageInput ? { imageInput: true } : {}), ...(world.offer ? { returned: world.offer } : {}),
-      ...(live ? { lastMessage: live.text, writing: true } : world.said.has(target.managedId) ? { lastMessage: world.said.get(target.managedId) } : {}),
+      // `world.spoken`: the words come from the branch, as a current bridge reads them; else set by hand, as an older one sends them.
+      ...(world.spoken.has(target.managedId) ? lastWords(world.branches.get(target.managedId) ?? [], world.branchId ?? "branch", 2_000, live) : live ? { lastMessage: live.text, writing: true } : world.said.has(target.managedId) ? { lastMessage: world.said.get(target.managedId) } : {}),
       ...(world.queued.has(target.managedId) ? { queued: structuredClone(world.queued.get(target.managedId)) } : {}),
       ...(world.held?.has(target.managedId) ? { queued: { messages: [...world.typed ?? [], ...world.held.get(target.managedId).list().map(({ id, text, delivery, images }) => ({ id, text: queuedLabel(text), delivery, ...(images.length ? { images: images.length } : {}) }))] } } : {}),
       ...(world.running.has(target.managedId) ? { call: world.running.get(target.managedId) } : {}),
@@ -994,7 +995,7 @@ check("workspace preview shows last resting outcome and recorded closure without
   reset([session("r", { dismissedRequestId: "old", ...attention("ready", "old", "Earlier handoff") }),
     session("b", { bucket: "archived", bucketChangedAt: 5, closure: "abandoned" })]);
   await open(page, "/#/preview/r");
-  await page.locator(".preview-headline", { hasText: "Earlier handoff" }).waitFor();
+  await factOf(page, "Outcome").getByText("Earlier handoff").waitFor();
   assert.equal(await page.locator(".preview-body .block, .preview-body .card-quiet").count(), 0);
   await page.goto(`${new URL(page.url()).origin}/#/preview/b`);
   await page.locator(".preview-body .card-lifecycle", { hasText: "Archived · Abandoned" }).waitFor();
@@ -1226,8 +1227,10 @@ check("preview desktop holds the selected request, shows bounded context and nev
   assert.equal(await pane.getByLabel("Reply").inputValue(), "checking");
   assert.deepEqual(world.reads, [], "bounded refresh never loads history");
   await pane.getByRole("button", { name: "Send", exact: true }).click();
-  await pane.locator(".band-name", { hasText: "Other handoff" }).waitFor();
-  await pane.locator(".receipt", { hasText: "Price Engine Workflow · Accepted" }).waitFor();
+  // A reply never moves the reader.
+  await pane.locator(".receipt", { hasText: /^Accepted/u }).waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await pane.locator(".band-name").textContent(), "Price Engine Workflow");
   assert.deepEqual(sends(), ["send:a:send:checking"]);
   assert.deepEqual(world.opens, []);
 });
@@ -1468,7 +1471,7 @@ check("preview keeps an answer, highlights planning and prioritizes a blocker", 
   change(() => { Object.assign(world.sessions[0], { status: "running", workflow: { ...FLOW(0), lens: { doing: "Writing plan",
     stages: [{ label: "inspect", state: "done" }, { label: "draft", state: "active" }] } } }); });
   await factOf(page, "Doing").getByText("Writing plan").waitFor();
-  assert.match(await factOf(page, "Step").innerText(), /^1 of /);
+  assert.match(await factOf(page, "Now").innerText(), /Step 1 of /);
   assert.match(await body.innerText(), /covers the pier/, "a working agent's own words stay open");
   assert.doesNotMatch(await body.innerText(), /inspect/);
   change(() => { world.sessions[0] = session("a", { status: "waiting", ...attention("blocked", "r1", "Missing phone view") }); });
@@ -1498,17 +1501,22 @@ check("preview phone keeps the reading position through a failed bridge poll and
   assert.equal(await page.evaluate(() => window.scrollY), y);
 });
 
-check("preview phone Back and Conversation are distinct and the composer advances without opening the destination", async (page) => {
+check("preview phone Back and Conversation are distinct and a reply stays without opening the session", async (page) => {
   reset([session("a", { title: "First", status: "waiting", lastActivityAt: 20, ...attention("ready", "ra", "First done") }),
     session("b", { title: "Second", status: "waiting", lastActivityAt: 10, ...attention("ready", "rb", "Second done") })]);
   await open(page);
-  // Next request enters the queue: an accepted reply there advances.
+  // Also when Next request led here, an accepted reply stays; Mark read moves on.
   await page.getByRole("button", { name: /^Next request/u }).click();
   await assertSoon(async () => assert.equal(await hashOf(page), "#/preview/a"));
   await page.getByRole("button", { name: "Conversation" }).waitFor();
   assert.deepEqual(world.opens, [], "preview is not an open");
   await page.getByLabel("Reply").fill("looks good");
   await page.getByRole("button", { name: "Send", exact: true }).click();
+  await page.getByText(/^Accepted/u).waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await hashOf(page), "#/preview/a");
+  await blurReply(page);
+  await markReadKey(page).click();
   await assertSoon(async () => assert.equal(await hashOf(page), "#/preview/b"));
   assert.deepEqual(sends(), ["send:a:send:looks good"]);
   assert.deepEqual(world.opens, [], "advance selects a preview");
@@ -1643,7 +1651,7 @@ check("after Mark read the next request opens, with the receipt and Undo bound t
   assert.equal(await hashOf(page), "#/preview/b");
 });
 
-check("after Send answers or an accepted reply the next request opens, also when the snapshot is late", async (page) => {
+check("after Send answers the next request opens, also when the snapshot is late; an accepted reply stays", async (page) => {
   // The request stays in the snapshot after the answer: the page must not reopen it, nor lose the receipt.
   reset([ASK("q", "Asker"), session("r", { status: "waiting", ...attention("ready", "rr", "Plan is ready") })]);
   world.pending.set("q", [QUESTION]);
@@ -1656,12 +1664,13 @@ check("after Send answers or an accepted reply the next request opens, also when
   change(() => { world.sessions = world.sessions.map((row) => row.id === "q" ? { ...row, context: undefined } : row); });
   await rowOf(page, "Asker").waitFor({ state: "detached" }).catch(() => {});
   await page.locator(".dock .receipt", { hasText: "Asker · Accepted · Transcript" }).waitFor();
-  // A reply to a session with a request: back to the first one, which asks again.
+  // A reply to a session with a request stays there, though another asks again.
   change(() => { world.sessions = [ASK("q", "Asker", attention("question", "r-q2", "Again?")), ...world.sessions.filter((row) => row.id !== "q")]; });
   await reply(page).fill("go ahead");
   await page.getByRole("button", { name: "Send", exact: true }).click();
-  await page.waitForURL(/#\/preview\/q$/u);
-  await page.locator(".dock .receipt", { hasText: "Session r · Accepted" }).waitFor();
+  await page.locator(".dock .receipt", { hasText: /^Accepted/u }).waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await hashOf(page), "#/preview/r");
   assert.deepEqual(sends(), ["send:r:send:go ahead"]);
   // A reply to a session without a request stays put.
   reset([session("a"), session("r", { status: "waiting", ...attention("ready", "rr", "Plan is ready") })]);
@@ -1879,7 +1888,7 @@ check("a preview that stays after an answer or Mark read keeps its content, neve
     await markReadKey(page).click();
     await page.locator("#app .receipt", { hasText: /^Marked read/u }).waitFor();
     await page.waitForTimeout(500);
-    assert.deepEqual((await frames()).filter((frame) => !frame.includes("preview-headline")), [], `${viewport.width} Mark read`);
+    assert.deepEqual((await frames()).filter((frame) => !/preview-headline|timeline/u.test(frame)), [], `${viewport.width} Mark read`);
     reset([ASK("q", "Asker", { lastActivityAt: 40 }), ...QUEUE()]);
     world.undoable = true;
     world.pending.set("q", [QUESTION]);
@@ -2022,11 +2031,16 @@ check("queue intent survives reload, Back and Conversation; picking the open ses
   await page.reload();
   await markReadKey(page).waitFor();
   assert.equal(await queuedNow(page), true, "reload keeps it");
-  // Conversation from the queue's preview keeps it: a reply there advances.
+  // Conversation from the queue's preview keeps it: a reply there stays, Mark read advances.
   await page.locator("#app").getByRole("button", { name: "Conversation" }).click();
   await page.waitForURL(/#\/s\/a$/u);
   await reply(page).fill("go on");
   await page.getByRole("button", { name: "Send", exact: true }).click();
+  await page.getByText(/^Accepted/u).waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await hashOf(page), "#/s/a");
+  await blurReply(page);
+  await page.locator(".block").getByRole("button", { name: "Mark read" }).click();
   await page.waitForURL(/#\/preview\/b$/u);
   // Conversation from a picked preview does not.
   await page.goto(`${base}/#/`);
@@ -5089,9 +5103,9 @@ check("live activity: the overview shows the call in flight, waiting for the mod
   reset([session("a", { status: "running", workflow: lens, activity })]);
   await open(page, "/#/preview/a");
   await factOf(page, "Doing").getByText("Writing checks").waitFor();
-  assert.match(await factOf(page, "Running").innerText(), /^npm test\s+\d+d$/);
+  assert.match(await factOf(page, "Now").innerText(), /^Running npm test\s+\d+d/);
   change(() => { world.sessions = [session("a", { status: "running", workflow: lens, activity: { ...activity, current: { tool: "read", detail: "a.ts", at: 2 } } })]; });
-  await factOf(page, "Running").getByText("read a.ts").waitFor({ timeout: 4_000 });
+  await factOf(page, "Now").getByText("read a.ts").waitFor({ timeout: 4_000 });
   change(() => { world.sessions = [session("a", { status: "running", workflow: lens, activity: { calls: 4 } })]; });
   await factOf(page, "Now").getByText("Waiting for the model", { exact: true }).waitFor({ timeout: 4_000 });
   world.pending.set("a", [QUESTION]);
@@ -5109,18 +5123,18 @@ check("overview: Commands holds the finished calls with their ages, stays open t
   reset([working("b.ts")]);
   await open(page, "/#/preview/a");
   const log = page.locator(".preview-commands .log-text");
-  await factOf(page, "Running").waitFor();
+  await factOf(page, "Now").waitFor();
   assert.equal(await log.count(), 0, "folded at rest");
   await unfoldIn(page, "Commands");
   assert.deepEqual(await log.allTextContents(), recent.map((call) => `${call.tool} ${call.detail}`));
   assert.match((await page.locator(".preview-commands .log-age").allTextContents()).join(" "), /^\ds \d+s 1\ds 2\ds 3\ds 4\ds$/);
   assert.equal(await page.locator(".preview-commands .live").count(), 0, "no finished call in the live tone");
   change(() => { world.sessions = [working("c.ts")]; });
-  await factOf(page, "Running").getByText("read c.ts").waitFor({ timeout: 4_000 });
+  await factOf(page, "Now").getByText("read c.ts").waitFor({ timeout: 4_000 });
   assert.equal(await log.count(), 6);
   change(() => { world.sessions = [session("a", { status: "waiting", workflow: lens, activity: { recent: recent.slice(0, 2) } })]; });
   await assertSoon(async () => assert.equal(await log.count(), 2));
-  assert.equal(await factOf(page, "Running").count(), 0);
+  assert.equal(await factOf(page, "Now").count(), 0);
   world.pending.set("a", [QUESTION]);
   change(() => { world.sessions = [session("a", { status: "waiting", workflow: lens, activity: { recent }, ...attention("question", "r1", "Which format?") })]; });
   await page.locator(".preview-body .qform").waitFor();
@@ -5138,15 +5152,16 @@ check("overview: your last prompt is a fact while the agent works, four lines at
     const prompt = factOf(page, "You");
     await prompt.waitFor();
     assert.equal(await prompt.locator(".prompt-text").textContent(), long);
-    // After the goal and the running call; four lines at most.
+    // After the goal and before the running call; four lines at most.
     const box = await prompt.evaluate((el) => {
       const goalEl = document.querySelector(".preview-body .preview-goal");
       const run = document.querySelector(".run-line");
-      const lines = Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight));
-      return { lines, afterGoal: goalEl.getBoundingClientRect().bottom <= el.getBoundingClientRect().top, afterRun: run.getBoundingClientRect().bottom <= el.getBoundingClientRect().top };
+      const text = el.querySelector(".prompt-text");
+      const lines = Math.round(text.getBoundingClientRect().height / parseFloat(getComputedStyle(text).lineHeight));
+      return { lines, afterGoal: goalEl.getBoundingClientRect().bottom <= el.getBoundingClientRect().top, beforeRun: run.getBoundingClientRect().top >= el.getBoundingClientRect().bottom };
     });
     assert.ok(box.lines <= 4, `four lines at ${width}: ${JSON.stringify(box)}`);
-    assert.ok(box.afterGoal && box.afterRun, `order at ${width}: ${JSON.stringify(box)}`);
+    assert.ok(box.afterGoal && box.beforeRun, `order at ${width}: ${JSON.stringify(box)}`);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll at ${width}`);
   }
   // A repeat of the goal, ignoring case, spacing and closing punctuation, is hidden; added words are not a repeat.
@@ -11756,7 +11771,7 @@ check("a run of one ticket shows its list while its agent plans", async (page) =
   // An older Rules sends the parent's own plan list: it names no ticket.
   reset([session("o", { title: "Shop ticket", status: "running", orchestration: { ticketIds: ["shop-001"] }, workflow: { steps: STEPS_PEX, activeIndex: 0, updatedAt: 1, lens: { doing: "Writing plan", list: { label: "DRAFT", items: [{ state: "done", text: "plan written" }], before: 0, after: 0 } } } })]);
   await open(page, "/#/preview/o");
-  await factOf(page, "Step").waitFor();
+  await factOf(page, "Now").getByText(/^Step 1 of /u).waitFor();
   assert.equal(await factOf(page, "Ticket").count(), 0);
   reset([session("o", { title: "Shop ticket", status: "running", orchestration: { ticketIds: ["shop-001"] }, lens: { doing: "Planning", stages: [{ label: "PL", state: "pending" }], list: { label: "TIX", items: [{ state: "pending", text: "shop-001 queued" }], before: 0, after: 0 } } })]);
   await open(page);
@@ -17367,7 +17382,7 @@ check("All actions at rest has no filter and nothing disabled; typing brings bot
   });
 });
 
-check("the preview reads in two sizes under its headline: the goal and message, then every fact, with values in one column", async (page) => withPage(page, { viewport: { width: 1180, height: 820 } }, async (p) => {
+check("the preview reads in two sizes: the goal and what you and the agent said, then every fact, with values in one column", async (page) => withPage(page, { viewport: { width: 1180, height: 820 } }, async (p) => {
   reset([session("a", { title: "Guest checkout", status: "running", activity: { current: { tool: "bash", detail: "npm test", at: Date.now() } }, context: { version: 1, updatedAt: 1, ticket: { id: "shop-1", subtitle: "Ship the guest flow" } } })]);
   world.busy.add("a");
   world.prompts.set("a", "Add guest checkout");
@@ -17381,7 +17396,7 @@ check("the preview reads in two sizes under its headline: the goal and message, 
     const look = await p.evaluate(() => {
       const size = (selector) => getComputedStyle(document.querySelector(`.preview-body ${selector}`)).fontSize;
       const left = (selector) => Math.round(document.querySelector(`.preview-body ${selector}`).getBoundingClientRect().left);
-      return { read: [...new Set([".preview-goal", ".preview-said .preview-copy"].map(size))], facts: [...new Set([".prompt-text", ".queued-text", ".card-label", ".run-words .live", ".fold-key"].map(size))],
+      return { read: [...new Set([".preview-goal", ".prompt-text", ".preview-said .preview-copy"].map(size))], facts: [...new Set([".queued-text", ".card-label", ".run-words .live", ".fold-key"].map(size))],
         columns: [...new Set([".prompt-text", ".preview-queued", ".card-value"].map(left))] };
     });
     assert.deepEqual([look.read.length, look.facts, look.columns.length], [1, ["13px"], 1], `${width}: ${JSON.stringify(look)}`);
@@ -17758,7 +17773,7 @@ const PREVIEW_WIDTHS = [[390, 844], [820, 1180], [1440, 900]];
 const PREVIEW_GOAL = (goal) => ({ version: 1, updatedAt: 1, progress: { goal, updatedAt: 1 } });
 /** What a reader meets from the top of the preview's body, in order: labels, words and folds. */
 const previewOrder = (page) => page.locator(".preview-body").evaluate((body) => [...body.querySelectorAll(".preview-goal, .preview-headline, .preview-copy:not(.preview-goal), .ask, .preview-fault, .resume-key, .card-label, .block-acts, .fold-key")]
-  .filter((el) => el.matches(".block-acts") || el.getClientRects().length).map((el) => ({ el, box: (el.matches(".block-acts") ? el.firstElementChild : el).getBoundingClientRect() })).map(({ el, box }) => ({ el, top: box.top, left: box.left })).sort((a, b) => Math.abs(a.top - b.top) > 12 ? a.top - b.top : a.left - b.left)
+  .filter((el) => el.matches(".block-acts") || el.getClientRects().length).map((el) => ({ el, box: (el.matches(".block-acts") ? el.firstElementChild : el).getBoundingClientRect() })).map(({ el, box }) => ({ el, top: box.top, left: box.left })).sort((a, b) => Math.abs(a.top - b.top) > 8 ? a.top - b.top : a.left - b.left)
   .map(({ el }) => el.matches(".block-acts") ? [...el.querySelectorAll("button")].map((key) => key.textContent).join("|") : el.innerText.trim().split("\n")[0]));
 const STATE_LINE = (page) => page.locator(".preview-readout").evaluate((el) => el.innerText.replace(/\s+/gu, " ").replace(/[\u{E000}-\u{F8FF}]/gu, "").replace(" ,", ",").trim());
 
@@ -17785,12 +17800,12 @@ check("preview: each state has its own order and words at 390, 820 and 1440", as
     const activity = (age) => width < 760 ? ` Last activity ${age} ago` : `, last activity ${age} ago`;
     const line = (state, age) => width < 760 ? `${state}${age ? activity(age) : ""}` : `${state}${age ? activity(age) : ""}`;
     for (const [id, state, project, order] of [
-      ["work", line("Working", "20s"), "storefront", ["Guest checkout for shoppers", "Words of work.", "Running", "Tasks", "Subagents", "Step", "You", "Queued", "All tasks", "Commands", "Details"]],
-      ["silent", line("Working", "3h"), "moonland", ["Audit the game", "Words of silent.", "Now", "You", "Details"]],
+      ["work", line("Working", "20s"), "storefront", ["Goal", "Guest checkout for shoppers", "You", "Agent", "Words of work.", "Now", "Tasks", "Subagents", "Queued", "All tasks", "Commands", "Details"]],
+      ["silent", line("Working", "3h"), "moonland", ["Goal", "Audit the game", "You", "Agent", "Words of silent.", "Now", "Details"]],
       ["ask", "Asks you", "data", ["You", "Which layout?", "Mark read|Later…", "Latest message", "Details"]],
       ["ready", "Ready", "homepage", ["PRs merged", "Both are live.", "Sign in once.", "Use as reply|Mark read|Later…", "Evidence", "Goal", "You", "Latest message", "Details"]],
       ["fault", "Error 4m ago", "core", ["Find the flaky test", "provider returned 529", "Resume", "Details"]],
-      ["done", "Idle", "sentiment", ["The loom works", "Words of done.", "Goal", "You", "Commands", "Details"]],
+      ["done", "Idle", "sentiment", ["Goal", "Weave the timeline", "You", "Agent", "Words of done.", "Outcome", "Commands", "Details"]],
     ]) {
       await open(page, `/#/preview/${id}`);
       await page.locator(".preview-folds").waitFor();
@@ -17805,15 +17820,14 @@ check("preview: each state has its own order and words at 390, 820 and 1440", as
       assert.equal(new Set(await page.locator(".preview-folds .fold-key").evaluateAll((keys) => keys.map((key) => Math.round(key.getBoundingClientRect().top)))).size, 1, "the folds share a line");
     }
     await open(page, "/#/preview/work");
-    assert.match(await factOf(page, "Running").innerText(), /^npm run test -- payment\s+2\ds$/u);
+    assert.match(await factOf(page, "Now").innerText(), /^Running npm run test -- payment\s+2\ds\s+Step 2 of 3: Execute$/u);
     assert.match(await factOf(page, "Tasks").innerText(), /6\/15\s+Wire the form$/u);
     assert.equal(await factOf(page, "Doing").count(), 0, "the current item is said once");
     assert.equal((await factOf(page, "Subagents").innerText()).replace(/\s+/gu, " "), "critic-1 Check part 1 critic-2 Check part 2 1 more");
-    assert.equal(await factOf(page, "Step").innerText(), "2 of 3: Execute");
     assert.deepEqual((await factOf(page, "Queued").locator("li").allInnerTexts()).map((text) => text.replace(/\s+/gu, " ")), ["Use the sandbox key Sent after the current step", "Then the changelog Sent when the agent finishes", "1 more"]);
     // From the tablet step what you read is smaller; a field you type in never is.
     const size = (selector) => page.locator(selector).first().evaluate((el) => getComputedStyle(el).fontSize);
-    assert.deepEqual([await size(".preview-goal"), await size(".preview-said p"), await size(".preview-facts .card-value"), await size(".dock textarea")], width < 760 ? ["15px", "15px", "13px", "16px"] : ["14px", "14px", "13px", "16px"]);
+    assert.deepEqual([await size(".preview-goal"), await size(".preview-said p"), await size(".run-words"), await size(".dock textarea")], width < 760 ? ["15px", "15px", "13px", "16px"] : ["14px", "14px", "13px", "16px"]);
     await open(page, "/#/preview/silent");
     assert.equal(await factOf(page, "Now").innerText(), "Waiting for the model");
     assert.equal(await page.locator(".ro-activity").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--muted"), "silence is not a warning");
@@ -17838,9 +17852,9 @@ check("preview: a running call reads at a glance, and its key opens the whole te
   for (const [width, height] of PREVIEW_WIDTHS) {
     await page.setViewportSize({ width, height });
     await open(page, "/#/preview/a");
-    const run = factOf(page, "Running");
+    const run = factOf(page, "Now");
     await run.waitFor();
-    assert.match(await run.locator(".run-words").innerText(), /^Shell command \d+d$/u);
+    assert.match(await run.locator(".run-words").innerText(), /^Running Shell command \d+d$/u);
     const key = page.getByRole("button", { name: "Show the whole call" });
     assert.equal(await key.getAttribute("aria-expanded"), "false");
     const box = await key.boundingBox();
@@ -17863,6 +17877,438 @@ check("preview: a running call reads at a glance, and its key opens the whole te
     change(() => { world.sessions = [row()]; });
   }
   assert.equal(JSON.stringify(await page.evaluate(() => ({ ...localStorage, ...sessionStorage }))).includes("wc -l"), false, "never stored");
+});
+
+/** The ordinary overview's labels, top to bottom. */
+const factLabels = (page) => page.locator(".preview-facts > .card-field > .card-label").allInnerTexts();
+const agentOf = (page) => page.locator(".agent-said");
+const metaOf = (page) => page.locator(".agent-said > .said-meta").allInnerTexts();
+const earlierKey = (page) => page.locator(".earlier-key");
+const earlierTexts = (page) => page.locator(".earlier-said .preview-said .md").allInnerTexts().then((all) => all.map((text) => text.trim()));
+const MIN = 60_000;
+/** A working agent that said four things since your prompt, with a branch the page can read back. */
+function talk(count = 4, extra = {}) {
+  const now = Date.now();
+  reset([session("a", { title: "Queue fix", group: "storefront", status: "running", context: PREVIEW_GOAL("Ship the feedback fixes as one pull request"), activity: { eventAt: now, current: { tool: "bash", detail: "npm test", at: now - 14_000 } },
+    workflow: { steps: STEPS_PEX, activeIndex: 1, updatedAt: 1 }, ...extra }), session("b", { title: "Other" })]);
+  world.busy.add("a");
+  world.spoken.add("a");
+  say("a", "user", "An older prompt", now - 30 * MIN);
+  say("a", "assistant", "An older answer.", now - 29 * MIN);
+  say("a", "user", "can you fix the queue too?", now - 5 * MIN - 5_000);
+  for (let n = 1; n < count; n += 1) work("a", `Note ${n} about the queue.`, undefined, now - 4 * MIN);
+  work("a", "Found it. The list was cut at two.", undefined, now - MIN - 5_000);
+}
+
+check("overview: goal, you, the agent, now and what waits read in the order they happened, each named, at 390, 820 and 1440", async (page) => {
+  for (const [width, height] of PREVIEW_WIDTHS) {
+    await page.setViewportSize({ width, height });
+    talk();
+    waits("a", ["also check it on the phone", "steer"]);
+    await open(page, "/#/preview/a");
+    await earlierKey(page).waitFor();
+    assert.deepEqual(await factLabels(page), ["Goal", "You", "Agent", "Now", "Queued"]);
+    assert.deepEqual((await factOf(page, "You").innerText()).split("\n").filter(Boolean), ["5m ago", "can you fix the queue too?"]);
+    assert.deepEqual(await metaOf(page), ["1m ago · latest of 4"]);
+    assert.equal(await earlierKey(page).innerText(), "3 earlier");
+    assert.match((await factOf(page, "Now").innerText()).replace(/\s+/gu, " "), /^Running npm test 1\ds Step 2 of 3: Execute$/u);
+    assert.equal(await page.locator(".preview-body > :is(.preview-goal, .preview-said, .preview-copy)").count(), 0, "nothing without a name");
+    const place = await page.evaluate(() => ({ now: document.querySelector(".run-line").getBoundingClientRect().bottom, dock: document.querySelector(".preview-dock").getBoundingClientRect().top, wide: document.documentElement.scrollWidth <= innerWidth }));
+    assert.ok(place.now <= place.dock && place.wide, `Now is on screen at ${width}: ${JSON.stringify(place)}`);
+    // At rest: no Now, and the step is in Details. The message is whole.
+    world.busy.delete("a");
+    waits("a");
+    change(() => { world.sessions[0] = { ...world.sessions[0], status: "idle", activity: undefined }; });
+    await assertSoon(async () => assert.deepEqual(await factLabels(page), ["Goal", "You", "Agent"]));
+    await unfoldIn(page, "Details");
+    assert.match(await page.locator(".preview-details").innerText(), /Step\s+2 of 3: Execute/u);
+    // You wrote last: what the agent said before that stands above it, with its age and no count.
+    say("a", "user", "Thanks. Now the docs");
+    await assertSoon(async () => assert.deepEqual(await factLabels(page), ["Goal", "Agent", "You"]));
+    assert.deepEqual(await metaOf(page), ["1m ago"]);
+    assert.equal(await earlierKey(page).count(), 0);
+    // One message since: an age, and no count.
+    say("a", "assistant", "The docs are in.");
+    await assertSoon(async () => assert.deepEqual(await factLabels(page), ["Goal", "You", "Agent"]));
+    assert.deepEqual(await metaOf(page), ["just now"]);
+    assert.equal(await earlierKey(page).count(), 0);
+  }
+});
+
+check("on a phone the first tap on Mark read after a reply counts, in the preview and the conversation", async (page) => withPage(page, { viewport: VIEWPORT, hasTouch: true, isMobile: true }, async (p) => {
+  for (const path of ["preview", "s"]) {
+    reset(QUEUE());
+    world.undoable = true;
+    await openQueued(p, `/#/${path}/a`);
+    await reply(p).fill("noted");
+    await p.locator("#app").getByRole("button", { name: "Send", exact: true }).tap();
+    await p.getByText(/^Accepted/u).waitFor();
+    assert.equal(await hashOf(p), `#/${path}/a`);
+    await markReadKey(p).tap();
+    await p.waitForURL(/#\/preview\/b$/u);
+  }
+}));
+
+check("overview: a turn that ends with a handoff and no words shows its outcome after your message, an older one before it", async (page) => {
+  for (const [minutes, order] of [[1, ["Goal", "Agent", "You", "Outcome"]], [9, ["Goal", "Agent", "Outcome", "You"]]]) {
+    talk();
+    world.busy.delete("a");
+    say("a", "user", "Thanks. Now the docs", Date.now() - 3 * MIN);
+    Object.assign(world.sessions[0], { status: "idle", activity: undefined, dismissedRequestId: "old", context: { ...PREVIEW_GOAL("Ship it"), updatedAt: Date.now() - minutes * MIN, attention: { requestId: "old", kind: "ready", title: "Docs done", text: "All in." } } });
+    await open(page, "/#/preview/a");
+    await agentOf(page).waitFor();
+    assert.deepEqual(await factLabels(page), order);
+    // Also when the agent never wrote a word before your message.
+    world.branches.set("a", []);
+    say("a", "user", "Now the docs", Date.now() - 3 * MIN);
+    await assertSoon(async () => assert.deepEqual(await factLabels(page), order.filter((label) => label !== "Agent")));
+  }
+});
+
+check("overview: a failed poll keeps the open earlier messages, and a send in flight keeps them until it is recorded; another session closes them", async (page) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  talk();
+  await open(page, "/#/preview/a");
+  await earlierKey(page).click();
+  await assertSoon(async () => assert.equal((await earlierTexts(page)).length, 3));
+  world.stateError = "Bridge interrupted";
+  await page.locator(".preview-dock", { hasText: "Bridge interrupted" }).waitFor();
+  assert.equal((await earlierTexts(page)).length, 3);
+  // Read again while the bridge is away: the reason shows on that line, and Retry works once it is back.
+  await earlierKey(page).click();
+  await earlierKey(page).click();
+  await page.locator(".earlier-said").getByText("Could not load · Bridge interrupted").waitFor();
+  assert.equal((await earlierTexts(page)).length, 3);
+  world.stateError = undefined;
+  await reply(page).waitFor();
+  await page.locator(".earlier-said").getByRole("button", { name: "Retry" }).click();
+  await page.locator(".earlier-said").getByText("Could not load").waitFor({ state: "detached" });
+  world.hold = null;
+  await reply(page).fill("one more thing");
+  await page.locator("#app").getByRole("button", { name: "Steer", exact: true }).click();
+  await assertSoon(() => assert.equal(typeof world.hold, "function"));
+  await page.waitForTimeout(1_700);
+  assert.equal((await earlierTexts(page)).length, 3);
+  world.hold();
+  await page.locator("#app .receipt", { hasText: /^Accepted/u }).waitFor();
+  assert.equal((await earlierTexts(page)).length, 3);
+  say("a", "user", "one more thing");
+  await page.locator(".earlier-said").waitFor({ state: "detached" });
+  // Another session, and back.
+  work("a", "New one.");
+  work("a", "New two.");
+  await earlierKey(page).click();
+  await assertSoon(async () => assert.deepEqual(await earlierTexts(page), ["New one."]));
+  await page.goto(`${base}/#/preview/b`);
+  await page.locator("#app .band-name", { hasText: "Other" }).waitFor();
+  assert.doesNotMatch(await page.locator("#app").innerText(), /New one/u);
+  await page.goto(`${base}/#/preview/a`);
+  await earlierKey(page).waitFor();
+  assert.equal(await page.locator(".earlier-said").count(), 0);
+});
+
+check("after a reply the right pane lets go of a session that is archived, parked, deleted or given a new conversation, and keeps a restarted one", async (page) => {
+  await desktop(page, async (wide) => {
+    const shown = wide.locator("#app .band-name");
+    const alter = (map) => change(() => { world.sessions = world.sessions.flatMap((row) => row.id === "a" ? map(row) : [row]); });
+    for (const [what, map, title] of [["archived", (row) => [{ ...row, bucket: "archived", bucketChangedAt: Date.now() }], "Second"], ["parked", (row) => [{ ...row, bucket: "backlog", bucketChangedAt: Date.now() }], "Second"], ["deleted", () => [], "Second"],
+      ["a new conversation", (row) => [{ ...row, piSessionId: "pi-a-new", context: undefined }], "Second"], ["restarted", (row) => [{ ...row, interaction: { version: 1, instanceId: "inst-new" } }], "First"], ["stopped", (row) => [{ ...row, status: "stopped", interaction: undefined }], "First"]]) {
+      reset(QUEUE());
+      await open(wide);
+      await assertSoon(async () => assert.equal(await shown.textContent(), "First"));
+      world.hold = null;
+      await reply(wide).fill("go on");
+      await wide.locator("#app").getByRole("button", { name: "Send", exact: true }).click();
+      await assertSoon(() => assert.equal(typeof world.hold, "function"));
+      // While the send is out, its request already cleared.
+      alter((row) => map({ ...row, context: undefined }));
+      await assertSoon(async () => assert.equal(await shown.textContent(), title, what));
+      world.hold();
+      await wide.waitForTimeout(500);
+      assert.equal(await shown.textContent(), title, `${what}: after the receipt`);
+    }
+    await wide.getByRole("button", { name: "Resume" }).waitFor();
+  });
+});
+
+check("on a phone a press on a key while the reply box has focus acts once, and selection, scrolling and sheets work as before", async (page) => withPage(page, { viewport: VIEWPORT, hasTouch: true, isMobile: true }, async (p) => {
+  const cdp = await p.context().newCDPSession(p);
+  const touch = (type, points) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points });
+  for (const path of ["preview", "s"]) {
+    reset(QUEUE());
+    say("a", "user", "Go");
+    for (let n = 0; n < 12; n += 1) work("a", `Long note ${n}. `.repeat(12));
+    say("a", "assistant", "Words to select here.");
+    world.said.set("a", "Words to select here. ".repeat(80));
+    await open(p, `/#/${path}/a`);
+    // Later opens its choices at the first tap, over a reply box that had focus.
+    await markReadKey(p).waitFor();
+    await reply(p).tap();
+    await p.locator("#app").getByRole("button", { name: "Later…" }).tap();
+    await p.locator("#settings").getByText("30 minutes").waitFor();
+    assert.equal(await reply(p).evaluate((el) => el === document.activeElement), false, "the keyboard closes");
+    await p.locator("#settings").getByText("30 minutes").tap();
+    await assertSoon(() => assert.ok(world.calls.some((call) => call.startsWith("later:a:"))));
+    // A drag that starts on a key scrolls and does not press it.
+    reset(QUEUE());
+    world.sessions[0].context.attention.text = "A long handoff. ".repeat(120);
+    for (let n = 0; n < 30; n += 1) say("a", n % 2 ? "assistant" : "user", `Message ${n}\n\nsecond`);
+    await open(p, `/#/${path}/a`);
+    await reply(p).tap();
+    const key = p.locator("#app").getByRole("button", { name: "Mark read" });
+    await key.evaluate((el) => window.scrollBy(0, el.getBoundingClientRect().top - 300));
+    await p.waitForTimeout(200);
+    const box = await key.boundingBox();
+    const [x, y, before] = [box.x + box.width / 2, box.y + box.height / 2, await p.evaluate(() => window.scrollY)];
+    const by = before > 150 ? 1 : -1;
+    await touch("touchStart", [{ x, y }]);
+    for (let step = 1; step <= 8; step += 1) await touch("touchMove", [{ x, y: y + by * step * 15 }]);
+    await touch("touchEnd", []);
+    await p.waitForTimeout(300);
+    assert.notEqual(await p.evaluate(() => window.scrollY), before, `${path}: it scrolled`);
+    assert.equal(world.calls.some((call) => call.startsWith("ack:")), false, `${path}: nothing was pressed`);
+    // A tap on plain text still leaves the box.
+    await reply(p).focus();
+    await p.locator("#app .band").first().tap({ position: { x: 150, y: 10 } });
+    assert.equal(await reply(p).evaluate((el) => el === document.activeElement), false);
+  }
+}));
+
+check("in a narrow window with a mouse, a press beside the reply box takes the focus with it, and text beside it can still be selected", async (page) => withPage(page, { viewport: VIEWPORT }, async (p) => {
+  reset([session("a", { status: "running" })]);
+  world.busy.add("a");
+  world.said.set("a", "Words to select here.\n\n".repeat(30));
+  await open(p, "/#/preview/a");
+  await p.locator(".said-key").waitFor();
+  await reply(p).fill("a draft");
+  await p.locator(".said-key").click();
+  assert.equal(await p.locator(".said-key").innerText(), "Show less");
+  await p.keyboard.press("Enter");
+  await assertSoon(async () => assert.equal(await p.locator(".said-key").innerText(), "Show all"));
+  assert.deepEqual(sends(), [], "Enter acts on the key, never on the draft");
+  // The first press on text leaves the box and brings the status line back; a drag then selects.
+  await reply(p).focus();
+  await p.locator(".preview-said .md p").first().click();
+  assert.equal(await reply(p).evaluate((el) => el === document.activeElement), false);
+  const at = await p.locator(".preview-said .md p").first().boundingBox();
+  await p.mouse.move(at.x + 2, at.y + at.height / 2);
+  await p.mouse.down();
+  await p.mouse.move(at.x + 80, at.y + at.height / 2, { steps: 5 });
+  await p.mouse.up();
+  assert.ok((await p.evaluate(() => String(getSelection()))).length > 1);
+}));
+
+check("after a reply the right pane keeps the session, also when its request clears before the receipt, until a pick, Next request or Mark read", async (page) => {
+  await desktop(page, async (wide) => {
+    const shown = wide.locator("#app .band-name");
+    const clear = (id) => change(() => { world.sessions = world.sessions.map((row) => row.id === id ? { ...row, context: undefined } : row); });
+    const sendIt = async (text, key = "Send") => { await reply(wide).fill(text); await wide.locator("#app").getByRole("button", { name: key, exact: true }).click(); };
+    const start = async () => { reset(QUEUE()); world.undoable = true; await open(wide); await assertSoon(async () => assert.equal(await shown.textContent(), "First")); };
+    const accepted = () => wide.locator("#app .receipt", { hasText: /^Accepted/u }).waitFor();
+    for (const mode of ["Send", "Queue", "Steer"]) {
+      await start();
+      if (mode !== "Send") { world.busy.add("a"); await wide.locator("#app").getByRole("button", { name: "Stop", exact: true }).waitFor({ timeout: 5_000 }); }
+      // The request clears while the send is still out.
+      await wide.evaluate(() => { window.hubLoading = 0; new MutationObserver(() => { if (/Loading…/u.test(document.querySelector("#app .preview-body")?.textContent ?? "")) window.hubLoading += 1; }).observe(document.querySelector("#app"), { subtree: true, childList: true }); });
+      world.hold = null;
+      await sendIt("go on", mode);
+      await assertSoon(() => assert.equal(typeof world.hold, "function"));
+      clear("a");
+      await wide.waitForTimeout(300);
+      assert.equal(await shown.textContent(), "First", `${mode}: while it is sent`);
+      world.hold();
+      await accepted();
+      // Focus in the pane and later polls change nothing.
+      await reply(wide).click();
+      await wide.waitForTimeout(1_800);
+      assert.equal(await shown.textContent(), "First", `${mode}: after it`);
+      assert.equal(await hashOf(wide), "");
+      assert.equal(await wide.evaluate(() => window.hubLoading), 0, "its text never gives way to Loading");
+    }
+    // Next request leaves it.
+    await wide.evaluate(() => document.activeElement.blur());
+    await wide.keyboard.press("]");
+    await wide.waitForURL(/#\/preview\/b$/u);
+    // Mark read moves on, also with the request the reply left open.
+    await start();
+    await sendIt("noted");
+    await accepted();
+    await markReadKey(wide).click();
+    await assertSoon(async () => assert.equal(await shown.textContent(), "Second"));
+    // A pick leaves it, and the list's own pane then starts at the first request again.
+    await sendIt("thanks");
+    await accepted();
+    await rowOf(wide, "Third").locator(".row-main").click();
+    await wide.waitForURL(/#\/preview\/c$/u);
+    await wide.goBack();
+    await assertSoon(async () => assert.equal(await shown.textContent(), "Second"));
+    // Another conversation in the same session is not the one replied to.
+    await sendIt("again");
+    await accepted();
+    clear("b");
+    change(() => { world.sessions = world.sessions.map((row) => row.id === "b" ? { ...row, piSessionId: "pi-b-new" } : row); });
+    await assertSoon(async () => assert.equal(await shown.textContent(), "Third"));
+  });
+});
+
+if (process.env.SHOTS) for (const scheme of ["light", "dark"]) for (const [width, height] of [[390, 844], [1440, 900]]) check(`overview pictures ${scheme} ${width}`, async (page) => withPage(page, { viewport: { width, height }, colorScheme: scheme, hasTouch: width === 390 }, async (p) => {
+  const shot = async (name) => { await hubFonts(p); await p.waitForTimeout(150); await p.screenshot({ path: join(process.env.SHOTS, `overview-${name}-${width}-${scheme}.png`) }); };
+  talk();
+  waits("a", ["also check it on the phone", "steer"], ["then the docs", "followUp"], ["and the changelog", "followUp"]);
+  await open(p, "/#/preview/a");
+  await earlierKey(p).waitFor();
+  await shot("working");
+  await earlierKey(p).click();
+  await assertSoon(async () => assert.equal((await earlierTexts(p)).length, 3));
+  await shot("earlier-open");
+  say("a", "user", "Thanks, now the docs please");
+  await assertSoon(async () => assert.deepEqual(await factLabels(p), ["Goal", "Agent", "You", "Now", "Queued"]));
+  await shot("you-last");
+  say("a", "assistant", LONG_MESSAGE);
+  await assertSoon(async () => assert.equal(await p.locator(".said-key").isVisible(), true));
+  await shot("long");
+  waits("a"); world.busy.delete("a");
+  change(() => { world.sessions[0] = { ...world.sessions[0], status: "idle", activity: undefined, dismissedRequestId: "old", context: { ...PREVIEW_GOAL("Ship the feedback fixes as one pull request"), attention: { requestId: "old", kind: "ready", title: "Queue fixed on all widths", text: "Done" } } }; });
+  say("a", "assistant", "The docs are in, and the queue shows every message.");
+  await assertSoon(async () => assert.deepEqual(await factLabels(p), ["Goal", "You", "Agent", "Outcome"]));
+  await shot("resting");
+}));
+
+check("overview: an older bridge shows its words in the same order with no age and no count", async (page) => {
+  talk(1);
+  world.spoken.clear();
+  world.prompts.set("a", "Add the docs");
+  world.said.set("a", "Reading them.");
+  await open(page, "/#/preview/a");
+  await agentOf(page).waitFor();
+  assert.deepEqual(await factLabels(page), ["Goal", "You", "Agent", "Now"]);
+  assert.equal(await page.locator(".said-meta, .earlier-key").count(), 0);
+});
+
+check("overview: a failed or interrupted turn, a question and a request keep their own order", async (page) => {
+  talk();
+  await open(page, "/#/preview/a");
+  await earlierKey(page).click();
+  await assertSoon(async () => assert.equal((await earlierTexts(page)).length, 3));
+  world.busy.delete("a");
+  for (const [turnEnd, lead] of [[{ kind: "failed", reason: "credit balance too low" }, ["Ship the feedback fixes as one pull request", "credit balance too low"]], [{ kind: "interrupted", what: "turn" }, ["Ship the feedback fixes as one pull request", "Found it. The list was cut at two."]]]) {
+    change(() => { world.sessions[0] = { ...world.sessions[0], status: "waiting", activity: undefined, turnEnd }; });
+    await page.locator(".agent-said").waitFor({ state: "detached" });
+    assert.deepEqual((await previewOrder(page)).slice(0, 2), lead);
+    assert.equal(await page.locator(".earlier-said, .earlier-key").count(), 0);
+  }
+  change(() => { world.sessions[0] = session("a", { title: "Queue fix", status: "waiting", ...attention("ready", "r1", "All done") }); });
+  await page.locator(".preview-headline", { hasText: "All done" }).waitFor();
+  assert.equal(await page.locator(".agent-said").count(), 0);
+});
+
+for (const width of [390, 1440]) check(`overview: the earlier messages open in place, oldest first, take new ones in, and close with their turn, at ${width}`, async (page) => withPage(page, { viewport: { width, height: 844 }, hasTouch: width === 390 }, async (p) => {
+  talk();
+  await open(p, "/#/preview/a");
+  await earlierKey(p).waitFor();
+  const reads = world.reads.length;
+  // By keyboard: the key keeps focus as it moves above the list.
+  await earlierKey(p).focus();
+  await p.keyboard.press("Enter");
+  await assertSoon(async () => assert.deepEqual(await earlierTexts(p), ["Note 1 about the queue.", "Note 2 about the queue.", "Note 3 about the queue."]));
+  assert.deepEqual(await p.locator(".earlier-said .said-meta").allInnerTexts(), ["4m ago", "4m ago", "4m ago"]);
+  assert.equal(world.reads.length, reads + 1, "one read, and none while it stays open");
+  assert.equal(await earlierKey(p).innerText(), "3 earlier · Show fewer");
+  assert.equal(await earlierKey(p).evaluate((el) => el === document.activeElement && el.getAttribute("aria-expanded")), "true");
+  assert.equal(await p.getByRole("button", { name: "Show older" }).count(), 0);
+  // A message being written is the latest; once recorded it is not counted again, and the one before it joins the list.
+  world.writing.set("a", { role: "assistant", timestamp: 77, content: [{ type: "text", text: "Checking the pho" }] });
+  await assertSoon(async () => assert.match((await metaOf(p))[0], /latest of 5$/u));
+  await assertSoon(async () => assert.equal((await earlierTexts(p)).at(-1), "Found it. The list was cut at two."));
+  const done = say("a", "assistant", "Checking the phone layout.");
+  done.message.timestamp = 77;
+  await agentOf(p).locator("> .preview-said", { hasText: "Checking the phone layout." }).waitFor();
+  assert.match((await metaOf(p))[0], /latest of 5$/u);
+  assert.equal((await earlierTexts(p)).length, 4);
+  assert.equal(await earlierKey(p).evaluate((el) => el === document.activeElement && el.textContent), "4 earlier · Show fewer", "the key keeps focus as the count grows");
+  assert.equal(await p.evaluate(() => location.hash), "#/preview/a", "nothing jumps to the conversation");
+  await earlierKey(p).click();
+  assert.equal(await p.locator(".earlier-said").count(), 0);
+  assert.equal(await earlierKey(p).innerText(), "4 earlier");
+  await earlierKey(p).click();
+  await assertSoon(async () => assert.equal((await earlierTexts(p)).length, 4));
+  // Another branch closes it.
+  world.writing.delete("a");
+  world.branches.set("a", []);
+  world.branchId = "moved";
+  say("a", "user", "Another branch");
+  work("a", "Branch one.");
+  work("a", "Branch two.");
+  await assertSoon(async () => assert.equal(await earlierKey(p).innerText(), "1 earlier"));
+  assert.equal(await p.locator(".earlier-said").count(), 0);
+  assert.equal(JSON.stringify(await p.evaluate(() => ({ ...localStorage, ...sessionStorage }))).includes("Branch one"), false, "never stored");
+}));
+
+check("overview: many earlier messages come a page at a time, a failed read says so on its line, and a late one is dropped", async (page) => {
+  talk(50);
+  await open(page, "/#/preview/a");
+  await earlierKey(page).click();
+  const older = page.getByRole("button", { name: "Show older" });
+  await older.waitFor();
+  assert.equal((await earlierTexts(page)).length, 19);
+  assert.equal((await earlierTexts(page))[0], "Note 31 about the queue.");
+  world.failEarlier = new Error("Bridge busy");
+  await older.click();
+  await page.locator(".earlier-said").getByText("Could not load · HTTP 503").waitFor();
+  assert.equal((await earlierTexts(page)).length, 19, "the rest stays");
+  world.failEarlier = undefined;
+  await page.locator(".earlier-said").getByRole("button", { name: "Retry" }).click();
+  await assertSoon(async () => assert.equal((await earlierTexts(page)).length, 39));
+  await older.click();
+  await assertSoon(async () => assert.equal((await earlierTexts(page)).length, 49));
+  assert.equal((await earlierTexts(page))[0], "Note 1 about the queue.");
+  assert.equal(await older.count(), 0, "your message ends it");
+  assert.doesNotMatch(await agentOf(page).innerText(), /older answer/u);
+  // The page read already holds your next message, before the preview knows of it: its turn never joins this list.
+  await earlierKey(page).click();
+  await page.evaluate(() => { const real = fetch; window.fetch = async (path, ...rest) => { if (String(path).includes("conversation=0")) await new Promise((done) => { window.go = done; }); return real(path, ...rest); }; });
+  await page.waitForTimeout(1_600);
+  say("a", "user", "Next thing");
+  // More than a page of it.
+  for (let n = 0; n < 25; n += 1) work("a", "An answer to the next thing.");
+  await earlierKey(page).click();
+  await page.waitForTimeout(500);
+  assert.ok((await earlierTexts(page)).length > 0);
+  assert.equal((await earlierTexts(page)).some((text) => text.includes("next thing")), false);
+  await page.reload();
+  await agentOf(page).waitFor();
+  work("a", "And another.");
+  await earlierKey(page).waitFor();
+  await earlierKey(page).click();
+  await assertSoon(async () => assert.equal((await earlierTexts(page)).length, 19));
+  // A read still out when you write again shows nothing of the turn before.
+  await earlierKey(page).click();
+  world.readDelayMs = 1_800;
+  await earlierKey(page).click();
+  say("a", "user", "Something new");
+  await assertSoon(async () => assert.deepEqual(await factLabels(page), ["Goal", "Agent", "You", "Now"]));
+  await page.waitForTimeout(2_000);
+  world.readDelayMs = 0;
+  assert.equal(await page.locator(".earlier-said").count(), 0);
+});
+
+check("overview: polling keeps the place read among the earlier messages, also when the latest joins them", async (page) => {
+  for (const [width, height] of [[390, 620], [1440, 620]]) {
+    await page.setViewportSize({ width, height });
+    talk(12);
+    await open(page, "/#/preview/a");
+    await earlierKey(page).click();
+    await assertSoon(async () => assert.equal((await earlierTexts(page)).length, 11));
+    const latest = agentOf(page).locator("> .said-meta");
+    await latest.evaluate((el) => window.scrollBy(0, el.getBoundingClientRect().top - 250));
+    const read = page.locator(".earlier-said li", { hasText: "Note 10 about" });
+    const top = () => read.evaluate((el) => el.getBoundingClientRect().top);
+    const was = await top();
+    work("a", "One more thing.");
+    await assertSoon(async () => assert.equal((await earlierTexts(page)).length, 12));
+    await page.waitForTimeout(300);
+    assert.ok(Math.abs(await top() - was) <= 1.5, `${width}: ${was} to ${await top()}`);
+  }
 });
 
 const LONG_MESSAGE = ["Here is what I found so far in the checkout.", "", "| Country | Addresses tried | Wrongly refused |", "|---|---:|---:|", ...Array.from({ length: 12 }, (_, n) => `| Country ${n} | ${n * 7} | ${n} |`), "", "```js", `const wide = "${"x".repeat(240)}";`, "```", "", ...Array.from({ length: 20 }, (_, n) => `Paragraph ${n} of a long message.\n`)].join("\n");
@@ -17931,7 +18377,7 @@ check("preview: text being written, a call and a queued message that come and go
       await still("writing");
     }
     change(() => { world.sessions = [row({ current: { tool: "bash", detail: "npm test", at: Date.now() } })]; });
-    await factOf(p, "Running").waitFor();
+    await factOf(p, "Now").getByText("npm test").first().waitFor();
     waits("a", ["One", "steer"], ["Two", "followUp"]);
     await factOf(p, "Queued").waitFor();
     await still("a call and queued messages");
@@ -17967,7 +18413,7 @@ check("preview: ages move in place, unknown activity says nothing, and older bri
     // A screen reader hears the project, then the title.
     assert.ok(await page.getByRole("heading", { level: 1, name: new RegExp(`^${project} Session title`, "u") }).count());
     await open(page, "/#/preview/old");
-    assert.match(await factOf(page, "Running").innerText(), /^npm test\s+1m$/u);
+    assert.match(await factOf(page, "Now").innerText(), /^Running npm test\s+1m$/u);
     assert.equal(await page.locator(".ro-activity").count(), 0);
     await page.getByRole("button", { name: "Show the whole call" }).click();
     assert.equal(await page.locator(".run-text").textContent(), "npm test");

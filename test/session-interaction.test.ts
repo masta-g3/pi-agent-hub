@@ -693,6 +693,34 @@ test("a near-cap questionnaire drops skills instead of failing the state reply",
   } finally { await f.close(); }
 });
 
+test("the state reply still fits beside a near-cap questionnaire, with whole ages, counts and earlier messages or none", async () => {
+  const at = "2026-12-26T10:00:00.000Z";
+  const entry = (id: string, role: string, content: string) => ({ type: "message", id, timestamp: at, message: { role, content } });
+  const words = "\"界".repeat(LAST_MESSAGE_CHARS);
+  let branch: unknown[] = [];
+  const f = await fixture({ getBranch: () => branch });
+  try {
+    const cap = INTERACTION_BYTE_CAP;
+    const size = (state: unknown) => Buffer.byteLength(JSON.stringify({ version: 1, id: "x".repeat(128), ...f.server.target, ok: true, result: state })) + 1;
+    const ask = (length: number) => f.bus.emit("rpiv:ask-user:prompt", { toolCallId: "call", questions: Array.from({ length: 4 }, (_, i) => ({ question: `Question ${i} ` + "q".repeat(length), header: `Tab ${i}`, options: [{ label: "A", description: "first" }, { label: "B", description: "second" }] })) });
+    ask(1_000);
+    const room = cap - size(await f.request({ kind: "state" }, "x".repeat(128))) + 4_000;
+    // Every amount of room from none to plenty: the frame never passes its cap, and nothing describes a text that is not there.
+    const seen = new Set<string>();
+    for (const left of [0, 20, 60, 90, 120, 160, 200, 260, 400, 900, 3_000, 14_000]) for (const last of ["user", "assistant"]) {
+      branch = [entry("a0", "assistant", words), entry("u1", "user", "Go on"), ...(last === "assistant" ? [entry("a1", "assistant", words)] : [])];
+      ask(Math.floor((room - left) / 4));
+      const state = await f.request({ kind: "state" }, "x".repeat(128)) as SessionInteractionState;
+      assert.equal(state.pending[0]!.params.questions.length, 4);
+      assert.ok(size(state) <= cap, `${left}: ${size(state)}`);
+      assert.ok(state.lastPrompt || state.lastPromptAt === undefined);
+      assert.ok(state.lastMessage || state.lastMessageAt === undefined && state.turn === undefined);
+      for (const key of ["lastPrompt", "lastPromptAt", "lastMessage", "lastMessageAt", "turn", "previousMessage"] as const) if (state[key] !== undefined) seen.add(key);
+    }
+    assert.equal(seen.size, 6, "the room reaches from nothing to every field");
+  } finally { await f.close(); }
+});
+
 test("busy messages expand only a loaded, unshadowed /skill: command", async () => {
   const sent: unknown[] = [];
   let commands = [skill("review"), skill("shadow"), { name: "skill:shadow", source: "extension" }];
@@ -1026,7 +1054,12 @@ test("state carries your latest prompt on the live branch as one bounded line, b
 test("a subagent's read-only bridge sends no prompt line", async () => {
   const branch = [{ type: "message", id: "u1", timestamp: "2026-12-23T10:00:00.000Z", message: { role: "user", content: "Parent task text" } }];
   const f = await fixture({ getBranch: () => branch, readOnly: true });
-  try { assert.equal("lastPrompt" in (await f.request({ kind: "state" }) as SessionInteractionState), false); } finally { await f.close(); }
+  try {
+    assert.equal("lastPrompt" in (await f.request({ kind: "state" }) as SessionInteractionState), false);
+    branch.push({ type: "message", id: "a1", timestamp: "2026-12-23T10:01:00.000Z", message: { role: "assistant", content: "Mapped." } });
+    const { lastMessage, lastMessageAt, turn } = await f.request({ kind: "state" }) as SessionInteractionState;
+    assert.deepEqual([lastMessage, lastMessageAt, turn], ["Mapped.", undefined, undefined], "nor times or a count");
+  } finally { await f.close(); }
 });
 
 test("live text: both reads carry the message being written, and stop once the branch holds it", async () => {
@@ -1068,7 +1101,9 @@ test("live text: both reads carry the message being written, and stop once the b
     assert.equal((await read()).live!.text, "Hello there");
     message(2, thinking, text("Hello there"), call, text("And more"));
     assert.equal((await read()).live!.text, "And more");
-    assert.equal((await state()).lastMessage, "Hello there\nAnd more");
+    const counted = await state();
+    assert.equal(counted.lastMessage, "And more", "the newest part, as the conversation shows it");
+    assert.deepEqual([counted.lastMessageAt, counted.turn], [2, { branchId: first.branchId, user: "u1", messages: 2 }], "the text being written counts once and has no entry yet");
     assert.equal(JSON.stringify([await read(), await state()]).includes("SECRET"), false);
 
     // Written but not in the branch yet: still live, so no read finds neither. Then the recorded items name it.
@@ -1077,7 +1112,9 @@ test("live text: both reads carry the message being written, and stop once the b
     const done = await read({ since });
     assert.equal(done.live, undefined);
     assert.deepEqual(done.items!.slice(2).map((item) => [item.id, item.text, item.started]), [["a2", "Hello there", 2], ["a2:t1", "And more", 2]]);
-    assert.equal((await state()).writing, undefined);
+    const recorded = await state();
+    assert.equal(recorded.writing, undefined);
+    assert.deepEqual([recorded.lastMessageAt, recorded.turn], [Date.parse(at), { branchId: first.branchId, user: "u1", messages: 3, latest: "a2:t1" }]);
   } finally { await f.close(); }
 });
 
