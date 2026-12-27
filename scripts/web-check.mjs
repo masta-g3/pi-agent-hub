@@ -4938,7 +4938,7 @@ for (const [width, height] of [[390, 844], [820, 1180], [1440, 900]]) check(`a p
   work("a", "Waiting for its review.", [["tmux_subagent", { action: "wait" }, null]]);
   await open(p);
   const line = rowOf(p, "Checkout").locator(".status-line").first();
-  await line.getByText("Waiting critic · read src/cart.ts").waitFor();
+  await line.getByText("Waiting for critic · read src/cart.ts").waitFor();
   assert.equal(await line.locator(".request, .fault").count(), 0, "a state, not a request");
   await open(p, "/#/preview/a");
   const state = (word) => p.locator(".preview-readout .ro-state").filter({ hasText: new RegExp(`${word}$`, "u") });
@@ -4962,16 +4962,16 @@ for (const [width, height] of [[390, 844], [820, 1180], [1440, 900]]) check(`a p
   await p.locator(".readout .ro-state", { hasText: "Working" }).waitFor();
   show({ status: "idle" }, critic);
   await p.locator(".readout .ro-state", { hasText: "Waiting for subagent" }).waitFor();
-  // A workflow parent keeps its step's name on the row; the wait takes the place of the nodes.
+  // A wait reads the same with a workflow step: it takes the place of the step's name and nodes, and the title names the step.
   show({ status: "idle", workflow: { ...WORKFLOW, lens: { stages: [{ label: "Types", state: "active" }] } } }, critic);
   await open(p);
   const named = rowOf(p, "Checkout").locator(".status-line").first();
   await named.getByText("Waiting for critic").waitFor();
-  assert.deepEqual([await named.locator(".step-name").count(), await named.locator(".step-nodes").count()], [1, 0]);
+  assert.deepEqual([await named.locator(".step-name").count(), await named.locator(".step-nodes").count()], [0, 0]);
   // The producer's own label where it gives one; its short name only without.
-  assert.equal(await named.locator(".step-name").textContent(), "exe");
+  assert.equal(await rowOf(p, "Checkout").locator(".head .step").textContent(), "exe");
   show({ status: "idle", workflow: { steps: STEPS_PEX, activeIndex: 1, updatedAt: 1, lens: { stages: [{ label: "Types", state: "active" }] } } }, critic);
-  await named.locator(".step-name", { hasText: /^Execute$/u }).waitFor();
+  await rowOf(p, "Checkout").locator(".head .step", { hasText: /^Execute$/u }).waitFor();
 }));
 
 check("room held after a fold closes near the end never stops a scroll, and goes once the reader is above it", async (page) => {
@@ -9713,7 +9713,7 @@ check("rows keep new only outside the NEW heading; micro rows name runners and c
   await open(page);
   await hubHead(page).waitFor();
   // Under the NEW heading the heading says new; the first line holds the project, then its facts at the right.
-  assert.deepEqual(await hubHead(page).evaluate((head) => [...head.children].map((el) => el.className)), ["project", "fill", "live mono", "request", "step", "state-dot live"]);
+  assert.deepEqual(await hubHead(page).evaluate((head) => [...head.children].map((el) => el.className)), ["project", "fill", "live mono", "request", "state-dot live"], "an orchestrator's row leaves its own step out");
   assert.equal(await page.locator(".row", { hasText: "Check Pending" }).locator(".wt-mark").count(), 0, "the worktree check is the summary's");
   // Folded: both child requests are hidden.
   assert.equal(await hubHead(page).locator(".request").textContent(), "?2 subagent");
@@ -11666,46 +11666,100 @@ check("step nodes: a board card shows its nodes from the card's edge, wrapped, n
   }
 });
 
-check("a declared run reads ORCH while its agent plans the next ticket, waits for a runner, or runs a command", async (page) => {
+check("a declared run reads ORCH while its agent plans the next ticket or runs a command, and waits as any session does", async (page) => {
   const planning = { orchestration: { ticketIds: ["reach-001", "reach-002"] }, workflow: { steps: STEPS_PEX, activeIndex: 0, updatedAt: 1 } };
   const runner = session("r1", { kind: "subagent", parentId: "o", status: "running", agentName: "ticket-runner", piSessionId: undefined, interaction: undefined });
-  const name = () => rowOf(page, "Reach epic").locator(".status-line .step-name");
-  for (const [over, words] of [[{ status: "idle" }, /ORCHWaiting for ticket-runner/u], [{ status: "running", activity: { current: { tool: "read", detail: "plan.md", at: Date.now() } } }, /ORCHDoing read plan.md/u], [{ status: "running" }, /ORCHThinking/u], [{ status: "running", workflow: { ...planning.workflow, lens: { stages: [{ label: "Types", state: "active" }] } } }, /^ORCH/u]]) {
-    reset([session("o", { title: "Reach epic", ...planning, ...over }), ...(words.source.includes("Thinking") ? [] : [runner])]);
+  const activity = { current: { tool: "read", detail: "plan.md", at: Date.now() } };
+  const executing = { ...planning.workflow, activeIndex: 1 };
+  // An older Rules sends the parent's own planning step: its nodes and words never reach the row.
+  const stages = { doing: "Writing plan", stages: [{ label: "Types", state: "active" }] };
+  for (const [over, words] of [[{ status: "idle" }, "Waiting for ticket-runner"], [{ status: "running", activity }, "ORCHPlanning"], [{ status: "running", workflow: { ...planning.workflow, lens: stages } }, "ORCHPlanning"],
+    [{ status: "running", workflow: executing, activity }, "ORCHDoing read plan.md"], [{ status: "running", workflow: executing }, "ORCHThinking"]]) {
+    reset([session("o", { title: "Reach epic", ...planning, ...over }), ...(words === "ORCHThinking" ? [] : [runner])]);
     await open(page);
-    await name().waitFor();
-    assert.equal(await name().textContent(), "ORCH");
-    assert.match((await rowOf(page, "Reach epic").locator(".status-line").first().textContent()).replace(/\s+/gu, " "), words);
+    const line = rowOf(page, "Reach epic").locator(".status-line").first();
+    await line.waitFor();
+    assert.equal((await line.textContent()).replace(/\s+/gu, " "), words);
+    assert.deepEqual([await line.locator(".step-nodes").count(), await rowOf(page, "Reach epic").locator(".head .step").count()], [0, 0]);
   }
 });
 
-check("step nodes: an orchestrator's run leads its row and its summary shows every ticket id, never clipped", async (page) => {
+check("an orchestrator's row ends with its count, uncut at every width, and its cards tell direct from nested subagents", async (page) => {
+  const ids = Array.from({ length: 7 }, (_, index) => `shop-00${index + 1}`);
+  const run = { label: "RUN", nodes: ids.map((id, index) => ({ label: id.slice(-3), state: index < 2 ? "done" : "pending" })), tickets: ids.map((id, index) => ({ id, state: index < 2 ? "committed" : "queued", since: 1 })), stepOrder: ["PL", "EX"] };
+  const lens = (doing) => ({ orchestration: { ticketIds: ids }, lens: { ...(doing ? { doing } : {}), progress: { completed: 2, total: 7, unit: "committed" }, run } });
+  const kid = (id, parentId = "o") => session(id, { kind: "subagent", parentId, status: "running", agentName: id, piSessionId: undefined, interaction: undefined });
+  const kids = [kid("a"), kid("b"), kid("c"), kid("n", "a")];
+  const long = "Checking the shop-003 review against every acceptance criterion of the plan and its critics";
+  for (const width of [340, 390, 900, 1440]) for (const [over, words] of [[{ status: "running", ...lens("Planning") }, "ORCHPlanning· 2 of 7 done"], [{ status: "running", ...lens(long) }, `ORCH${long}· 2 of 7 done`], [{ status: "idle", ...lens() }, "Waiting for 3 subagents· 2 of 7 done"],
+    [{ status: "running", ...lens(), orchestration: { ticketIds: ids, goal: "Ship the shop" }, activity: { recent: [{ tool: "read", detail: "a.ts", at: Date.now() }] } }, "ORCHShip the shop· 2 of 7 done"]]) {
+    reset([session("o", { title: "Shop epic", group: "web", ...over }), ...kids]);
+    await page.setViewportSize({ width, height: 800 });
+    await open(page);
+    const line = rowOf(page, "Shop epic").locator(".status-line").first();
+    await line.waitFor();
+    assert.equal(await line.textContent(), words);
+    assert.equal(await line.locator(".step-nodes, .row-tasks").count(), 0);
+    const cut = await line.evaluate((el) => { const edge = el.closest(".row-main").getBoundingClientRect().right + 0.5; const count = el.querySelector(".row-count"), name = el.querySelector(".step-name");
+      return [count.getBoundingClientRect().right > edge, count.scrollWidth > count.clientWidth + 1, Boolean(name) && name.scrollWidth > name.clientWidth + 1]; });
+    assert.deepEqual(cut, [false, false, false], `${width}: ${words}`);
+    if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `orch-${width}-${words.slice(0, 12).replace(/\W/gu, "")}.png`) });
+  }
+  await open(page, "/#/preview/o");
+  await page.getByText("3 direct, 1 nested running").first().waitFor();
+  assert.equal(await page.locator(".preview-run").count(), 1, "also beside the run");
+  await open(page, "/#/s/o");
+  await page.locator(".ro-summary").click();
+  await host(page).getByText("3 direct, 1 nested running").waitFor();
+  // The board keeps the run's nodes while the run waits.
+  await open(page, "/#/board");
+  await page.locator(".board .step-nodes").first().waitFor();
+});
+
+check("a run of one ticket shows its list while its agent plans", async (page) => {
+  // An older Rules sends the parent's own plan list: it names no ticket.
+  reset([session("o", { title: "Shop ticket", status: "running", orchestration: { ticketIds: ["shop-001"] }, workflow: { steps: STEPS_PEX, activeIndex: 0, updatedAt: 1, lens: { doing: "Writing plan", list: { label: "DRAFT", items: [{ state: "done", text: "plan written" }], before: 0, after: 0 } } } })]);
+  await open(page, "/#/preview/o");
+  await factOf(page, "Now").getByText(/^Step 1 of /u).waitFor();
+  assert.equal(await factOf(page, "Ticket").count(), 0);
+  reset([session("o", { title: "Shop ticket", status: "running", orchestration: { ticketIds: ["shop-001"] }, lens: { doing: "Planning", stages: [{ label: "PL", state: "pending" }], list: { label: "TIX", items: [{ state: "pending", text: "shop-001 queued" }], before: 0, after: 0 } } })]);
+  await open(page);
+  assert.equal(await rowOf(page, "Shop ticket").locator(".status-line").first().textContent(), "ORCHPlanning");
+  await open(page, "/#/preview/o");
+  assert.equal(await factOf(page, "Ticket").innerText(), "shop-001 queued");
+  // Once committed the ticket still shows; between calls the board keeps the last one, as its ticket line names the goal.
+  reset([session("o", { title: "Shop ticket", status: "running", orchestration: { ticketIds: ["shop-001"], goal: "Ship the shop" }, activity: { recent: [{ tool: "read", detail: "plan.md", at: Date.now() }] }, lens: { list: { label: "TIX", items: [{ state: "done", text: "shop-001 committed" }], before: 0, after: 0 } } })]);
+  await open(page, "/#/preview/o");
+  assert.equal(await factOf(page, "Ticket").innerText(), "shop-001 committed");
+  await open(page, "/#/board");
+  await page.locator(".board .board-line").getByText("Last read plan.md").waitFor();
+});
+
+check("step nodes: an orchestrator's board card draws its run and its summary shows every ticket id, never clipped", async (page) => {
   const lens = ORCHESTRATION_RUN_ENTRY.lens;
-  // A dense run keeps its gate in the narrowest row: a 340px phone and the 900px sidebar.
+  // A dense run keeps its gate on a board card, also on a 340px phone.
   const dense = { run: { label: "RUN", nodes: [...Array.from({ length: 22 }, (_, index) => ({ label: String(index + 1).padStart(3, "0"), state: "active" })),
     { label: "023", state: "attention" }, { label: "024", state: "pending" }, { label: "PR #41", state: "pending", gate: true }] } };
   for (const width of [340, 900]) {
-    // Enough rows to scroll, so a classic scrollbar takes its width too.
-    reset([session("dense", { title: "Dense run", group: "web", status: "running", lens: dense }), ...Array.from({ length: 30 }, (_, index) => session(`q${index}`, { title: `Quiet ${index}`, group: "web", status: "running" }))]);
+    reset([session("dense", { title: "Dense run", group: "web", status: "running", lens: dense })]);
     await page.setViewportSize({ width, height: 800 });
-    await open(page);
-    const nodes = page.locator(".row", { hasText: "Dense run" }).locator(".step-nodes");
+    await open(page, "/#/board");
+    const nodes = page.locator(".board .step-nodes");
     await nodes.waitFor();
     const cut = await nodes.evaluate((el) => [...el.querySelectorAll(".sp-node")].some((node) => node.getBoundingClientRect().right > el.getBoundingClientRect().right + 0.5));
     assert.equal(cut, false, `dense run at ${width}`);
-    assert.deepEqual(await nodes.locator(".sp-node").allTextContents(), [`${nerd.activeStep}22`, "!", "·", "◇"]);
+    assert.deepEqual(await nodes.locator(".sp-node").allTextContents(), [nerd.activeStep.repeat(22), "!", "·", "◇"]);
   }
   for (const viewport of [VIEWPORT, WIDE]) {
     reset([session("run", { title: "Web parity epic", group: "web", status: "running", lastActivityAt: Date.now() - 60_000, lens, orchestration: { ticketIds: ["web-parity-001"] } })]);
     await page.setViewportSize(viewport);
     await open(page);
     const row = page.locator(".row", { hasText: "Web parity epic" });
-    await row.locator(".step-nodes").waitFor();
-    assert.equal(await row.locator(".status-line .step-name").textContent(), "ORCH");
-    assert.deepEqual(await row.locator(".sp-node").allTextContents(), [`${nerd.ready}${nerd.ready}`, `${nerd.activeStep} 003`, `${nerd.activeStep} 004`, "! 005", "·", "◇"]);
-    const fit = await row.locator(".step-nodes").evaluate((nodes) => ({ cut: [...nodes.querySelectorAll(".sp-node")].some((node) => node.getBoundingClientRect().right > nodes.getBoundingClientRect().right + 0.5),
-      lines: new Set([...nodes.querySelectorAll(".sp-node")].map((node) => Math.round(node.getBoundingClientRect().top))).size }));
-    assert.deepEqual(fit, { cut: false, lines: 1 }, `row at ${viewport.width}`);
+    assert.equal(await row.locator(".status-line").first().textContent(), "ORCHWaiting on the web-parity-003 execute gate· 2 of 6 done");
+    await open(page, "/#/board");
+    const nodes = page.locator(".board .step-nodes");
+    await nodes.waitFor();
+    assert.deepEqual(await nodes.locator(".sp-node").allTextContents(), [`${nerd.ready}${nerd.ready}`, `${nerd.activeStep} 003 EX`, `${nerd.activeStep} 004 RV`, "! 005", "·", "◇ PR #41"]);
     await open(page, "/#/s/run");
     // A phone opens the summary as a sheet, a wider page as a drop-down.
     await page.locator(".ro-summary").click();

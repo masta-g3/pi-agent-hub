@@ -168,7 +168,7 @@ test("the inspector follows the current direct runner, not a previous attempt or
 const render = (sessions: RuntimeSession[], input: Partial<BuildRenderModelInput> = {}) => renderFleet(sessions, { selectedId: "orch", width: 140, height: 60, now: NOW, ...input });
 const text = (layout: ReturnType<typeof render>) => layout.lines.map(stripAnsi);
 
-test("an orchestrator row carries its count badge, failed children, a gauge and the stalled ticket; its age is the last move", () => {
+test("an orchestrator row carries its count badge, failed children, what it does and its count; its age is the last move", () => {
   const rows = [
     session("other"),
     orchestrator(),
@@ -181,8 +181,8 @@ test("an orchestrator row carries its count badge, failed children, a gauge and 
   assert.doesNotMatch(title, /↳/);
   assert.match(title, /9m$/);
   const run = lines[lines.indexOf(title) + 1]!;
-  assert.match(run, /ORCH\s+■■■▲□\s+▲ 003 RV 50m/);
-  // The run line names the ticket, so the title does not repeat it.
+  assert.equal(run.trim(), "ORCH     003 at review · 2 of 5 done");
+  // The card and the board name the stalled ticket; the title does only where the row has no second line.
   assert.doesNotMatch(title, /▲/);
   // A compressed title keeps the problem ticket and time without moving its step to the right.
   const short = text(render(rows, { selectedId: "other", width: 80, height: 14 })).find((line) => line.includes("Hub Quality Audit"))!;
@@ -201,7 +201,7 @@ test("the run summary separates problems from slow work without repeating a tick
   for (const gone of [/TIX/, /\bNOW\b/, /\bSUB\b/, /WHERE/]) assert.doesNotMatch(card, gone);
 });
 
-test("a short run keeps its gauge, a long one gets a cell per ticket where it fits, and long ids leave step and time readable", () => {
+test("a list row counts its run in words, the board gauges it, and long ids leave step and time readable", () => {
   const tickets = (count: number, id = (index: number) => `w-${String(index + 1).padStart(3, "0")}`) => Array.from({ length: count }, (_, index) =>
     ({ id: id(index), state: index ? "queued" as const : "running" as const, ...(index ? {} : { step: "EX" }), since: NOW - MIN }));
   type Ticket = NonNullable<WorkflowLensRun["tickets"]>[number];
@@ -210,7 +210,7 @@ test("a short run keeps its gauge, a long one gets a cell per ticket where it fi
     const lines = text(render([session("other"), orchestrator({ lens: { run: run(list) }, orchestration: { ticketIds: list.map((each) => each.id) } })], { selectedId: "other", ...values }));
     return lines[lines.findIndex((line) => line.includes("Hub Quality Audit")) + 1]!;
   };
-  assert.match(rowOf(tickets(2)), /ORCH\s+■□/);
+  assert.match(rowOf(tickets(2)), /ORCH\s+0 of 2 done/);
   // A share gauge never exceeds its room: 24 tickets of five kinds in a narrow row.
   const mixedKinds = Array.from({ length: 24 }, (_, index) => ({ id: `m-${String(index + 1).padStart(3, "0")}`,
     state: index < 20 ? "committed" as const : index === 20 ? "running" as const : index === 21 ? "parked" as const : index === 22 ? "running" as const : "queued" as const,

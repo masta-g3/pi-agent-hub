@@ -5,7 +5,7 @@ import { glyphs, worktreeGlyph } from "./glyphs.js";
 import { basename, dirname, parse, resolve, sep } from "node:path";
 import { sessionClosure, type SessionSection } from "../core/session-bucket.js";
 import { parseDashboardFilter } from "../core/dashboard-filter.js";
-import { declaredRun, foldedWord, foldsAway, handoffEvidence, isCompacting, waitingForHelpers, type HandoffEvidence, type HelperWait } from "../core/row-lead.js";
+import { declaredRun, foldedWord, foldsAway, handoffEvidence, helperSplit, isCompacting, orchestrates, runCount, waitingForHelpers, type HandoffEvidence, type HelperWait } from "../core/row-lead.js";
 import { effectiveSnooze, visibleAttention } from "../core/unread.js";
 import { wakeTime } from "../core/snooze.js";
 import { failedTurn, turnEndOf } from "../core/turn.js";
@@ -113,6 +113,8 @@ export interface RenderSession {
   runningSubagent?: { agentName: string; taskPreview?: string };
   /** The helpers it waits for; see `waitingForHelpers()`. */
   waiting?: HelperWait;
+  /** Running direct and nested subagents, when both exist; see `helperSplit()`. */
+  helperSplit?: string;
   hiddenChildRequestCount?: number;
   workflow?: WorkflowRuntimeSnapshot;
   /** A producer lens without a workflow position, such as an orchestrator's run. */
@@ -124,6 +126,10 @@ export interface RenderSession {
   orchestrator?: true;
   /** The orchestrator's run as the dashboard shows it, overlaid with its runners' live facts. */
   run?: RunView;
+  /** Its committed tickets in the list row's words; see `runCount()`. */
+  runCount?: string;
+  /** What the whole run is for, as its producer published it. */
+  runGoal?: string;
   /** Descendant subagents in error: a count only, it never promotes the owner. */
   failedSubagentCount?: number;
   /** The run ticket this subagent works, when its direct parent orchestrates that ticket. */
@@ -1109,6 +1115,8 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
   const evidence = handoffEvidence(session);
   const waiting = subagentStats?.running ? waitingForHelpers(session, tree.descendants(session.id)) : undefined;
   const closure = sessionClosure(session);
+  const split = subagentStats?.running ? helperSplit(session.id, tree.descendants(session.id)) : undefined;
+  const count = runCount(session);
   return {
     id: session.id,
     cockpitTier,
@@ -1156,6 +1164,7 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
       ...(session.id === cockpitOwnerId && hiddenChildRequestCount ? { hiddenChildRequestCount } : {}),
     } : {}),
     ...(waiting ? { waiting } : {}),
+    ...(split ? { helperSplit: split } : {}),
     ...(attention ? { attention } : {}),
     ...(evidence ? { evidence } : {}),
     workflow: session.workflow,
@@ -1163,8 +1172,10 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
     worktreeBranch: worktree?.branch ?? session.worktreeBranch,
     worktreeLifecycle: effectiveWorktreeLifecycle(session),
     worktreeMarker: worktreeGlyph(worktreeMarker(session)),
-    ...(session.orchestration?.ticketIds.length ? { orchestrator: true } : {}),
+    ...(orchestrates(session) ? { orchestrator: true } : {}),
     ...(run ? { run } : {}),
+    ...(count ? { runCount: count } : {}),
+    ...(orchestrates(session) && session.orchestration!.goal ? { runGoal: session.orchestration!.goal } : {}),
     ...orchestratedTicket(session, tree),
     ...(pinned ? { pinned: true } : {}),
     ...(pinSlot !== undefined ? { pinSlot } : {}),
