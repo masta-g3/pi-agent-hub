@@ -1,7 +1,7 @@
 import { glyphs, unicode } from "./glyphs.js";
 import { conversationDashboardFooter } from "./dashboard-commands.js";
 import { Markdown, truncateToWidth, visibleWidth, wrapTextWithAnsi, type MarkdownTheme } from "@earendil-works/pi-tui";
-import { conversationText as cleanMarkdown, type ConversationItem, type ConversationPage, type Exchange, type ToolDetail, type ToolLine } from "../core/conversation.js";
+import { conversationText as cleanMarkdown, type ConversationItem, type ConversationPage, type Exchange, type LiveText, type ToolDetail, type ToolLine } from "../core/conversation.js";
 import { acceptPage, callParts, callResult, clearTranscript, groupSummary, partsSummary, runParts, RUNNING_CELLS, runSummary, shownItems, type RunPart, type SummaryPart, type Transcript } from "../core/transcript.js";
 import type { ConversationNotice } from "../core/turn.js";
 import { sameInteractionTarget, type InteractionTarget, type SessionInteractionState } from "../core/session-interaction.js";
@@ -35,6 +35,8 @@ export class SelectedInteractionObserver {
   private inFlight?: number;
   private generation = 0;
   private observedAt = -Infinity;
+  /** How many states were read; a throttled `poll()` reads none. */
+  reads = 0;
   setTarget(target?: InteractionTarget): void {
     if (sameInteractionTarget(this.target, target)) return;
     this.target = target;
@@ -59,6 +61,7 @@ export class SelectedInteractionObserver {
       const state = await readState(target);
       if (!current()) return false;
       this.state = state;
+      this.reads++;
       this.error = undefined;
       if (read) await read(target, current);
     } catch (error) {
@@ -126,6 +129,12 @@ export class ConversationReader implements Transcript {
   private revealId?: string;
   /** What the agent does now, while it works: the transcript's last row. Set before each render. */
   now?: LiveNow;
+  /** The text so far of the message being written: the turn's newest note, outside the pages until Pi records it. Memory only. */
+  live?: ConversationItem;
+  /** The live text whose end the reader chose to follow. */
+  private followed?: string;
+  /** Answers that were read as live text: they take no heading over the rows on screen. */
+  private adopted = new Set<string>();
   /** Items drawn while the agent worked: their turn stays as it is until the conversation is closed. */
   private kept = new Set<string>();
   /** Where a turn that was already long when it first showed starts; one row above stands for the earlier notes. */
@@ -141,6 +150,7 @@ export class ConversationReader implements Transcript {
   clear(): void {
     clearTranscript(this);
     this.anchor = undefined; this.lines = []; this.top = 0; this.revealId = undefined;
+    this.live = undefined; this.followed = undefined; this.adopted.clear();
     this.kept.clear(); this.starts.clear(); this.openRuns.clear(); this.openCalls.clear(); this.mark = undefined; this.shown = [];
   }
   accept(page: ConversationPage, older = false): void {
@@ -150,10 +160,18 @@ export class ConversationReader implements Transcript {
     const below = older && this.anchor?.run && this.lines[this.top]?.run?.some((id) => this.openRuns.has(id)) ? this.lines[this.top + 1] : undefined;
     if (below) this.anchor = { id: below.id, offset: below.offset, item: below.item ?? below.id, above: true };
     const hadItems = this.items.length > 0;
+    const { newMessages } = this;
     const appended = acceptPage(this, page, older);
+    // The message that was on screen as it was written is not new: its record takes the place of the live text.
+    const endChosen = this.live !== undefined && this.followed === this.live.id;
+    const written = older ? undefined : this.adoptLive();
+    const arrived = appended.slice(written ? appended.indexOf(written) + 1 : 0);
+    if (written && !arrived.length && this.revision) this.newMessages = newMessages;
     // A new message is revealed from its start; a first page opens at the end.
     // A question that arrived with its answer is not drawn: the answer's block is.
-    if (hadItems && this.following && appended.length) this.revealId = (appended.find((item) => !item.interim && item.role !== "question") ?? shownItems(appended)[0]!).id;
+    // A record can be longer than the text that was on screen: its start stays in view, unless the reader chose the end.
+    if (written && this.following && !endChosen) this.revealId = written.id;
+    else if (hadItems && this.following && arrived.length) this.revealId = (arrived.find((item) => !item.interim && item.role !== "question") ?? shownItems(arrived)[0]!).id;
     const size = (item: ConversationItem) => Buffer.byteLength(item.text) + (item.exchange ? Buffer.byteLength(JSON.stringify(item.exchange)) : 0) + (item.tools ? Buffer.byteLength(JSON.stringify(item.tools)) : 0);
     let bytes = this.items.reduce((total, item) => total + size(item), 0);
     // Evict away from the visible anchor. The first retained stable item is a reloadable cursor.
@@ -165,6 +183,30 @@ export class ConversationReader implements Transcript {
       if (evictNewest) this.revision = this.notice = undefined;
       else this.before = this.items[0]?.id;
     }
+  }
+  /** The live text of a newest-page read, or none; `accept()` comes first when the read is a page. */
+  takeLive(live: LiveText | undefined): void {
+    const was = this.live;
+    const id = live && `live:${live.at}`;
+    if (was?.id === id && was?.text === live?.text) return;
+    this.live = live && { id: id!, role: "assistant", interim: true, text: live.text, ...(live.truncated ? { truncated: true } : {}) };
+    if (!live) return;
+    if (!this.following) this.newMessages = true;
+    // Followed until its first line reaches the top.
+    else if (this.followed !== id) this.revealId ??= id;
+  }
+  /** Hands the live text's place to its record, the last text Pi recorded of that message. */
+  private adoptLive(): ConversationItem | undefined {
+    const live = this.live;
+    const written = live && this.items.filter((item) => item.role === "assistant" && item.text.trim() && `live:${item.started}` === live.id).at(-1);
+    if (!written) return undefined;
+    // A final answer has its heading above the text.
+    if (this.anchor?.id === live.id) this.anchor = { ...this.anchor, id: written.id, item: written.id, offset: this.anchor.offset + (written.interim ? 0 : 1) };
+    if (this.anchor?.item === live.id) this.anchor = { ...this.anchor, item: written.id };
+    if (this.kept.has(live.id)) for (const item of this.items) if (item.started === written.started) this.kept.add(item.id);
+    if (!written.interim) this.adopted.add(written.id);
+    this.live = undefined;
+    return written;
   }
   scroll(delta: number): void {
     this.following = false;
@@ -304,7 +346,7 @@ export class ConversationReader implements Transcript {
         const time = at === minute ? "" : at;
         minute = at;
         const noteWidth = Math.max(1, seen ? room : room - 8);
-        this.itemRows(note, noteWidth, theme, undefined, () => renderMarkdown(note.text, noteWidth, theme).map((text, offset) => ({ id: note.id, offset, text }))).forEach(({ text, offset }) => rows.push({ id: note.id, offset, plain: true,
+        this.itemRows(note, noteWidth, theme, undefined, () => [...renderMarkdown(note.text, noteWidth, theme), ...(note === this.live && note.truncated ? wrapTextWithAnsi(`Still writing ${glyphs.pendingStep} The rest shows when the message is finished`, noteWidth).map((line) => paint("muted", line)) : [])].map((text, offset) => ({ id: note.id, offset, text }))).forEach(({ text, offset }) => rows.push({ id: note.id, offset, plain: true,
           text: `${lead}${text}${!offset && time ? " ".repeat(Math.max(1, room - 5 - visibleWidth(text))) + paint("muted", time) : ""}` }));
       } else {
         const keys = part.lines.map((line) => line.key);
@@ -360,7 +402,7 @@ export class ConversationReader implements Transcript {
       .map((line, offset) => ({ id: "notice", offset, item, plain: true, text: `  ${line}` }));
   }
   home(): void { this.scroll(-Infinity); }
-  end(): void { this.following = true; this.anchor = undefined; this.revealId = undefined; this.newMessages = false; }
+  end(): void { this.followed = this.live?.id; this.following = true; this.anchor = undefined; this.revealId = undefined; this.newMessages = false; }
   get atTop(): boolean { return this.top === 0; }
   get pageSize(): number { return Math.max(1, this.height - 1); }
   render(width: number, height: number, theme?: SessionsTheme, inlineToolCallId?: string): string[] {
@@ -368,6 +410,8 @@ export class ConversationReader implements Transcript {
     const labels = { user: "YOU", assistant: "PI", question: `PI ${glyphs.pendingStep} QUESTION`, answer: `YOU ${glyphs.pendingStep} ANSWER`, compaction: "PI" };
     const bodyWidth = Math.max(1, width - 2);
     const items = shownItems(this.items).filter(item => !inlineToolCallId || item.role !== "question" || item.toolCallId !== inlineToolCallId);
+    // Only under the newest page: after a skipped gap it would join old history.
+    if (this.live && this.revision) { items.push(this.live); if (this.now === undefined) this.kept.add(this.live.id); }
     // It goes away the moment the agent works again, also before the next read.
     const notice = this.now === undefined ? this.notice : undefined;
     const cutOff = notice?.toolCallId;
@@ -385,7 +429,7 @@ export class ConversationReader implements Transcript {
       .map((text, offset) => {
         let line = text ? truncateToWidth(`  ${text}`, width) : "";
         if (offset === 0 && theme) line = styleToken(theme, item.role === "question" && item.toolCallId === cutOff ? "muted" : item.role === "user" || item.role === "answer" && !item.exchange ? "accent" : "success", line);
-        return { id: item.id, offset, text: line };
+        return { id: item.id, offset, text: line, ...(offset && this.adopted.has(item.id) ? { plain: true as const } : {}) };
       }));
     });
     if (this.now !== undefined && !items.at(-1)?.interim) this.lines.push({ id: "live", offset: 0, item: items.at(-1)?.id ?? "live", plain: true, text: `  ${this.nowRow(this.now, bodyWidth, theme)}` });

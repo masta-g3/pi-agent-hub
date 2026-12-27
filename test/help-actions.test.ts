@@ -132,7 +132,7 @@ test("Help explains the five tiers, the meter and request kinds in plain words, 
   const text = stripAnsi(view.render(120).join("\n"));
   for (const tier of ["● FOR YOU", "× HEALTH", "◉ NEW", "◐ WORKING", "· RESTING"]) assert.ok(text.includes(tier), tier);
   assert.match(text, /header meter: one dot per parent tree/);
-  assert.match(text, /ASK question .* BLK blocker .* RDY ready handoff/);
+  assert.match(text, /ASKS question .* BLOCKED blocker .* READY ready handoff/);
   assert.match(text, /Ctrl\+Y Create .*Ctrl\+F Favorites .*Ctrl\+S Save favorite/);
   assert.match(text, /Ctrl\+G Group .*Ctrl\+L Worktree branch/);
   assert.doesNotMatch(text, /cockpit|producer|canonical|reorder|Move up|Move down/i);

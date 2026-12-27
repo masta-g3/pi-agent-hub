@@ -1,3 +1,6 @@
+import { sessionClosure } from "../core/session-bucket.js";
+import { nothingSaid, startFolders, type StartPlace } from "../core/new-session.js";
+import { createHash } from "node:crypto";
 import { historicalForks, historicalForkSource } from "../core/registry.js";
 import { handoffEvidence, isCompacting } from "../core/row-lead.js";
 import { plainTerminalText } from "../core/terminal-text.js";
@@ -15,7 +18,7 @@ import { otherChanges } from "../core/transcript.js";
 import { answerUnavailableReason, DELIVERY_UNCONFIRMED, INTERACTION_TIMEOUT_MS, LAST_MESSAGE_CHARS, piCommand, returnedText, sameInteractionTarget, type InteractionTarget, type MessageDelivery, type SessionSkill, type StopResult } from "../core/session-interaction.js";
 import { promptHistory, readBack, type PromptHistory } from "../core/prompt.js";
 import { nextSkill, skillMatches, toSkillCommand, workflowSkillSteps } from "../core/skill-reply.js";
-import { collapsedQuestion, createQuestionDialog, handleQuestionInput, renderQuestionPanel, type QuestionDialog } from "./question-dialog.js";
+import { collapsedQuestion, createQuestionDialog, handleQuestionInput, renderQuestionPanel, type QuestionDialog, typedTexts, type KeptText } from "./question-dialog.js";
 import { Key, matchesKey, truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
 import { attachPlan } from "../app/actions.js";
 import type { SessionsController, SyncPiNameResult } from "../app/controller.js";
@@ -160,8 +163,14 @@ interface ReplyDraft {
 /** What the reply editor shows: a recalled message, else the draft. */
 const shownInput = (draft: ReplyDraft): TextInputState => draft.recall?.input ?? draft.input;
 
+/** The reply the user typed; a suggestion they left alone is not theirs. */
+const typedReply = (draft: ReplyDraft): KeptText[] => draft.edited && draft.input.value.trim() ? [{ label: "Reply", text: draft.input.value }] : [];
+const keptNote = (typed: readonly KeptText[]) => typed.length ? ` ${glyphs.pendingStep} your text stays on its card` : "";
+const keptKey = (texts: readonly KeptText[]) => texts.length ? createHash("sha256").update(JSON.stringify(texts)).digest("hex").slice(0, 16) : undefined;
+
 export class SessionsView implements Component {
-  private replyDrafts = new Map<string, ReplyDraft>();
+  /** One for each exact bridge a reply was typed for; `keptDrafts()` tells which can no longer be sent. */
+  private replyDrafts: ReplyDraft[] = [];
   private replyEditor: ReplyDraft | undefined;
   /** Unsent message edits by original session, apart from replies: they outlive a restart of the original. */
   private messageForks = new Map<string, MessageForkDraft>();
@@ -170,13 +179,16 @@ export class SessionsView implements Component {
     awaits?: { command: "compact" | "reload"; since?: number; seen?: true; told?: string } }>();
   private shownEvidence?: { token: string; destinationVisible: boolean };
   private cardPanel: { target: PanelTarget; panel: RenderCardPanel; handleInput: (data: string) => void } | undefined;
+  /** A panel closed without the user's key and is still on screen: keys are meant for it until the next frame. */
+  private panelGone = false;
   private panelViewport: PanelViewport = { pageSize: 1, maxOffset: 0 };
   private conversationOpen = false;
   private conversationGeneration = 0;
   private interactionStopped = false;
   private conversationFocus: string = "fleet";
   private inlineQuestion: QuestionDialog | undefined;
-  private questionDrafts = new Map<string, QuestionDialog>();
+  /** One for each exact question; an answer never moves to another. */
+  private questionDrafts: QuestionDialog[] = [];
   private questionPanelInput = (data: string) => this.handleQuestion(data);
   private conversationReader = new ConversationReader(() => this.actions.now?.() ?? Date.now());
   private interaction = new SelectedInteractionObserver();
@@ -185,6 +197,8 @@ export class SessionsView implements Component {
   /** The selected subagent's live bridge, or the last answer it saved when it has none. */
   private helper?: { id: string; target?: InteractionTarget; answer?: HelperResult; read?: true; reading?: true };
   private conversationStartY = 1;
+  private start?: StartPlace & { target: InteractionTarget };
+  private startReading = false;
   private olderConversationRequested = false;
   private dialog: SessionDialog | undefined;
   private usageState = createUsageView();
@@ -287,6 +301,18 @@ export class SessionsView implements Component {
     this.replyEditor = undefined;
     this.cardPanel = undefined;
     this.actions.requestRender?.();
+  }
+
+  /** Closes the panel for a reason other than the user's key. */
+  private dropCardPanel(): void {
+    this.panelGone ||= this.cardPanel !== undefined;
+    this.clearCardPanel();
+  }
+
+  /** The question is over; a panel opened since stays. */
+  private closeQuestion(): void {
+    this.inlineQuestion = undefined;
+    if (this.cardPanel?.handleInput === this.questionPanelInput) this.dropCardPanel();
   }
 
   setTheme(theme: SessionsTheme): void {
@@ -444,9 +470,8 @@ export class SessionsView implements Component {
       return;
     }
 
-    const focused = this.cardPanel;
     this.reconcileCardPanel();
-    if (focused && readsOnly(focused.target) && !this.cardPanel) return;
+    if (this.panelGone && !this.cardPanel) { this.actions.requestRender?.(); return; }
     if (this.cardPanel) {
       if (this.panelViewport.fallback && isEnterKey(data)) {
         this.executeDashboardCommand(`action:${this.cardPanel.target.managedId}:open`);
@@ -566,6 +591,7 @@ export class SessionsView implements Component {
     this.reconcileDeliveryResults();
     this.hits = undefined;
     this.selectedRowAnimating = false;
+    this.panelGone = false;
     this.confirmationReview = undefined;
     this.dialogHits = [];
     this.dialogHitOwner = this.dialog ?? this.pendingRestart;
@@ -647,6 +673,7 @@ export class SessionsView implements Component {
     this.normalizeListSelection();
     const snapshot = this.controller.snapshot();
     this.reconcileCardPanel();
+    this.panelGone = false;
     const selected = this.controller.selected();
     // Here and not on a key, so Enter sends the text that was on screen.
     if (this.replyEditor && selected) this.followRequest(this.replyEditor, selected);
@@ -688,6 +715,9 @@ export class SessionsView implements Component {
       deliveryEmphasis: new Set([...this.deliveryResults].flatMap(([id, result]) => result.emphasis ? [id] : [])),
       selectedQuestion: this.interaction.state?.questionProtocol && sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? questionSummary(this.interaction.state.pending[0]?.params.questions[0]) : undefined,
       selectedMessageExpanded: selected?.id === this.messageExpandedSessionId,
+      selectedKept: this.keptDrafts(selected).texts,
+      selectedStart: this.start && this.interaction.state && nothingSaid(this.interaction.state) && sameInteractionTarget(this.start.target, this.interaction.target)
+        && sameInteractionTarget(this.start.target, selected && this.actions.interactionTarget?.(selected)) ? this.start : undefined,
       selectedPrompt: sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? this.interaction.state?.lastPrompt : undefined,
       selectedWords: sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? this.interaction.state : undefined,
       selectedQueued: sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? this.interaction.state?.queued : undefined,
@@ -792,6 +822,7 @@ export class SessionsView implements Component {
     }
     if (!this.actions.loadInteractionState) return;
     const generation = this.conversationGeneration;
+    const { reads } = this.interaction;
     // The state is published before the page read, so a frame drawn in between can show it.
     let published = false;
     const current = await this.interaction.poll(this.actions.now?.() ?? Date.now(), this.actions.loadInteractionState, this.conversationOpen && this.actions.loadConversation ? async (bound, boundCurrent) => {
@@ -801,31 +832,55 @@ export class SessionsView implements Component {
       const reader = this.conversationReader;
       // A newest-page poll names the page the reader holds, so an unchanged conversation sends no items.
       const page = await this.actions.loadConversation!(bound, older ? { before: reader.before, branchId: reader.branchId, tools: true }
-        : reader.branchId && reader.revision ? { since: conversationToken({ branchId: reader.branchId, revision: reader.revision }), tools: true } : { tools: true });
-      if ("unchanged" in page) return;
+        : reader.branchId && reader.revision ? { since: conversationToken({ branchId: reader.branchId, revision: reader.revision }), tools: true, live: true } : { tools: true, live: true });
       const selected = this.selectedInteractionSession();
       if (boundCurrent() && this.conversationOpen && generation === this.conversationGeneration && sameInteractionTarget(bound, this.readTarget(selected))) {
-        this.conversationReader.accept(page, older);
+        if (!("unchanged" in page)) reader.accept(page, older);
+        if (!older) reader.takeLive(page.live);
         this.loadOpenedCalls();
       }
     } : undefined);
     // A reply for a target left meanwhile, even one selected again since, belongs to an older request.
     if (!current) return;
+    if (this.interaction.error) this.conversationReader.takeLive(undefined);
     const task = selected?.kind === "subagent" ? this.interaction.state?.task : undefined;
     if (task && task !== selected!.task) this.actions.helper?.keepTask(selected!.id, task);
+    if (selected && target && this.interaction.reads !== reads) {
+      const listed = new Set(this.interaction.state?.pending.map((request) => request.toolCallId));
+      if (this.interaction.state) this.questionDrafts = this.questionDrafts.filter((draft) => !sameInteractionTarget(draft.target, target)
+        || draft.submitting || listed.has(draft.request.toolCallId) || typedTexts(draft).length > 0);
+      void this.readStart(selected, target);
+    }
     if (question && this.inlineQuestion === question && sameInteractionTarget(question.target, target) && !question.submitting) {
       const current = this.controller.snapshot().sessions.find(session => session.id === question.target.managedId);
       if (!sameInteractionTarget(question.target, current && this.actions.interactionTarget?.(current)) || (this.interaction.state && !this.interaction.state.pending.some(request => request.toolCallId === question.request.toolCallId))) {
-        this.questionDrafts.delete(question.target.managedId);
-        this.inlineQuestion = undefined;
-        if (this.cardPanel?.handleInput === this.questionPanelInput) this.clearCardPanel();
-        this.message = this.interaction.state?.questionUnavailableReason
+        this.closeQuestion();
+        this.message = (this.interaction.state?.questionUnavailableReason
           ? `${this.interaction.state.questionUnavailableReason}; Open in Pi`
-          : "Question answered elsewhere or no longer available";
+          : "Question answered elsewhere or no longer available") + keptNote(typedTexts(question));
       } else if (this.interaction.state) { question.available = true; }
       else if (this.interaction.error) question.available = false;
     }
     if (published || this.interactionChanged(before)) this.actions.requestRender?.();
+  }
+
+  /** Reads the branch a selected session nothing was said in will work on: after a bridge read, one at a time. */
+  private async readStart(session: RuntimeSession, target: InteractionTarget): Promise<void> {
+    const read = this.actions.checkedOutBranch;
+    const { state } = this.interaction;
+    // The card itself decides whether it is empty; these are the cases that never are.
+    const empty = state && nothingSaid(state) && (session.status === "waiting" || session.status === "idle") && !sessionClosure(session) && !session.forkOrigin
+      && !session.workflow && !session.lens && !session.context?.progress?.goal && !session.context?.ticket && !visibleAttention(session)
+      && !this.controller.snapshot().sessions.some((child) => child.parentId === session.id && (child.status === "running" || child.status === "starting"));
+    if (!read || !empty || this.startReading) return;
+    this.startReading = true;
+    try {
+      const branch = await read(session.cwd);
+      const before = this.start;
+      this.start = { target, folders: startFolders(session), ...(branch ? { branch } : {}) };
+      if (!sameInteractionTarget(target, this.interaction.target)) return;
+      if (JSON.stringify(before) !== JSON.stringify(this.start)) this.actions.requestRender?.();
+    } finally { this.startReading = false; }
   }
 
   /** What the observer and Conversation read: a parent's bound bridge, or a subagent's, which no write path ever sees. */
@@ -873,7 +928,7 @@ export class SessionsView implements Component {
     const reader = this.conversationReader;
     const question = this.inlineQuestion;
     return [this.interaction.target, JSON.stringify(this.interaction.state), this.interaction.error,
-      reader.items, reader.notice, reader.branchId, reader.before, reader.newMessages, reader.following,
+      reader.items, reader.live, reader.notice, reader.branchId, reader.before, reader.newMessages, reader.following,
       question, question?.available, this.cardPanel, this.message, this.helper?.answer, this.helper?.read];
   }
 
@@ -1055,12 +1110,11 @@ export class SessionsView implements Component {
     const request = this.interaction.state?.pending[0];
     const reason = answerUnavailableReason(this.interaction.state);
     if (!selected || !target || !sameInteractionTarget(target, this.interaction.target) || !request || !this.actions.submitAnswer || reason) { this.message = `${reason ?? "Direct answering unavailable"}; Open in Pi`; return; }
-    const staged = this.questionDrafts.get(target.managedId);
-    this.inlineQuestion = sameInteractionTarget(staged?.target, target) && staged?.request.toolCallId === request.toolCallId
-      ? staged : createQuestionDialog(target, selected.title, request, selected.context?.attention?.requestId);
+    const staged = this.questionDrafts.find((draft) => sameInteractionTarget(draft.target, target) && draft.request.toolCallId === request.toolCallId);
+    this.inlineQuestion = staged ?? createQuestionDialog(target, selected.title, request, selected.context?.attention?.requestId);
     this.inlineQuestion.request = structuredClone(request);
     this.inlineQuestion.available = true;
-    this.questionDrafts.set(target.managedId, this.inlineQuestion);
+    if (!staged) this.questionDrafts.push(this.inlineQuestion);
     this.closeConversation();
     this.resetDetails();
     this.setCardPanel(target, renderQuestionPanel(this.inlineQuestion, this.lastWidth, this.theme), this.questionPanelInput);
@@ -1083,13 +1137,13 @@ export class SessionsView implements Component {
     if (dialog.submitting || dialog.uncertain || !dialog.available || !this.actions.submitAnswer) return;
     const current = this.selectedInteractionSession();
     if (!sameInteractionTarget(dialog.target, current && this.actions.interactionTarget?.(current))) {
-      this.inlineQuestion = undefined; this.clearCardPanel(); this.message = "Question is no longer available"; return;
+      this.closeQuestion(); this.message = `Question is no longer available${keptNote(typedTexts(dialog))}`; return;
     }
     dialog.submitting = true;
     try {
       await this.writeInteraction(dialog.target, "Answer sent", () => this.actions.submitAnswer!(dialog.target, dialog.request.toolCallId, dialog.answers));
-      this.questionDrafts.delete(dialog.target.managedId);
-      if (this.inlineQuestion === dialog) { this.inlineQuestion = undefined; this.clearCardPanel(); }
+      this.questionDrafts = this.questionDrafts.filter((draft) => draft !== dialog);
+      if (this.inlineQuestion === dialog) this.closeQuestion();
       // Acknowledgement, like activity bookkeeping, cannot turn confirmed delivery into rejection.
       const session = this.controller.snapshot().sessions.find(session => session.id === dialog.target.managedId);
       if (dialog.attentionRequestId && session?.context?.attention?.requestId === dialog.attentionRequestId && sameInteractionTarget(dialog.target, this.actions.interactionTarget?.(session))) {
@@ -1099,9 +1153,8 @@ export class SessionsView implements Component {
     } catch (error) {
       dialog.error = errorMessage(error);
       if (/stale|answered elsewhere|no longer|unavailable|only be answered in Pi/i.test(dialog.error)) {
-        this.questionDrafts.delete(dialog.target.managedId);
-        if (this.inlineQuestion === dialog) { this.inlineQuestion = undefined; this.clearCardPanel(); }
-        this.message = `${dialog.error}; Open in Pi`;
+        if (this.inlineQuestion === dialog) this.closeQuestion();
+        this.message = `${dialog.error}; Open in Pi${keptNote(typedTexts(dialog))}`;
       }
       else if (/not confirmed|timeout|timed out/i.test(dialog.error)) { dialog.uncertain = true; this.interaction.state = undefined; }
     } finally {
@@ -1220,7 +1273,7 @@ export class SessionsView implements Component {
     const session = this.controller.selected();
     const target = session && this.actions.interactionTarget?.(session);
     const words = sameInteractionTarget(this.interaction.target, target) ? this.interaction.state : undefined;
-    if (!words?.lastMessage && !words?.previousMessage && !session?.context?.attention?.text) { this.flashMessage("no message to show; c opens the conversation"); return; }
+    if (!this.keptDrafts(session).texts.length && !words?.lastMessage && !words?.previousMessage && !session?.context?.attention?.text) { this.flashMessage("no message to show; c opens the conversation"); return; }
     this.messageExpandedSessionId = selected;
     this.cardScrollOffset = 0;
   }
@@ -1370,6 +1423,7 @@ export class SessionsView implements Component {
       configuredShortcuts: this.actions.dashboardShortcuts,
       conversation: this.conversationOpen,
       heldForkEdit: selectedVisible !== undefined && heldForkEdit(this.messageForks.get(selectedVisible.id)),
+      keptText: keptKey(this.keptDrafts(selectedVisible).texts),
       interactionState: sameInteractionTarget(this.interaction.target, selectedVisible && this.actions.interactionTarget?.(selectedVisible)) ? this.interaction.state : undefined,
       capabilities,
       attentionRequests: this.activeAttentionAnnouncements().map(({ sessionId, requestId }) => ({ sessionId, requestId })),
@@ -1638,6 +1692,15 @@ export class SessionsView implements Component {
         case "size-decrease": this.resizeSidePane(-1); return;
         case "info": this.toggleInfo(); return;
         case "message": this.toggleMessage(); return;
+        case "put-kept": {
+          const session = this.controller.selected();
+          const target = session && this.actions.interactionTarget?.(session);
+          const { texts } = this.keptDrafts(session);
+          const refused = target ? this.putInReply(target, texts.map(({ text }) => text).join("\n")) : "Reply is not available now; your text stays here";
+          if (refused) this.message = refused; else this.dropKept(session);
+          return;
+        }
+        case "clear-kept": this.dropKept(this.controller.selected()); this.flashMessage("Kept text cleared"); return;
         case "mark-read": {
           const target = this.controller.snapshot().sessions.find((session) => session.id === command.targetSessionId);
           const requestId = target?.context?.attention?.requestId;
@@ -1734,7 +1797,7 @@ export class SessionsView implements Component {
       } else {
         try {
           await openSite!(artifact);
-          if (current()) this.clearCardPanel();
+          if (current()) this.dropCardPanel();
           return;
         } catch {
           if (!current()) return;
@@ -1804,14 +1867,11 @@ export class SessionsView implements Component {
 
   private reconcileCardPanel(): void {
     const sessions = this.controller.snapshot().sessions;
-    for (const [id, draft] of this.replyDrafts) {
-      const session = sessions.find(row => row.id === id);
-      if (!sameInteractionTarget(draft.target, session && this.actions.interactionTarget?.(session))) this.replyDrafts.delete(id);
-    }
-    for (const [id, draft] of this.questionDrafts) {
-      const session = sessions.find(row => row.id === id);
-      if (!sameInteractionTarget(draft.target, session && this.actions.interactionTarget?.(session))) this.questionDrafts.delete(id);
-    }
+    const targets = new Map(sessions.map((session) => [session.id, this.actions.interactionTarget?.(session)]));
+    // Text typed for a bridge that is gone stays for its card; a draft without any goes, and all of them with their session.
+    const held = (target: InteractionTarget, typed: () => boolean) => targets.has(target.managedId) && (sameInteractionTarget(target, targets.get(target.managedId)) || typed());
+    this.replyDrafts = this.replyDrafts.filter((draft) => held(draft.target, () => Boolean(draft.submitting || typedReply(draft).length)));
+    this.questionDrafts = this.questionDrafts.filter((draft) => held(draft.target, () => draft.submitting || typedTexts(draft).length > 0));
     if (!this.cardPanel) return;
     const target = this.cardPanel.target;
     const selected = this.selectedInteractionSession();
@@ -1819,10 +1879,33 @@ export class SessionsView implements Component {
       : "evidenceToken" in target ? selected && selected.id === target.managedId && handoffEvidence(selected)?.token === target.evidenceToken
       : sameInteractionTarget(target, selected && this.actions.interactionTarget?.(selected));
     if (!matches) {
+      const typed = this.replyEditor ? typedReply(this.replyEditor) : this.cardPanel.handleInput === this.questionPanelInput && this.inlineQuestion ? typedTexts(this.inlineQuestion) : [];
+      if (typed.length && selected?.id === target.managedId) this.message = `Pi changed${keptNote(typed)}`;
       if (this.cardPanel.handleInput === this.questionPanelInput) this.inlineQuestion = undefined;
       this.cardPanel = undefined;
       this.replyEditor = undefined;
+      this.panelGone = true;
     }
+  }
+
+  /**
+   * The selected session's drafts nothing can take any more: their bridge is gone, or their question is not among those a
+   * read state lists. One on its way is not kept yet. Nothing sends this text.
+   */
+  private keptDrafts(session: RuntimeSession | undefined): { drafts: (QuestionDialog | ReplyDraft)[]; texts: KeptText[] } {
+    const target = session && this.actions.interactionTarget?.(session);
+    const state = sameInteractionTarget(target, this.interaction.target) ? this.interaction.state : undefined;
+    const gone = (draft: QuestionDialog | ReplyDraft) => draft.target.managedId === session?.id && !draft.submitting && !sameInteractionTarget(draft.target, target);
+    const questions = this.questionDrafts.filter((draft) => gone(draft)
+      || state && !draft.submitting && sameInteractionTarget(draft.target, target) && !state.pending.some((request) => request.toolCallId === draft.request.toolCallId));
+    const replies = this.replyDrafts.filter(gone);
+    return { drafts: [...questions, ...replies], texts: [...questions.flatMap(typedTexts), ...replies.flatMap(typedReply)] };
+  }
+
+  private dropKept(session: RuntimeSession | undefined): void {
+    const { drafts } = this.keptDrafts(session);
+    this.questionDrafts = this.questionDrafts.filter((draft) => !drafts.includes(draft));
+    this.replyDrafts = this.replyDrafts.filter((draft) => !drafts.includes(draft));
   }
 
   private reconcileDeliveryResults(): void {
@@ -2035,10 +2118,10 @@ export class SessionsView implements Component {
       this.message = "Reload Pi in this session to enable message delivery; Open in Pi";
       return;
     }
-    let draft = this.replyDrafts.get(selected.id);
+    let draft = this.replyDrafts.find((held) => sameInteractionTarget(held.target, target));
     if (!draft) {
       draft = { target, input: createTextInput(), delivery: this.interaction.state.messageDelivery === "busy" ? "steer" : "send", deliveryFocus: false, match: 0 };
-      this.replyDrafts.set(selected.id, draft);
+      this.replyDrafts.push(draft);
     } else {
       draft.delivery = this.interaction.state.messageDelivery === "idle" ? "send" : draft.delivery === "send" ? "steer" : draft.delivery;
       draft.deliveryFocus = false;
@@ -2074,6 +2157,8 @@ export class SessionsView implements Component {
 
   private putInReply(target: InteractionTarget, text: string): string | undefined {
     if (!sameInteractionTarget(target, this.interaction.target) || this.controller.selected()?.id !== target.managedId || !this.interaction.state?.messageDelivery) return "Reply is not available now; your text stays here";
+    // Its receipt clears the box, and would take this text along.
+    if (this.replyDrafts.some((draft) => draft.submitting && sameInteractionTarget(draft.target, target))) return "A reply is being sent; your text stays here";
     this.startReply();
     if (!this.replyEditor) return "Reply is not available now; your text stays here";
     const kept = this.replyEditor.edited ? this.replyEditor.input.value.trim() : undefined;
@@ -2278,7 +2363,7 @@ export class SessionsView implements Component {
       draft.pick = undefined;
       draft.delivery = "send";
       draft.deliveryFocus = false;
-      if (this.replyEditor === draft) this.clearCardPanel();
+      if (this.replyEditor === draft) this.dropCardPanel();
     }).catch(error => {
       if (/Pi started working/.test(errorMessage(error))) { draft.delivery = "steer"; draft.deliveryFocus = false; }
       this.reconcileCardPanel();
@@ -3531,7 +3616,7 @@ function renderHelp(width: number, theme: SessionsTheme | undefined, shortcuts: 
     `  ${tier("active")}  a parent or one of its subagents is starting or running`,
     `  ${tier("quiet")}  other trees that are not archived; ARCHIVED stays last, newest first`,
     `  header meter: one dot per parent tree, grouped by tier as above; click a group to jump to it`,
-    `  requests: ${glyphs.requestQuestion} ASK question ${glyphs.pendingStep} ${glyphs.requestBlocked} BLK blocker ${glyphs.pendingStep} ${glyphs.requestReady} RDY ready handoff; reading never answers`,
+    `  requests: ${glyphs.requestQuestion} ASKS question ${glyphs.pendingStep} ${glyphs.requestBlocked} BLOCKED blocker ${glyphs.pendingStep} ${glyphs.requestReady} READY ready handoff; reading never answers`,
     "",
     heading("Row status"),
     `  ${glyphs.running} running (selected row animates)     ${glyphs.waiting} waiting     ${glyphs.idle} idle     ${glyphs.error} error     ${glyphs.stopped} stopped`,

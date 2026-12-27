@@ -101,7 +101,7 @@ test("NO_COLOR removes theme colors and keeps a reverse selected marker", () => 
     assert.ok(frames.every(line => !/\\x1b\\[(?:[349][0-7]|[34]8[;:])/.test(line)));
     assert.ok(frames.some(line => line.includes('\\x1b[7m▌\\x1b[27m')));
     // Request labels read as plain words; keycaps become bold words without padding or background.
-    assert.ok(frames.some(line => line.includes('RDY')));
+    assert.ok(frames.some(line => line.includes('READY')));
     assert.ok(frames.some(line => line.includes('\\x1b[1m]\\x1b[22m')));
     assert.equal(styleToken(darkTheme,'accent','hello'),'hello');
     assert.equal(styleBgToken(darkTheme,'selectedBg','hello'),'hello');
@@ -199,8 +199,8 @@ test("Nerd Font mode keeps one-cell icons, exact widths and the default geometry
     assert.ok(fleet.lines.every(line => visibleWidth(line) === 120));
     assert.ok(rows.some(line => line.includes(nerdIcons.tiers.active + ' WORKING ')), rows.join('\\n'));
     // The state slot already shows the request, so its label carries no second icon.
-    assert.ok(rows.some(line => /^\\S?\\s+RDY /u.test(line.slice(line.indexOf('RDY') - 4))), rows.join('\\n'));
-    assert.ok(rows.every(line => !line.includes(nerd.requestReady + ' RDY')), rows.join('\\n'));
+    assert.ok(rows.some(line => /^\\S?\\s+READY /u.test(line.slice(line.indexOf('READY') - 4))), rows.join('\\n'));
+    assert.ok(rows.every(line => !line.includes(nerd.requestReady + ' READY')), rows.join('\\n'));
     assert.ok(rows.some(line => line.includes(nerdIcons.fields.WHERE + ' WHERE')), rows.join('\\n'));
     assert.ok(rows[0].includes(nerdIcons.brand + ' pi hub') && rows[0].includes(nerdIcons.capLeft + 'FLEET' + nerdIcons.capRight), rows[0]);
     assert.ok(rows.some(line => line.includes(' work · ')));

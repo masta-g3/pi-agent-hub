@@ -45,7 +45,7 @@ test("inbox cards retain separate task and request at every approved width", () 
     // The side pane carries no stripe; the dock below the roster keeps it.
     const stripe = width >= 100 ? "" : "▌";
     const task = lines.findIndex(line => line.includes("Taller fleet cards"));
-    const request = lines.findIndex(line => new RegExp(`^${stripe} +ASK {6}Choose the boundary`).test(line));
+    const request = lines.findIndex(line => new RegExp(`^${stripe} +ASKS {5}Choose the boundary`).test(line));
     assert.ok(request >= 0 && task > request, `${width}:\n${layout.lines.map(stripAnsi).join("\n")}`);
     assert.match(lines[0]!, new RegExp(`^${stripe} +\\? cards · Dashboard`));
     const metadata = lines[1]!;
@@ -83,9 +83,9 @@ test("selected pending questionnaires keep the producer header and fit only the 
     const model = buildRenderModel({ sessions: [asking, other], selectedId: asking.id, width, height: 40, now, guidanceHidden: true,
       selectedQuestion: { header: "Scope", question: "Should we keep the complete ticket subtitle above the request? ".repeat(4) } });
     const layout = renderSessions(model);
-    // The selected card labels the questionnaire ASK and wraps its text.
+    // The selected card labels the questionnaire ASKS and wraps its text.
     const card = cardRowsOf(layout);
-    const request = card.findIndex(line => /^▌? +ASK +Scope · Should/.test(line));
+    const request = card.findIndex(line => /^▌? +ASKS +Scope · Should/.test(line));
     assert.ok(request > 0, layout.lines.map(stripAnsi).join("\n"));
     assert.match(card[request + 1]!, /^▌? +\S/);
     assert.ok(layout.lines.some((line, index) => {
@@ -177,7 +177,7 @@ test("short fleet retains selected task and request rather than dense compaction
   // A short window keeps the docked card's task, then its request one page down.
   const pages = [0, 1, 2].map(cardScrollOffset => renderSessions(buildRenderModel({ sessions: [asking], selectedId: asking.id, width: 80, height: 11, now, guidanceHidden: true, cardScrollOffset })).lines.map(stripAnsi).join("\n")).join("\n");
   assert.match(pages, /Taller fleet cards/);
-  assert.match(pages, /▌ +ASK {6}Choose the boundary/);
+  assert.match(pages, /▌ +ASKS {5}Choose the boundary/);
 });
 
 test("selected fleet cards wrap complete task and handoff text through card scrolling", () => {

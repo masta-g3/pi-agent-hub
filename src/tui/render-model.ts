@@ -1,3 +1,5 @@
+import type { StartPlace } from "../core/new-session.js";
+import type { KeptText } from "./question-dialog.js";
 import { historicalForkSource } from "../core/registry.js";
 import type { UsageData } from "../core/usage.js";
 import { boardDockRows, boardShape } from "./board-geometry.js";
@@ -93,6 +95,10 @@ export interface RenderSession {
   /** That conversation's last event as its live bridge gives it; see `lastEventAt()`. */
   eventAt?: number;
   messageExpanded?: boolean;
+  /** What you typed for a question or conversation that is gone; see `keptDrafts()` in the view. */
+  kept?: readonly KeptText[];
+  /** Where it will work, while nothing was said in it. */
+  start?: StartPlace;
   /** Live tool calls from a fresh heartbeat. */
   activity?: SessionActivity;
   /** Live model selection from a fresh heartbeat. */
@@ -663,6 +669,8 @@ export interface BuildRenderModelInput {
   selectedEventAt?: number;
   /** `C` shows the selected session's whole message in its card. */
   selectedMessageExpanded?: boolean;
+  selectedKept?: readonly KeptText[];
+  selectedStart?: StartPlace;
   deliveryResults?: ReadonlyMap<string, string>;
   deliveryEmphasis?: ReadonlySet<string>;
   cardPanel?: RenderCardPanel;
@@ -757,6 +765,8 @@ export function buildRenderModel(input: BuildRenderModelInput): RenderModel {
       session.queued = session.kind === "subagent" ? undefined : input.selectedQueued;
       session.eventAt = session.kind === "subagent" ? undefined : input.selectedEventAt;
       session.messageExpanded = input.selectedMessageExpanded;
+      session.start = input.selectedStart;
+      session.kept = input.selectedKept?.length ? input.selectedKept : undefined;
     }
   }
   const mappedById = new Map(allMapped.map((session) => [session.id, session]));

@@ -109,7 +109,9 @@ export interface SessionsViewActions {
   openHandoffSite?: "link" | ((address: string) => Promise<void>);
   loadInteractionState?: (target: InteractionTarget) => Promise<SessionInteractionState>;
   /** With `since`, the answer may be unchanged instead of a page. */
-  loadConversation?: (target: InteractionTarget, options?: { before?: string; branchId?: string; tools?: true } | { since: string; tools?: true }) => Promise<ConversationRead>;
+  loadConversation?: (target: InteractionTarget, options?: { before?: string; branchId?: string; tools?: true; live?: true } | { since: string; tools?: true; live?: true }) => Promise<ConversationRead>;
+  /** The Git branch checked out in a folder, read only for a selected session nothing was said in yet. */
+  checkedOutBranch?: (cwd: string) => Promise<string | undefined>;
   /** One tool call of the conversation shown, with its output, read only when the user opens it. */
   loadTool?: (target: InteractionTarget, branchId: string, call: string) => Promise<ToolDetail>;
   /** A subagent's own read-only sources; never a target for a write. */

@@ -279,7 +279,7 @@ test("explicit requests stay the first continuation after metadata", () => {
     context: { version: 1 as const, updatedAt: NOW, attention: { kind: "question" as const, text: "Choose the boundary", requestId: "r1" } },
   };
   const card = cardLines(render([asking]), "rich");
-  assert.match(card[1]!, /ASK {6}Choose the boundary/);
+  assert.match(card[1]!, /ASKS {5}Choose the boundary/);
   assert.ok(card.some((line) => line.includes("hub-repo ⎇ feat/taller-cards")));
 });
 

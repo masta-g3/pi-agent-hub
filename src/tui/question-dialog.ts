@@ -33,6 +33,18 @@ export function createQuestionDialog(target: InteractionTarget, title: string, r
   return { target: { ...target }, title, request: structuredClone(request), attentionRequestId,
     answers: [], staged: [], notes: [], contextExpanded: false, originalVisible: false, page: 0, choice: 0, selected: new Set(), scroll: 0, submitting: false, uncertain: false, available: true };
 }
+/** Text the user typed for a question or session that can no longer take it. */
+export interface KeptText { label: "Answer" | "Note" | "Reply"; text: string }
+/** The answers and notes typed so far, one of each per question; an open editor speaks for its page, also when it was emptied. */
+export function typedTexts(dialog: QuestionDialog): KeptText[] {
+  return dialog.request.params.questions.flatMap((_, page): KeptText[] => {
+    const open = page === dialog.page;
+    return [
+      { label: "Answer", text: (open ? dialog.custom?.fields.answer.value : undefined) ?? dialog.staged[page]?.text ?? "" },
+      { label: "Note", text: (open ? dialog.noteEditor?.fields.note.value : undefined) ?? dialog.notes[page] ?? "" },
+    ];
+  }).filter(({ text }) => text.trim());
+}
 function stage(dialog: QuestionDialog): void {
   const field = dialog.custom?.fields.answer;
   const previous = dialog.staged[dialog.page];

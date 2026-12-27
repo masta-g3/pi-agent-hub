@@ -61,7 +61,7 @@ test("the selected card shows the task in primary text and DOING under a request
   const rows = pane(layout);
   const task = layout.lines.find(line => stripAnsi(line).includes("Replace shell runner"))!;
   assert.ok(!task.includes(styleToken(darkTheme, "muted", "Replace")), "task is not muted on the selected card");
-  const ask = rows.findIndex(row => /ASK /.test(row));
+  const ask = rows.findIndex(row => /ASKS /.test(row));
   const doing = rows.findIndex(row => /DOING {4}Clarifying scope/.test(row));
   assert.ok(ask >= 0 && doing > ask, rows.join("\n"));
   const working = { ...asking, status: "running" as const, context: { ...asking.context!, attention: undefined } };

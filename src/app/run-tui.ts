@@ -1,3 +1,4 @@
+import { checkedOutBranch } from "./git-reader.js";
 import { changeQueuedMessage, readQueuedMessage, identifySession, interactionTarget, loadSessionInteractionState, loadSessionConversation, loadSessionTool, submitSessionAnswer, runSessionShortcut, sendSessionMessage, stopSessionRun } from "./session-interaction.js";
 import { readHelperResult } from "./helper-result.js";
 import { execFile, spawn } from "node:child_process";
@@ -587,6 +588,7 @@ export async function runTui(): Promise<void> {
       execFile(opener, [address], { timeout: 5000 }, error => error ? reject(error) : resolve());
     }),
     loadInteractionState: loadSessionInteractionState,
+    checkedOutBranch,
     loadConversation: loadSessionConversation,
     loadTool: loadSessionTool,
     helper: { identify: identifySession, answer: readHelperResult, keepTask: (id, task) => controller.keepHelperTask(id, task) },

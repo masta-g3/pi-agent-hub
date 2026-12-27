@@ -39,7 +39,7 @@ test("the terminal row and card name whom an idle parent waits for, and show the
   assert.doesNotMatch(asks, /WAITING/u);
   // A questionnaire the bridge holds is a request too, also before the producer says so.
   const held = renderFleet([parent(), critic], { selectedId: "p", now: NOW, height: 40, width: 160, selectedQuestion: { header: "Pick", question: "Which one?" } }).lines.map(stripAnsi).join("\n");
-  assert.match(held, /ASK +Pick/u);
+  assert.match(held, /ASKS +Pick/u);
   assert.doesNotMatch(held, /NOW +Waiting for/u);
 });
 

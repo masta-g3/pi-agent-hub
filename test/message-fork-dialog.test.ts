@@ -277,12 +277,12 @@ test("Ctrl+X discards the edit and returns to the picker", async () => {
 
 test("the edit is separate from the reply draft", async () => {
   const d = dashboard();
-  const drafts = (d.view as unknown as { replyDrafts: Map<string, unknown> }).replyDrafts;
+  const drafts = (d.view as unknown as { replyDrafts: unknown[] }).replyDrafts;
   const draft = { target: interactionTarget(source()), input: { value: "my reply", cursor: 8 } };
-  drafts.set("src", draft);
+  drafts.push(draft);
   await d.open();
   d.type(ENTER, "!", ENTER);
-  assert.equal(drafts.get("src"), draft);
+  assert.equal(drafts[0], draft);
   assert.equal(draft.input.value, "my reply");
 });
 

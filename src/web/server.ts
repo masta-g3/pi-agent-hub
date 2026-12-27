@@ -1,9 +1,9 @@
 import type { ConversationNotice } from "../core/turn.js";
+import { nothingSaid, startFolders } from "../core/new-session.js";
 import type { StallMinutes } from "../core/run-view.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -1181,8 +1181,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
   /** Where a session with an empty conversation will work: its folders, a worktree's as its repository, and the first one's branch. */
   const startPlace = async (session: RuntimeSession) => {
     const branch = boundedText(await deps.checkedOutBranch?.(session.cwd), BRANCH_CHARS);
-    const folders = [session.cwd, ...(session.additionalCwds ?? [])].map((cwd) => homePath(session.worktrees?.find((item) => item.path === cwd)?.repoRoot ?? cwd));
-    return { folders, ...(branch ? { branch } : {}) };
+    return { folders: startFolders(session), ...(branch ? { branch } : {}) };
   };
 
   const detail = async (session: RuntimeSession, withConversation: boolean, since?: string) => {
@@ -1253,11 +1252,6 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     },
   };
 }
-
-/** Neither side has written in this conversation, nothing ran since Pi started, and nothing is on its way. */
-const nothingSaid = (state: SessionInteractionState) => state.messageDelivery === "idle" && !state.pending.length && !state.queued?.messages.length
-  && !state.lastPrompt && !state.lastMessage && !state.previousMessage && !state.writing && state.eventAt === undefined;
-const homePath = (path: string) => path === homedir() ? "~" : path.startsWith(`${homedir()}/`) ? `~${path.slice(homedir().length)}` : path;
 
 /** What the preview shows of the last exchange; an older bridge sends no times, count or earlier message. */
 function lastWordsOf({ lastPrompt, lastPromptAt, lastMessage, lastMessageAt, writing, turn, previousMessage }: SessionInteractionState): LastWords {

@@ -119,11 +119,11 @@ test("selected requests show their kind label beside the text in the signal tone
       return paneRows(layout) ?? layout.lines.slice(dockStart(layout)).map(stripAnsi);
     };
     const ready = card();
-    assert.ok(ready.some(row => /^[▌ ] {3}RDY {6}Review these results/.test(row)), ready.join("\n"));
+    assert.ok(ready.some(row => /^[▌ ] {3}READY {4}Review these results/.test(row)), ready.join("\n"));
     const question = card({ selectedQuestion: { header: "Scope", question: "Choose one" } });
-    assert.ok(question.some(row => /^[▌ ] {3}ASK {6}Scope · Choose one/.test(row)), question.join("\n"));
+    assert.ok(question.some(row => /^[▌ ] {3}ASKS {5}Scope · Choose one/.test(row)), question.join("\n"));
   }
-  assert.ok(render(120).lines.some(row => row.includes(styleToken(darkTheme, "warning", "RDY"))));
+  assert.ok(render(120).lines.some(row => row.includes(styleToken(darkTheme, "warning", "READY"))));
 });
 
 test("the selected task line is muted and never dim, beside the roster and on the docked surface", () => {
@@ -250,7 +250,7 @@ test("a workflow subagent's request shows once on its card, above its keys, and 
     const text = card.join("\n");
     assert.equal(card.filter((row) => row.includes("Which tile CDN?")).length, 1, `${width}:\n${text}`);
     assert.equal(card.filter((row) => row.includes("Launch task")).length, 1, `its task shows once, below the request at ${width}:\n${text}`);
-    const ask = card.findIndex((row) => /ASK {6}Which tile CDN\?/.test(row));
+    const ask = card.findIndex((row) => /ASKS {5}Which tile CDN\?/.test(row));
     const keys = card.findIndex((row) => /Open in Pi/.test(row));
     assert.ok(ask >= 0 && keys > ask, `${width}:\n${text}`);
   }
