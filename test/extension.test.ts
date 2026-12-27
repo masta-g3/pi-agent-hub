@@ -1228,11 +1228,11 @@ test("piAgentHubExtension bridges a lens-only orchestration entry without a work
   assert.equal(plain.orchestration, undefined);
 });
 
-test("a mirrored subagent starts the bridge read only, survives a failing socket, and writes no heartbeat; a parent is unchanged", async () => {
+test("a mirrored subagent starts a bridge that knows it is one, survives a failing socket, and writes no heartbeat; a parent is unchanged", async () => {
   const keys = [SESSION_ID_ENV, STATE_ENV, KIND_ENV, "PI_TMUX_SUBAGENTS_JOB_ID"] as const;
   const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-child-"));
-  const run = async (env: Record<string, string | undefined>, startInteraction: (adapter: { readOnly?: boolean }) => Promise<unknown>) => {
+  const run = async (env: Record<string, string | undefined>, startInteraction: (adapter: { subagent?: boolean }) => Promise<unknown>) => {
     delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
     for (const key of keys) { if (env[key] === undefined) delete process.env[key]; else process.env[key] = env[key]; }
     const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
@@ -1243,18 +1243,18 @@ test("a mirrored subagent starts the bridge read only, survives a failing socket
     await handlers.get("session_shutdown")?.({}, ctx);
   };
   const started: (boolean | undefined)[] = [];
-  const record = async (adapter: { readOnly?: boolean }) => { started.push(adapter.readOnly); return { target: { managedId: "x", piSessionId: "pi-child", instanceId: "i" }, branchChanged() {}, lifecycleChanged() {}, close: async () => {} }; };
+  const record = async (adapter: { subagent?: boolean }) => { started.push(adapter.subagent); return { target: { managedId: "x", piSessionId: "pi-child", instanceId: "i" }, branchChanged() {}, lifecycleChanged() {}, close: async () => {} }; };
   try {
     const mirrored = { [SESSION_ID_ENV]: "child-1", [STATE_ENV]: root, [KIND_ENV]: "subagent", PI_TMUX_SUBAGENTS_JOB_ID: "child-1" };
     await run(mirrored, record);
-    assert.deepEqual(started, [true], "a mirrored child gets a read-only bridge");
+    assert.deepEqual(started, [true], "a mirrored child gets a bridge that knows it");
     await assert.rejects(readFile(heartbeatPath("child-1", { PI_AGENT_HUB_DIR: root }), "utf8"), /ENOENT/, "the producer owns the child's heartbeat");
     // A failing socket start never blocks the producer's startup.
     await run(mirrored, async () => { throw new Error("Interaction endpoint occupied"); });
     // A child the producer does not mirror into Hub gets no bridge.
     await run({ [SESSION_ID_ENV]: "child-2", PI_TMUX_SUBAGENTS_JOB_ID: "child-2" }, record);
     assert.deepEqual(started, [true]);
-    // A parent is unchanged: a writable bridge.
+    // A parent is unchanged.
     await run({ [SESSION_ID_ENV]: "parent-1", [STATE_ENV]: root }, record);
     assert.deepEqual(started, [true, false]);
   } finally {
@@ -1599,6 +1599,58 @@ test("messages from Hub wait in the extension until Pi would take them, and are 
     assert.deepEqual([editor, adapter!.queued!().length, sent.length], ["SECRET later\n\ndraft", 0, 1]);
   } finally {
     await handlers.get("session_shutdown")?.({}, ctx);
+    restore();
+    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("in a subagent beside its producer: a queued message goes to Pi before a one-shot closes, an open prompt is known, and no heartbeat is written", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-one-shot-"));
+  const restore = overrideEnv({ [SESSION_ID_ENV]: "kid", [STATE_ENV]: root, [KIND_ENV]: "subagent", PI_TMUX_SUBAGENTS_JOB_ID: "kid" });
+  delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+  type Handler = (event: unknown, ctx: unknown) => Promise<void> | void;
+  const handlers = new Map<string, Handler[]>();
+  const pi = { on(name: string, handler: Handler) { handlers.set(name, [...handlers.get(name) ?? [], handler]); }, registerTool() {}, events: { on: () => () => {}, emit() {} }, getCommands: () => [],
+    getSettings: () => ({ steeringMode: "one-at-a-time", followUpMode: "one-at-a-time" }), sendUserMessage: (text: string) => { log.push(`pi:${text}`); pending += 1; } };
+  const log: string[] = [];
+  let adapter: InteractionAdapter | undefined;
+  let pending = 0, idle = false, editor = "";
+  const run = new AbortController();
+  const ctx = { cwd: root, hasUI: true, signal: run.signal, isIdle: () => idle, hasPendingMessages: () => pending > 0, sessionManager: { getBranch: () => [], getSessionId: () => "pi" },
+    ui: { getEditorText: () => editor, setEditorText: (text: string) => { editor = text; } } };
+  const emit = async (name: string, event: unknown = {}) => { for (const handler of handlers.get(name) ?? []) await handler(event, ctx); };
+  try {
+    // The producer's extension loads first, as its launcher passes it, and closes a one-shot when its run settles.
+    pi.on("agent_settled", () => { if (idle && !pending) log.push("closed"); });
+    piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0], { registerMcp: async () => async () => {},
+      startInteraction: async (given) => { adapter = given; return { target: { managedId: "kid", piSessionId: "pi", instanceId: "i" }, branchChanged() {}, lifecycleChanged() {}, async close() { log.push("bridge closed"); } }; } });
+    await emit("session_start");
+    assert.equal(adapter!.subagent, true);
+    await emit("agent_start");
+    await emit("context");
+    assert.ok(adapter!.held!.add({ text: "also the phone", delivery: "followUp", images: [] }));
+    assert.deepEqual(adapter!.queued!().map(({ text }) => text), ["also the phone"]);
+    await emit("ui_prompt_start");
+    assert.equal(adapter!.uiPromptOpen(), true);
+    await emit("ui_prompt_end");
+    assert.equal(adapter!.uiPromptOpen(), false);
+
+    await emit("turn_end", { outcome: "completed", toolResults: [] });
+    assert.deepEqual(log, ["pi:also the phone"], "before the run can settle");
+    pending = 0;
+    await emit("context");
+    adapter!.held!.add({ text: "never sent", delivery: "followUp", images: [] });
+    run.abort();
+    assert.deepEqual([editor, adapter!.queued!().length], ["never sent", 0], "a stop puts it back, as in a main session");
+    idle = true;
+    await emit("agent_end");
+    await emit("agent_settled");
+    assert.deepEqual(log, ["pi:also the phone", "closed"]);
+    await emit("session_shutdown");
+    assert.equal(log.at(-1), "bridge closed");
+    await assert.rejects(readFile(heartbeatPath("kid", { PI_AGENT_HUB_DIR: root }), "utf8"), /ENOENT/, "its producer owns the heartbeat");
+  } finally {
     restore();
     delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
     await rm(root, { recursive: true, force: true });

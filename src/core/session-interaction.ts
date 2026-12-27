@@ -76,7 +76,7 @@ export interface SessionInteractionState extends LastWords { answerChannel?: "rp
   imageInput?: true;
   /**
    * Messages waiting in Pi's queue, typed in Pi or sent from Hub, bounded to one line each (`queuedLabel()`); empty when
-   * none wait. Live only: never in a heartbeat or file. A subagent's bridge and an older one never send it.
+   * none wait. Live only: never in a heartbeat or file. An older bridge never sends it.
    */
   queued?: QueuedMessages;
   /**
@@ -86,8 +86,10 @@ export interface SessionInteractionState extends LastWords { answerChannel?: "rp
   call?: { at: number; text: string };
   /** When something last happened in the session (`SessionActivity.eventAt`), fresher than its heartbeat. An older bridge never sends it. */
   eventAt?: number;
-  /** Only a helper's read-only bridge sends it: its whole task (`helperTask()`). Older bridges never do. */
+  /** Only a helper's bridge sends it: its whole task (`helperTask()`). Older bridges never do. */
   task?: string;
+  /** Only a helper's bridge sends it: its page can write to it. An older one is read only and never does. */
+  takesWrites?: true;
   /** What the last Stop left in Pi's editor, so a reloaded or second page offers it too. */
   returned?: ReturnedOffer;
   /** Skills loaded in this Pi session that `/skill:<name>` runs; reply completion and workflow chips use them. */
@@ -415,7 +417,7 @@ function validResult(request: InteractionRequest, value: unknown): value is Inte
     && (value.questionUnavailableReason === undefined || typeof value.questionUnavailableReason === "string")
     && (value.shortcutDisabledReason === undefined || typeof value.shortcutDisabledReason === "string")
     && (value.messageDelivery === undefined || value.messageDelivery === "idle" || value.messageDelivery === "busy")
-    && (value.imageInput === undefined || value.imageInput === true)
+    && optionalTrue(value.imageInput) && optionalTrue(value.takesWrites)
     && validLastWords(value, request.live === true)
     && (value.queued === undefined || isQueuedMessages(value.queued))
     && (value.eventAt === undefined || nonnegativeFinite(value.eventAt))

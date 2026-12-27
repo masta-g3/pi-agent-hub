@@ -157,7 +157,7 @@ web = createWebServer({
   async loadState(target) {
     if (world.stateError) throw new Error(world.stateError);
     const live = liveText(world.branches.get(target.managedId) ?? [], world.writing.get(target.managedId));
-    return { answerChannel: "rpiv-events", questionProtocol: true, pending: world.pending.get(target.managedId) ?? [], messageDelivery: world.busy.has(target.managedId) ? "busy" : "idle", skills: world.skills, ...(world.imageInput ? { imageInput: true } : {}), ...(world.offer ? { returned: world.offer } : {}),
+    return { answerChannel: "rpiv-events", questionProtocol: true, pending: world.pending.get(target.managedId) ?? [], messageDelivery: world.busy.has(target.managedId) ? "busy" : "idle", skills: world.skills, ...(world.writable?.has(target.managedId) ? { takesWrites: true } : {}), ...(world.piOnly?.has(target.managedId) ? { questionUnavailableReason: "This prompt can only be answered in Pi" } : {}), ...(world.imageInput ? { imageInput: true } : {}), ...(world.offer && (world.offerOf ?? target.managedId) === target.managedId ? { returned: world.offer } : {}),
       // `world.spoken`: the words come from the branch, as a current bridge reads them; else set by hand, as an older one sends them.
       ...(world.spoken.has(target.managedId) ? lastWords(world.branches.get(target.managedId) ?? [], world.branchId ?? "branch", 2_000, live) : live ? { lastMessage: live.text, writing: true } : world.said.has(target.managedId) ? { lastMessage: world.said.get(target.managedId) } : {}),
       ...(world.queued.has(target.managedId) ? { queued: structuredClone(world.queued.get(target.managedId)) } : {}),
@@ -230,7 +230,7 @@ web = createWebServer({
     if (!done) throw new Error(store.why(message));
     return { accepted: true, ...(change.change === "delete" ? { text } : {}) };
   },
-  async stop(target) { world.calls.push(`stop:${target.managedId}`); if (world.hold === null) await held(); failing(); if (world.returned) { const { token, text, images } = world.returned; world.offer = { token, ...(text ? { movable: true } : {}), ...(images ? { images } : {}) }; } return { accepted: true, ...(world.returned ? { returned: world.returned } : {}) }; },
+  async stop(target) { world.calls.push(`stop:${target.managedId}`); if (world.hold === null) await held(); failing(); if (world.returned) { const { token, text, images } = world.returned; world.offerOf = target.managedId; world.offer = { token, ...(text ? { movable: true } : {}), ...(images ? { images } : {}) }; } return { accepted: true, ...(world.returned ? { returned: world.returned } : {}) }; },
   async takeBack(target, token, claim) {
     world.calls.push(`take-back:${target.managedId}:${token}`);
     if (world.taken && world.taken !== claim) throw new Error("Already moved to another reply box");
@@ -250,11 +250,12 @@ web = createWebServer({
   async identify(managedId) {
     world.calls.push(`identify:${managedId}`);
     if (!world.bridges.has(managedId)) throw new Error("Session interaction unavailable");
-    return { piSessionId: `pi-${managedId}`, instanceId: world.bridges.get(managedId) };
+    return { piSessionId: world.onePi ?? `pi-${managedId}`, instanceId: world.bridges.get(managedId) };
   },
   keepHelperTask(id, task) { world.sessions = world.sessions.map((row) => row.id === id ? { ...row, task } : row); },
   async setModel(target, choice) {
     world.calls.push(`model:${target.managedId}:${choice.provider}/${choice.model}:${choice.thinking ?? ""}`);
+    if (world.hold === null) await held();
     if (world.modelError) throw new Error(world.modelError);
   },
   async acknowledge(id, requestId) {
@@ -4904,7 +4905,7 @@ check("live text: the top of a helper's page shows its words as they are written
   work("kid", "Live line 1", [["bash", { command: "npm test" }, null]]).message.timestamp = 1;
   world.sessions = [session("a", { status: "running" }), kid({ activity: { current: { tool: "bash", detail: "npm test", at: 1 }, recent: [{ tool: "read", detail: "a.ts", at: 1 }], calls: 2 } })];
   await cursorGone(page);
-  await helperField(page, "Running").locator(".live", { hasText: "npm test" }).waitFor({ timeout: 4_000 });
+  await helperField(page, "Now").locator(".live", { hasText: "npm test" }).waitFor({ timeout: 4_000 });
   await said.getByText("Live line 1").waitFor();
   assert.equal(await page.evaluate(() => scrollY), 0);
 });
@@ -7795,7 +7796,7 @@ check("↳N opens the subagent list; a child opens read only with its readout an
   await subs(page).getByText("critic").click();
   await page.waitForURL(/#\/s\/a\/a\/k1$/u);
   await page.getByText("Two findings so far.").waitFor();
-  assert.match(await page.locator(".band").textContent(), /Session a.*\/.*critic/u);
+  assert.match(await page.locator(".band").textContent(), /critic.*Subagent of Session a/u);
   await page.locator(".readout").getByText("Working").waitFor();
   await page.locator(".readonly").waitFor();
   assert.equal(await reply(page).count(), 0, "no composer");
@@ -7850,7 +7851,7 @@ check("a working helper's page says what it was asked, by which agent, for how l
   for (const width of [340, 390, 1440]) {
     await page.setViewportSize({ width, height: 844 });
     await open(page, "/#/s/a/a/h1");
-    await helperField(page, "Running").waitFor();
+    await helperField(page, "Now").getByText("Running").waitFor();
     // In reading order: what it was asked, its latest words, what it does now; the rest is folded.
     const tops = await page.evaluate(() => [".task-text", ".preview-said", ".run-line", ".fold-key"].map((name) => document.querySelector(`.helper-page ${name}`).getBoundingClientRect().top));
     assert.deepEqual(tops, tops.toSorted((a, b) => a - b), `order at ${width}`);
@@ -7858,7 +7859,7 @@ check("a working helper's page says what it was asked, by which agent, for how l
     assert.equal(await page.locator(".transcript > :is(.turn, .turn-line)").count(), 0, "the conversation is folded");
     assert.deepEqual([await reply(page).count(), await page.locator(".conversation-key.btn").count()], [0, 0], "read only, on one page");
     await page.locator(".helper-page .preview-said", { hasText: "Checked file 7" }).waitFor();
-    assert.match(await helperField(page, "Running").innerText(), /read src\/checkout\/address\.ts/u);
+    assert.match(await helperField(page, "Now").innerText(), /read src\/checkout\/address\.ts/u);
     await helperFold(page, "Details").click();
     await helperField(page, "Agent").getByText("code-critic").waitFor();
     assert.match(await helperField(page, "Time").innerText(), /^Started .*, running for 4m/u);
@@ -7910,10 +7911,391 @@ check("a helper that ended shows its answer as text that acts on nothing; next a
   assert.equal(await page.getByRole("button", { name: "Previous subagent", exact: true }).isDisabled(), true);
   for (const id of ["h3", "h2", "h4"]) { await page.getByRole("button", { name: /^Next subagent: /u }).click(); await page.waitForURL(new RegExp(`a/${id}$`, "u")); }
   await page.getByText("No answer was saved").waitFor();
-  await page.locator(".readonly .count", { hasText: "4/4" }).waitFor();
+  await page.locator(".chat-band .helper-step .count", { hasText: "4/4" }).waitFor();
   await page.goBack();
   await page.waitForURL(/#\/s\/a$/u);
   assert.deepEqual(world.calls.filter((call) => !call.startsWith("identify:") && !call.startsWith("models:")), [], "nothing is written");
+});
+
+/** A parent with two working subagents whose bridges take writes; `more` overrides the first one. */
+function writableKids(more = {}) {
+  const kid = (id, agentName, extra) => session(id, { kind: "subagent", parentId: "a", agentName, title: agentName, status: "running", piSessionId: undefined, interaction: undefined, ...extra });
+  reset([session("a", { title: "Queue fix", group: "storefront", status: "running" }), kid("k1", "scout-api", { createdAt: 1, taskPreview: "Find where the queue is cut", lastRun: { since: Date.now() - 60_000 }, ...more }), kid("k2", "scout-web", { createdAt: 2 })]);
+  world.writable = new Set(["k1", "k2"]);
+  for (const id of ["k1", "k2"]) { world.bridges.set(id, `inst-${id}`); world.spoken.add(id); say(id, "user", "Find where the queue is cut"); say(id, "assistant", `I look in ${id}.`); }
+  say("a", "user", "Fix the queue");
+}
+const kidChange = (id, fields) => change(() => { world.sessions = world.sessions.map((row) => row.id === id ? { ...row, ...fields } : row); });
+const kidEnds = (id, how = "finished", text = "It is cut in queue.ts.") => { world.bridges.delete(id); kidChange(id, { status: "stopped", activity: undefined, lastRun: { since: Date.now() - 60_000, until: Date.now() }, ended: { how, at: Date.now() }, resultPath: saveAnswer(id, text) }); };
+/** Every write that reached a bridge, without the reads. */
+const writesMade = () => world.calls.filter((call) => !/^(?:identify|models):/u.test(call));
+const dockKey = (page, name) => page.locator(".dock").getByRole("button", { name, exact: true });
+
+for (const width of [390, 1440]) check(`parent, subagent and sibling at ${width}: three drafts stay apart, and a write on its way lands only where it was made`, async (page) => withPage(page, { viewport: { width, height: 900 } }, async (p) => {
+  writableKids();
+  for (const id of ["a", "k1", "k2"]) world.busy.add(id);
+  const go = async (path) => { await p.evaluate((hash) => { location.hash = hash; }, path); await reply(p).waitFor(); };
+  await open(p, "/#/s/a");
+  await reply(p).fill("for the parent");
+  await go("#/s/a/a/k1");
+  assert.equal(await reply(p).inputValue(), "");
+  await reply(p).fill("for scout-api");
+  await go("#/s/a/a/k2");
+  assert.equal(await reply(p).inputValue(), "");
+  await reply(p).fill("for scout-web");
+  for (const [path, text] of [["#/s/a", "for the parent"], ["#/s/a/a/k1", "for scout-api"], ["#/s/a/a/k2", "for scout-web"]]) { await go(path); assert.equal(await reply(p).inputValue(), text, path); }
+  assert.deepEqual(writesMade(), []);
+  // The reader moves on, by the sibling's and then the parent's page, while each write is out.
+  await go("#/s/a/a/k1");
+  world.hold = null;
+  await dockKey(p, "Steer").click();
+  await assertSoon(async () => assert.equal(typeof world.hold, "function"));
+  await go("#/s/a/a/k2");
+  assert.equal(await reply(p).inputValue(), "for scout-web");
+  assert.equal(await dockKey(p, "Steer").isDisabled(), false, "a write to one holds no key of another");
+  let release = world.hold;
+  world.hold = undefined;
+  release();
+  await p.waitForTimeout(300);
+  assert.equal(await reply(p).inputValue(), "for scout-web", "its receipt spends no other draft");
+  assert.equal(await p.locator(".dock .receipt").count(), 0, "nor shows here");
+  await reply(p).fill("");
+  world.hold = null;
+  world.returned = { token: "7c9e6679-7425-40de-944b-e07fc1f90ae7", text: "held in scout-web" };
+  await dockKey(p, "Stop").click();
+  await assertSoon(async () => assert.equal(typeof world.hold, "function"));
+  await go("#/s/a");
+  release = world.hold;
+  world.hold = undefined;
+  release();
+  await p.waitForTimeout(300);
+  assert.equal(await reply(p).inputValue(), "for the parent");
+  await dockKey(p, "Queue").click();
+  await p.locator(".dock .receipt", { hasText: "Queued" }).waitFor();
+  assert.deepEqual(writesMade(), ["send:k1:steer:for scout-api", "stop:k2", "send:a:followUp:for the parent"]);
+  await go("#/s/a/a/k1");
+  assert.equal(await reply(p).inputValue(), "", "sent, and only there");
+}));
+
+for (const width of [390, 1440]) check(`a subagent's page at ${width} works as a session's: it says what it is, steers, changes what waits, stops, and changes the model`, async (page) => withPage(page, { viewport: { width, height: 900 } }, async (p) => {
+  writableKids({ model: { provider: "anthropic", id: "claude-opus-4-5", thinking: "high" } });
+  const { texts } = holds("k1", ["also check the phone", "followUp"]);
+  await open(p, "/#/s/a/a/k1");
+  const band = p.locator(".chat-band");
+  await band.getByText("Subagent of").waitFor();
+  assert.equal(await band.locator(".band-name").textContent(), "scout-api");
+  await helperField(p, "Agent").getByText("I look in k1.").waitFor();
+  assert.match(await helperField(p, "Agent").innerText(), /ago|just now/u);
+  await helperField(p, "Queued").getByText("also check the phone").waitFor();
+  for (const name of [/^Rename/u, /^Archive/u, /^Restart/u, /^Fork/u, /^Delete/u, "Image", "Resume"]) assert.equal(await p.locator("#app").getByRole("button", { name }).count(), 0, String(name));
+  // It ends while the box is being typed in? Not yet: the draft survives polls, and the box keeps focus.
+  await reply(p).click();
+  await p.keyboard.type("now the ");
+  await p.waitForTimeout(1_700);
+  await p.keyboard.type("tests");
+  await dockKey(p, "Queue").click();
+  await p.locator(".dock .receipt", { hasText: "Queued" }).waitFor();
+  await helperField(p, "Queued").getByText("now the tests").waitFor();
+  assert.equal(await reply(p).inputValue(), "");
+  await waitMenu(p, "also check the phone", "Edit");
+  await waitBox(p).fill("also check the tablet");
+  await p.getByRole("button", { name: "Save", exact: true }).click();
+  await helperField(p, "Queued").getByText("also check the tablet").waitFor();
+  await waitMenu(p, "now the tests", "Delete");
+  await p.locator(".dock .receipt", { hasText: "Message deleted" }).waitFor();
+  assert.deepEqual(texts(), [["also check the tablet", "followUp"]]);
+  await p.locator(".dock").getByRole("button", { name: "Undo" }).click();
+  await assertSoon(async () => assert.equal(texts().length, 2));
+  // The same messages wait in the conversation once that is open, and in one place only.
+  await openHelperChat(p);
+  await p.locator(".turn.local", { hasText: "also check the tablet" }).waitFor();
+  assert.equal(await waitKeys(p).count(), 2);
+  await helperFold(p, "Conversation").click();
+  await p.locator(".readout .ro-model").click();
+  await p.locator('.model-panel [data-model="anthropic/claude-sonnet-5"]').click();
+  await p.locator(".model-panel .model-apply").click();
+  await p.locator(".dock .receipt", { hasText: "claude-sonnet-5" }).waitFor();
+  world.returned = { token: "7c9e6679-7425-40de-944b-e07fc1f90ae7", text: "also check the tablet" };
+  await dockKey(p, "Stop").click();
+  await p.locator(".dock").getByRole("button", { name: "Put in reply box" }).click();
+  await assertSoon(async () => assert.equal(await reply(p).inputValue(), "also check the tablet"));
+  world.busy.delete("k1");
+  world.held.delete("k1");
+  kidChange("k1", { status: "waiting" });
+  await dockKey(p, "Send").click();
+  await assertSoon(async () => assert.ok(writesMade().includes("send:k1:send:also check the tablet"), JSON.stringify(writesMade())));
+  assert.ok(writesMade().every((call) => !/:(?:a|k2)(?::|$)/u.test(call)), JSON.stringify(writesMade()));
+  // Up brings back what was asked before, from its own conversation.
+  if (width === 1440) { await p.waitForTimeout(300); await reply(p).press("ArrowUp"); await assertSoon(async () => assert.equal(await reply(p).inputValue(), "Find where the queue is cut")); await reply(p).press("ArrowDown"); }
+  // The commands it completes hold no reload.
+  await reply(p).fill("/");
+  await p.getByRole("option", { name: /compact/u }).waitFor();
+  assert.equal(await p.getByRole("option", { name: /reload/u }).count(), 0);
+  assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await band.getByRole("link", { name: "Queue fix", exact: true }).click();
+  await p.waitForURL(/#\/s\/a$/u);
+}));
+
+check("a subagent's question is answered on its page, its fleet request is not spent, and one Hub cannot answer says to use Pi", async (page) => {
+  writableKids();
+  world.busy.add("k1");
+  world.pending.set("k1", [QUESTION]);
+  await open(page, "/#/s/a/a/k1");
+  const form = page.locator(".qform");
+  await form.getByText("Which layout?").waitFor();
+  assert.equal(await page.getByRole("button", { name: "Mark read" }).count(), 0);
+  await form.getByRole("radio", { name: /Bubbles/u }).check();
+  // A late read that still lists the question never shows it again.
+  world.onAnswer = () => { world.pending.set("k1", [QUESTION]); };
+  await page.getByRole("button", { name: "Send answer" }).click();
+  await page.locator(".dock .receipt", { hasText: "Bubbles" }).waitFor();
+  assert.equal(await page.locator(".qform").count(), 0);
+  assert.match(page.url(), /a\/k1$/u);
+  assert.deepEqual(writesMade(), ['answer:k1:call-1:[{"questionIndex":0,"kind":"option","optionIndex":1}]']);
+  world.pending.delete("k1");
+  world.piOnly = new Set(["k1"]);
+  await page.getByText("This prompt can only be answered in Pi").waitFor();
+});
+
+check("a subagent that ends keeps the unsent text as text with Copy, and nothing sends it, also after a reload or once it is no longer listed", async (page) => {
+  writableKids();
+  world.busy.add("k1");
+  world.pending.set("k1", [QUESTION]);
+  holds("k1", ["also check the phone", "followUp"]);
+  await open(page, "/#/s/a/a/k1");
+  await page.locator(".qform").getByLabel("Type an answer").fill("Neither, use a list");
+  await waitMenu(page, "also check the phone", "Edit");
+  await waitBox(page).fill("also check the watch");
+  await page.getByRole("button", { name: "Reply instead" }).click();
+  await reply(page).fill("one more thing: the tablet");
+  world.pending.delete("k1");
+  kidEnds("k1");
+  const unsent = page.locator(".unsent");
+  await page.locator(".saved-answer", { hasText: "It is cut in queue.ts." }).waitFor();
+  for (const text of ["one more thing: the tablet", "Neither, use a list", "also check the watch"]) await unsent.getByText(text).waitFor();
+  assert.equal(await page.locator("#app textarea").count(), 0, "no reply box");
+  assert.equal(await unsent.getByRole("button", { name: /^Copy/u }).count(), 3);
+  await page.keyboard.press(`${process.platform === "darwin" ? "Meta" : "Control"}+Enter`);
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(1_700);
+  await page.reload();
+  await page.locator(".unsent").getByText("one more thing: the tablet").waitFor();
+  change(() => { world.sessions = world.sessions.filter((row) => row.id !== "k1"); });
+  await page.getByText("This subagent is no longer listed.").waitFor();
+  await page.locator(".unsent").getByText("one more thing: the tablet").waitFor();
+  assert.deepEqual(writesMade(), []);
+  // Its sibling and its parent never get it.
+  for (const path of ["#/s/a/a/k2", "#/s/a"]) { await page.evaluate((hash) => { location.hash = hash; }, path); await reply(page).waitFor(); assert.equal(await reply(page).inputValue(), ""); assert.equal(await page.locator(".unsent").count(), 0); }
+});
+
+check("a subagent replaced under the page: the draft for its old conversation is only text, and a stale send is refused", async (page) => {
+  writableKids();
+  await open(page, "/#/s/a/a/k1");
+  await reply(page).fill("for the old one");
+  world.bridges.set("k1", "inst-new");
+  await page.route("**/api/sessions/a/agents/k1", (route) => route.request().method() === "GET" ? route.abort() : route.continue());
+  await page.route("**/api/sessions/a/agents/k1?**", (route) => route.abort());
+  await dockKey(page, "Send").click();
+  await page.locator(".dock .receipt.rejected").waitFor();
+  assert.deepEqual(writesMade(), []);
+  assert.equal(await reply(page).inputValue(), "for the old one");
+});
+
+check("a subagent whose Pi runs an older extension stays read only and says to reload", async (page) => {
+  writableKids();
+  world.writable.delete("k1");
+  await open(page, "/#/s/a/a/k1");
+  await page.locator(".readonly", { hasText: "/reload in Pi" }).waitFor();
+  assert.equal(await reply(page).count(), 0);
+  assert.equal(await page.locator("button.ro-model").count(), 0);
+});
+
+check("a subagent's failed read keeps its page, its reply box and what is typed; earlier messages open from its own conversation", async (page) => {
+  writableKids();
+  await open(page, "/#/s/a/a/k1");
+  say("k1", "assistant", "And in list.ts.");
+  await page.locator(".helper-page").getByText("latest of 2").waitFor();
+  await page.locator(".helper-page .earlier-key").click();
+  await page.locator(".earlier-said", { hasText: "I look in k1." }).waitFor();
+  await reply(page).fill("half a thought");
+  world.bridges.delete("k1");
+  await page.getByText("Conversation unavailable").waitFor();
+  assert.equal(await reply(page).inputValue(), "half a thought");
+  await dockKey(page, "Send").click();
+  await page.locator(".dock .receipt.rejected").waitFor();
+  assert.deepEqual(writesMade(), []);
+  world.bridges.set("k1", "inst-k1");
+  await page.getByText("Conversation unavailable").waitFor({ state: "detached" });
+  await dockKey(page, "Send").click();
+  await assertSoon(async () => assert.deepEqual(writesMade(), ["send:k1:send:half a thought"]));
+});
+
+check("a send, Stop, model change or Undo begun on a subagent's page stays with it after the reader reaches another parent that shares its Pi conversation id", async (page) => {
+  writableKids({ model: { provider: "anthropic", id: "claude-opus-4-5", thinking: "high" } });
+  // By accident all of them name one Pi conversation.
+  world.sessions = [...world.sessions.map((row) => ({ ...row, piSessionId: "pi-one" })), session("b", { title: "Other work", status: "running", piSessionId: "pi-one" })];
+  world.onePi = "pi-one";
+  for (const id of ["a", "b", "k1", "k2"]) world.busy.add(id);
+  const { texts } = holds("k1", ["also check the phone", "followUp"]);
+  const go = async (path) => { await page.evaluate((hash) => { location.hash = hash; }, path); await reply(page).waitFor(); };
+  const others = ["#/s/a/a/k2", "#/s/b", "#/s/a"];
+  /** Begin `act` on k1, leave while it is out, and let it end on another page. */
+  const leaving = async (act, away) => {
+    await go("#/s/a/a/k1");
+    world.hold = null;
+    await act();
+    await assertSoon(async () => assert.equal(typeof world.hold, "function"));
+    await go(away);
+    const release = world.hold;
+    world.hold = undefined;
+    release();
+    await page.waitForTimeout(250);
+    assert.equal(await page.locator(".dock .receipt").count(), 0, `no receipt on ${away}`);
+    assert.equal(await page.locator(".turn.local").count(), 0, `no bubble on ${away}`);
+    assert.equal(await reply(page).inputValue(), "", `no text on ${away}`);
+  };
+  const mod = process.platform === "darwin" ? "Meta" : "Control";
+  await open(page, "/#/s/a/a/k1");
+  await leaving(async () => { await reply(page).fill("by keyboard"); await reply(page).press(`${mod}+Enter`); }, "#/s/b");
+  await page.waitForTimeout(1_100);
+  // The same keys on the next page have nothing to send.
+  await page.keyboard.press(`${mod}+Enter`);
+  for (const away of others) await leaving(async () => { await reply(page).fill(`queued, then ${away}`); await dockKey(page, "Queue").click(); }, away);
+  await go("#/s/a/a/k1");
+  await waitMenu(page, "also check the phone", "Delete");
+  await page.locator(".dock .receipt", { hasText: "Message deleted" }).waitFor();
+  await go("#/s/b");
+  // From another parent the palette says whose message Undo brings back.
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press(":");
+  await page.locator(".palette, .sheet").getByText("Undo: Message deleted").waitFor();
+  assert.match(await page.locator("[role=option]", { hasText: "Undo: Message deleted" }).innerText(), /scout-api/u);
+  await page.locator("[role=option]", { hasText: "Undo: Message deleted" }).click();
+  await assertSoon(async () => assert.ok(texts().some(([text]) => text === "also check the phone")));
+  await leaving(async () => {
+    await page.locator(".readout .ro-model").click();
+    await page.locator('.model-panel [data-model="anthropic/claude-sonnet-5"]').click();
+    await page.locator(".model-panel .model-apply").click();
+  }, "#/s/b");
+  world.returned = { token: "7c9e6679-7425-40de-944b-e07fc1f90ae7", text: "held in scout-api" };
+  await leaving(() => dockKey(page, "Stop").click(), "#/s/b");
+  const made = writesMade().filter((call) => !call.startsWith("queued:"));
+  assert.equal(made.length, 6, JSON.stringify(made));
+  assert.ok(made.every((call) => /^[a-z-]+:k1(?::|$)/u.test(call)), JSON.stringify(made));
+});
+
+check("a subagent's typed answer stays as text when its question closes elsewhere, a lost answer never says the message was not sent, and a failed read keeps no waiting message", async (page) => {
+  writableKids();
+  world.busy.add("k1");
+  world.pending.set("k1", [QUESTION]);
+  await open(page, "/#/s/a/a/k1");
+  await page.locator(".qform").getByLabel("Type an answer").fill("Neither, use a list");
+  assert.equal(await page.locator(".unsent").count(), 0, "it is in its field");
+  world.pending.delete("k1");
+  await page.locator(".unsent").getByText("Neither, use a list").waitFor();
+  holds("k1", ["also check the phone", "followUp"]);
+  await helperField(page, "Queued").getByText("also check the phone").waitFor();
+  const bridge = world.bridges.get("k1");
+  world.bridges.delete("k1");
+  await page.getByText("Conversation unavailable").waitFor();
+  await helperField(page, "Queued").waitFor({ state: "detached" });
+  world.bridges.set("k1", bridge);
+  await helperField(page, "Queued").getByText("also check the phone").waitFor();
+  world.fail = new Error(DELIVERY_UNCONFIRMED);
+  await reply(page).fill("one more thing");
+  await dockKey(page, "Queue").click();
+  await page.locator(".dock .receipt", { hasText: "Delivery unknown" }).waitFor();
+  assert.equal(await reply(page).inputValue(), "one more thing");
+  world.fail = undefined;
+  kidEnds("k1");
+  await page.locator(".unsent").getByText("one more thing").waitFor();
+  assert.doesNotMatch(await page.locator(".unsent").innerText(), /not sent/u);
+  // It runs again in the same conversation: the draft is back in its box.
+  world.bridges.set("k1", bridge);
+  kidChange("k1", { status: "running", ended: undefined, resultPath: undefined });
+  await reply(page).waitFor();
+  assert.equal(await reply(page).inputValue(), "one more thing");
+  assert.equal(await page.locator(".unsent").getByText("one more thing").count(), 0);
+});
+
+for (const width of [390, 1440]) check(`Remove at ${width} on the page of an ended subagent keeps the page while it holds unsent text, and Undo brings the subagent back with it`, async (page) => withPage(page, { viewport: { width, height: 844 } }, async (p) => {
+  writableKids();
+  await open(p, "/#/s/a/a/k1");
+  await reply(p).fill("One more thing: check the tablet too");
+  kidEnds("k1");
+  const text = p.locator(".unsent").getByText("One more thing: check the tablet too");
+  const remove = p.locator(".readonly").getByRole("button", { name: "Remove", exact: true });
+  await remove.waitFor();
+  await text.waitFor();
+  if (process.env.ENDED_SHOTS) { await hubFonts(p); await p.waitForTimeout(300); await p.screenshot({ path: join(process.env.ENDED_SHOTS, `ended-remove-unsent-${width}.png`) }); }
+  await remove.click();
+  await p.getByText("This subagent is no longer listed.").waitFor();
+  // Later reads find it gone too.
+  await p.waitForTimeout(1_700);
+  assert.match(p.url(), /#\/s\/a\/a\/k1$/u);
+  await text.waitFor();
+  assert.equal(await p.locator(".unsent").getByRole("button", { name: /^Copy/u }).count(), 1);
+  await p.getByRole("button", { name: "Open parent" }).click();
+  await p.waitForURL(/#\/s\/a$/u);
+  await reply(p).waitFor();
+  assert.equal(await reply(p).inputValue(), "");
+  await p.locator(".dock .receipt", { hasText: "Removed scout-api" }).getByRole("button", { name: "Undo" }).click();
+  await assertSoon(() => assert.ok(world.sessions.some((row) => row.id === "k1")));
+  await p.evaluate(() => { location.hash = "#/s/a/a/k1"; });
+  await remove.waitFor();
+  await text.waitFor();
+  assert.deepEqual(writesMade().filter((call) => !call.startsWith("undo")), ["remove:k1"]);
+}));
+
+check("Command+Enter twice after a recall on a subagent's page sends the recalled message once and leaves the draft", async (page) => {
+  await desktop(page, async (wide) => {
+    writableKids();
+    kidChange("k1", { status: "waiting" });
+    await open(wide, "/#/s/a/a/k1");
+    await startDraft(wide, "half a thought");
+    await recalls(wide, "ArrowUp", "Find where the queue is cut");
+    await wide.keyboard.press("Meta+Enter");
+    await wide.keyboard.press("Meta+Enter");
+    await assertSoon(async () => assert.equal(await reply(wide).inputValue(), "half a thought"));
+    await wide.keyboard.press("Meta+Enter");
+    await wide.waitForTimeout(300);
+    assert.equal(await reply(wide).inputValue(), "half a thought");
+    assert.deepEqual(writesMade(), ["send:k1:send:Find where the queue is cut"]);
+  });
+});
+
+check("Board waits for a subagent's write, as it does for a session's", async (page) => {
+  writableKids();
+  world.busy.add("k1");
+  await open(page, "/#/s/a/a/k1");
+  await reply(page).fill("steer it");
+  world.hold = null;
+  await dockKey(page, "Steer").click();
+  await assertSoon(async () => assert.equal(typeof world.hold, "function"));
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press("S");
+  await page.waitForTimeout(200);
+  assert.match(page.url(), /a\/k1$/u);
+  const release = world.hold;
+  world.hold = undefined;
+  release();
+  await page.locator(".dock .receipt.accepted").waitFor();
+});
+
+check("subagent page screenshots", async (page) => {
+  if (!process.env.SHOTS) return;
+  const model = { provider: "anthropic", id: "claude-opus-4-5", thinking: "high" };
+  const working = () => { writableKids({ model, task: "Find where the queue is cut, and say which file does it.", activity: { current: { tool: "bash", detail: "npm test", at: Date.now() - 14_000 }, recent: [] } }); say("k1", "assistant", "It is cut in queue.ts. I run the tests to be sure."); holds("k1", ["also check the phone", "followUp"]); };
+  const scenes = {
+    queued: [working, async (p) => { await waitKeys(p).first().waitFor(); }],
+    question: [() => { working(); world.held = undefined; world.pending.set("k1", [QUESTION]); }, async (p) => { await p.locator(".qform").waitFor(); }],
+    ended: [working, async (p) => { await reply(p).fill("One more thing: check the tablet too, the list can be cut there as well."); kidEnds("k1"); await p.locator(".unsent").waitFor(); }],
+  };
+  for (const [name, [build, show]] of Object.entries(scenes)) for (const [width, height] of [[390, 844], [1440, 900]]) for (const colorScheme of name === "queued" ? ["light", "dark"] : ["light"]) {
+    build();
+    await shoot(page, { viewport: { width, height }, deviceScaleFactor: 2, hasTouch: width < 1200, colorScheme }, "/#/s/a/a/k1", show, `subagent-${name}-${width}-${colorScheme}.png`);
+  }
 });
 
 check("a helper that ends while it is read keeps its conversation, and its answer joins it once", async (page) => {
@@ -7959,7 +8341,7 @@ check("a helper's live calls never move the words being read or drop the keyboar
     await open(page, "/#/s/a/a/h1");
     await openHelperChat(page);
     await turnWith(page, "Checked file 13").waitFor({ state: "attached" });
-    await helperField(page, "Running").locator(".live", { hasText: "one.ts" }).waitFor();
+    await helperField(page, "Now").locator(".live", { hasText: "one.ts" }).waitFor();
     const key = page.locator(".helper-page").getByRole("button", { name: "Show all" }).first();
     await key.focus();
     act({ recent });
@@ -7970,7 +8352,7 @@ check("a helper's live calls never move the words being read or drop the keyboar
     const top = () => turnWith(page, "Checked file 5").evaluate((el) => el.getBoundingClientRect().top);
     const before = await top();
     act({ current: { tool: "read", detail: "two.ts", at }, recent: recent.slice(0, 1) });
-    await helperField(page, "Running").locator(".live", { hasText: "two.ts" }).waitFor({ state: "attached" });
+    await helperField(page, "Now").locator(".live", { hasText: "two.ts" }).waitFor({ state: "attached" });
     assert.ok(Math.abs(await top() - before) <= 1, `the words stay at ${width}: ${before} ${await top()}`);
   }
   await page.getByRole("button", { name: /^Next subagent: /u }).focus();

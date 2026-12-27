@@ -358,7 +358,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
       await interaction?.close();
       if (!active()) return;
       interaction = undefined;
-      // A subagent the producer mirrors into Hub gets the same bridge, read only: the page can read it, never change it.
+      // A subagent the producer mirrors into Hub gets the same bridge, which knows it is one and takes fewer requests.
       const child = Boolean(process.env.PI_TMUX_SUBAGENTS_JOB_ID) || process.env[KIND_ENV] === "subagent";
       if (child && !(process.env[KIND_ENV] === "subagent" && process.env[STATE_ENV])) return;
       if (managedId && piSessionId
@@ -367,7 +367,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
           ? await runningForkSdk(ctx.sessionManager).catch(() => undefined) : undefined;
         if (!active()) return;
         const start = (dependencies.startInteraction ?? startSessionInteraction)({
-          managedId, piSessionId, events: pi.events, readOnly: child, cwd: piCtx.cwd, toolMs: (id) => toolMs.get(id), toolSoFar: (id) => { const at = running.get(id)?.at, ms = ended.get(id); return at !== undefined ? { at } : ms !== undefined ? { ms } : undefined; }, writing: () => writing, held,
+          managedId, piSessionId, events: pi.events, subagent: child, cwd: piCtx.cwd, toolMs: (id) => toolMs.get(id), toolSoFar: (id) => { const at = running.get(id)?.at, ms = ended.get(id); return at !== undefined ? { at } : ms !== undefined ? { ms } : undefined; }, writing: () => writing, held,
           queued: () => {
             const all = [...queue.list(), ...held.list().map(({ id, text, delivery, images }) => ({ id, text, delivery, images: images.length }))];
             return [...all.filter((entry) => entry.delivery === "steer"), ...all.filter((entry) => entry.delivery === "followUp")];
@@ -680,14 +680,14 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     const error = event.errorMessage?.replace(/^(?:Auto-c|C)ompaction failed: /u, "");
     await endCompaction(ctx as PiContext, event.aborted ? { phase: "cancelled" } : { phase: "failed", ...(error ? { error } : {}) });
   });
+  // In a subagent this only tells its bridge that a prompt is open: `heartbeat()` leaves the state to its producer.
   (pi.on as any)("ui_prompt_start", async (_event: unknown, ctx: PiContext) => {
-    if (process.env.PI_TMUX_SUBAGENTS_JOB_ID || promptSnapshot) return;
+    if (promptSnapshot) return;
     lifecycleRevision += 1;
     promptSnapshot = { state: currentState, stateSince, ownedRevision: lifecycleRevision };
     await heartbeat("waiting", ctx as PiContext);
   });
   (pi.on as any)("ui_prompt_end", async (_event: unknown, ctx: PiContext) => {
-    if (process.env.PI_TMUX_SUBAGENTS_JOB_ID) return;
     const snapshot = promptSnapshot;
     promptSnapshot = undefined;
     if (!snapshot || lifecycleRevision !== snapshot.ownedRevision) return;

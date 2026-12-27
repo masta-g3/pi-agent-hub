@@ -195,12 +195,12 @@ test("historical picks survive appends, not mutations, tree moves, reload or rea
     entry.message.content = "Use SQLite";
     f.server.branchChanged();
     await assert.rejects(f.request(pick), /branch/i);
-    for (const readOnly of [true, false]) {
-      const old = await fixture({ readOnly, forkVersion: readOnly ? "1.11.0" : "0.99.2", getBranch: () => branch });
+    for (const subagent of [true, false]) {
+      const old = await fixture({ subagent, forkVersion: subagent ? "1.11.0" : "0.99.2", getBranch: () => branch });
       try {
         const page = await old.request({ kind: "read" }) as import("../src/core/conversation.js").ConversationPage;
         assert.equal(page.items[0]!.forkToken, undefined);
-        await assert.rejects(old.request({ ...pick, branchId: page.branchId }), readOnly ? /read only/ : /1\.11/);
+        await assert.rejects(old.request({ ...pick, branchId: page.branchId }), subagent ? /Not available for a subagent/ : /1\.11/);
       } finally { await old.close(); }
     }
   } finally { await f.close(); }
@@ -895,17 +895,86 @@ test("a read whose since names the newest page answers unchanged without items, 
   } finally { await f.close(); }
 });
 
-test("a read-only bridge answers state, read and identify, and rejects every write kind without calling Pi", async () => {
-  const f = await fixture({ readOnly: true, isIdle: () => false });
+test("a subagent's bridge takes the writes its page has, for its own target only, and refuses every other kind without calling Pi", async () => {
+  const calls: string[] = [];
+  let idle = false;
+  const held = heldMessages({ hasPending: () => false, takesAll: () => true, send() {}, toEditor() {} });
+  held.requested(new AbortController().signal);
+  const f = await fixture({ subagent: true, forkVersion: "1.11.0", held, isIdle: () => idle, abort: () => { calls.push("abort"); },
+    queued: () => held.list().map(({ id, text, delivery }) => ({ id, text, delivery, images: 0 })),
+    listModels: () => ({ current: { ...model("p", "a"), input: ["image"] }, models: [model("p", "a"), model("p", "b")] }), async setModel(next) { calls.push(`model:${next.id}`); return true; } });
   try {
-    assert.equal(typeof (await f.request({ kind: "state" }) as SessionInteractionState).questionProtocol, "boolean");
+    // First: another subagent's, a replaced conversation's or an earlier bridge's request reaches nothing here.
+    for (const wrong of [{ managedId: "sibling" }, { piSessionId: "pi-old" }, { instanceId: "old" }]) for (const body of [{ kind: "send-message", text: "hi", delivery: "steer" }, { kind: "stop" }]) {
+      await assert.rejects(requestSessionInteraction({ ...f.server.target, version: 1, id: crypto.randomUUID(), ...body, ...wrong } as InteractionRequest, wrong.managedId ? { PI_AGENT_HUB_DIR: f.dir } : f.env));
+    }
+    assert.deepEqual([calls, held.list().length], [[], 0]);
+    const state = await f.request({ kind: "state" }) as SessionInteractionState;
+    assert.deepEqual([state.takesWrites, state.imageInput, state.queued], [true, undefined, { messages: [] }]);
     assert.ok(Array.isArray((await f.request({ kind: "read", limit: 20 }) as { items: unknown[] }).items));
     assert.deepEqual(await requestSessionInteraction({ version: 1, id: "who", managedId: "managed", kind: "identify" }, f.env), { piSessionId: "pi", instanceId: f.server.target.instanceId });
     for (const body of [
-      { kind: "send-message", text: "hi", delivery: "steer" }, { kind: "stop" }, { kind: "run-shortcut", key: "c", expectedSend: "/x" },
-      { kind: "submit-answer", toolCallId: "call", answers: [] }, { kind: "set-model", provider: "p", model: "m" }, { kind: "models" },
-      { kind: "read-queued", message: crypto.randomUUID() }, { kind: "change-queued", message: crypto.randomUUID(), change: "delete" },
-    ]) await assert.rejects(f.request(body), /Subagents are read only/, body.kind);
+      { kind: "run-shortcut", key: "c", expectedSend: "/x" }, { kind: "send-images", text: "x", delivery: "steer", images: [{ mimeType: "image/png", data: PNG }] }, { kind: "picture", entryId: "e", index: 0 },
+      { kind: "check-fork", branchId: "b", entryId: "e", forkToken: "0".repeat(64) }, { kind: "prepare-fork", branchId: "b", entryId: "e", forkToken: "0".repeat(64), submissionId: crypto.randomUUID(), childId: crypto.randomUUID() },
+      { kind: "publish-fork", handle: crypto.randomUUID() }, { kind: "deliver-fork", token: crypto.randomUUID(), text: "x" },
+    ]) await assert.rejects(f.request(body), /Not available for a subagent/, body.kind);
+    assert.deepEqual(calls, []);
+
+    const { message } = await f.request({ kind: "send-message", text: "first", delivery: "followUp" }) as { message: string };
+    assert.equal((await f.request({ kind: "read-queued", message }) as { text: string }).text, "first");
+    await f.request({ kind: "change-queued", message, change: "edit", text: "changed" });
+    assert.deepEqual((await f.request({ kind: "state" }) as SessionInteractionState).queued?.messages.map(({ text }) => text), ["changed"]);
+    assert.equal((await f.request({ kind: "models" }) as SessionModels).models.length, 2);
+    await f.request({ kind: "set-model", provider: "p", model: "b" });
+    await f.request({ kind: "stop" });
+    assert.deepEqual(calls, ["model:b", "abort"]);
+    idle = true;
+    await assert.rejects(f.request({ kind: "stop" }), /not working/);
+  } finally { await f.close(); }
+});
+
+test("text for an idle subagent stays text: only a loaded skill expands, /compact runs and /reload is refused", async () => {
+  const sent: unknown[] = [], compacted: unknown[] = [], branch: unknown[] = [];
+  const f = await fixture({ subagent: true, getBranch: () => branch, getCommands: () => [{ name: "skill:review", source: "skill" }, { name: "deploy", source: "extension" }, { name: "compact", source: "extension" }],
+    sendUserMessage: (text, { expandPromptTemplates }) => { sent.push([text, expandPromptTemplates]); branch.push({ type: "message", id: String(branch.length), message: { role: "user", content: text } }); },
+    compact: (instructions, done) => { compacted.push(instructions); done.onComplete(); } });
+  try {
+    await Promise.all(["/skill:review now", "/deploy", "plain"].map((text) => f.request({ kind: "send-message", text, delivery: "send" })));
+    assert.deepEqual(sent, [["/skill:review now", true], ["/deploy", false], ["plain", false]]);
+    await f.request({ kind: "send-message", text: "/compact keep the plan", delivery: "send" });
+    assert.deepEqual(compacted, ["keep the plan"]);
+    await assert.rejects(f.request({ kind: "send-message", text: "/reload", delivery: "send" }), /reload.*in Pi/i);
+    assert.equal(sent.length, 3);
+  } finally { await f.close(); }
+});
+
+test("a message an idle subagent never took, or that closes while it takes it, is not confirmed", async () => {
+  const sent: unknown[] = [], branch: unknown[] = [];
+  const f = await fixture({ subagent: true, getBranch: () => branch, sendUserMessage: (text) => { sent.push(text); } });
+  try {
+    await assert.rejects(f.request({ kind: "send-message", text: "lost", delivery: "send" }), /Delivery not confirmed/);
+    // Pi can still start a run for it while the subagent is on its way out.
+    const late = assert.rejects(f.request({ kind: "send-message", text: "late", delivery: "send" }), /Delivery not confirmed/);
+    while (sent.length < 2) await new Promise((resolve) => setTimeout(resolve, 5));
+    branch.push({ type: "message", id: "u", message: { role: "user", content: "late" } });
+    await f.server.close();
+    await late;
+    assert.deepEqual(sent, ["lost", "late"], "sent once each");
+  } finally { await f.close(); }
+});
+
+test("a subagent's question is answered from Hub; a prompt Hub cannot answer says so", async () => {
+  let open = false;
+  const f = await fixture({ subagent: true, isIdle: () => false, uiPromptOpen: () => open });
+  const state = async () => await f.request({ kind: "state" }) as SessionInteractionState;
+  f.bus.on("rpiv:ask-user:answer", ({ requestId }) => f.bus.emit("rpiv:ask-user:answer-result", { requestId, ok: true }));
+  try {
+    prompt(f);
+    assert.equal((await state()).pending.length, 1);
+    await f.request({ kind: "submit-answer", toolCallId: "call", answers: [{ questionIndex: 0, kind: "option", optionIndex: 0 }] });
+    assert.deepEqual([(await state()).pending, (await state()).questionUnavailableReason], [[], undefined]);
+    open = true;
+    assert.match((await state()).questionUnavailableReason!, /only be answered in Pi/);
   } finally { await f.close(); }
 });
 
@@ -1051,14 +1120,14 @@ test("state carries your latest prompt on the live branch as one bounded line, b
   } finally { await f.close(); }
 });
 
-test("a subagent's read-only bridge sends no prompt line", async () => {
+test("a subagent's bridge sends no prompt line", async () => {
   const branch = [{ type: "message", id: "u1", timestamp: "2026-12-23T10:00:00.000Z", message: { role: "user", content: "Parent task text" } }];
-  const f = await fixture({ getBranch: () => branch, readOnly: true });
+  const f = await fixture({ getBranch: () => branch, subagent: true });
   try {
     assert.equal("lastPrompt" in (await f.request({ kind: "state" }) as SessionInteractionState), false);
     branch.push({ type: "message", id: "a1", timestamp: "2026-12-23T10:01:00.000Z", message: { role: "assistant", content: "Mapped." } });
     const { lastMessage, lastMessageAt, turn } = await f.request({ kind: "state" }) as SessionInteractionState;
-    assert.deepEqual([lastMessage, lastMessageAt, turn], ["Mapped.", undefined, undefined], "nor times or a count");
+    assert.deepEqual([lastMessage, lastMessageAt, turn?.messages], ["Mapped.", Date.parse("2026-12-23T10:01:00.000Z"), 1]);
   } finally { await f.close(); }
 });
 
@@ -1149,13 +1218,13 @@ test("only a helper's bridge tells its whole task, without the contract its prod
   assert.equal(helperTask("Task: typed by hand"), "Task: typed by hand", "another shape stays as it is");
   assert.equal([...helperTask("x".repeat(20_000))!].length, HELPER_TASK_CHARS + 1);
   const branch = [{ type: "message", id: "1", message: { role: "user", content: [{ type: "text", text: sent }] } }, { type: "message", id: "2", message: { role: "user", content: "Now the tests" } }];
-  for (const readOnly of [true, false]) {
-    const f = await fixture({ getBranch: () => branch, readOnly });
-    try { assert.equal((await f.request({ kind: "state" }) as SessionInteractionState).task, readOnly ? task : undefined); } finally { await f.close(); }
+  for (const subagent of [true, false]) {
+    const f = await fixture({ getBranch: () => branch, subagent });
+    try { assert.equal((await f.request({ kind: "state" }) as SessionInteractionState).task, subagent ? task : undefined); } finally { await f.close(); }
   }
 });
 
-test("state carries the messages waiting in Pi's queue, bounded, one line each; not from a subagent or an older extension", async () => {
+test("state carries the messages waiting in Pi's queue, bounded, one line each; not from an older extension", async () => {
   let waiting = [{ text: "Then update\n the  docs", delivery: "steer" as const, images: 0 }, { text: "/skill:review the card", delivery: "followUp" as const, images: 2 }];
   const f = await fixture({ queued: () => waiting });
   const state = async () => (await f.request({ kind: "state" }) as SessionInteractionState).queued;
@@ -1170,16 +1239,14 @@ test("state carries the messages waiting in Pi's queue, bounded, one line each; 
     waiting = [];
     assert.deepEqual(await state(), { messages: [] }, "known to be empty");
   } finally { await f.close(); }
-  for (const overrides of [{ queued: () => [{ text: "x", delivery: "steer" as const, images: 0 }], readOnly: true }, {}]) {
-    const other = await fixture(overrides);
-    try { assert.equal("queued" in (await other.request({ kind: "state" }) as SessionInteractionState), false); } finally { await other.close(); }
-  }
+  const other = await fixture();
+  try { assert.equal("queued" in (await other.request({ kind: "state" }) as SessionInteractionState), false); } finally { await other.close(); }
 });
 
 test("state carries the running call's text and the last event for the page, not from a subagent or an older extension", async () => {
   const call = { at: 5, text: "set -e\nnpm test" };
   for (const [overrides, expected] of [[{ runningCall: () => call, eventAt: () => 9 }, [call, 9]], [{ runningCall: () => undefined, eventAt: () => undefined }, [undefined, undefined]],
-    [{ runningCall: () => call, eventAt: () => 9, readOnly: true }, [undefined, undefined]], [{}, [undefined, undefined]]] as const) {
+    [{ runningCall: () => call, eventAt: () => 9, subagent: true }, [undefined, undefined]], [{}, [undefined, undefined]]] as const) {
     const f = await fixture(overrides);
     try { const state = await f.request({ kind: "state" }) as SessionInteractionState; assert.deepEqual([state.call, state.eventAt], expected); } finally { await f.close(); }
   }

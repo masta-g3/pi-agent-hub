@@ -23,7 +23,7 @@ Pi runs the agents. tmux keeps them alive. Hub adds one keyboard-driven dashboar
 | Live agent card | See the selected agent's plan checklist, current and recent tool calls, and latest message without opening it. |
 | Card answers and replies | Answer supported questions with `Tab`, or write a reply with `p`. |
 | Conversation | Read messages, question/answer history and each turn's tool calls below the fleet. |
-| Web app | Answer, reply, change model and read subagents from a phone, tablet or desktop browser with `pi-hub web`, with optional push notifications for new requests. |
+| Web app | Answer, reply, change model, and read and steer subagents from a phone, tablet or desktop browser with `pi-hub web`, with optional push notifications for new requests. |
 | Optional workflow board | See workflow position, task progress, and nested subagents from [Rules](#integrations) or a compatible extension. |
 | Usage and account quotas | Press `u` for token and cost history and account limits from [pi-accounts](#integrations). |
 | Project skills and MCP | Choose capabilities for the selected session's primary repo. |

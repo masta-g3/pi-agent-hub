@@ -235,8 +235,13 @@ kbd {
 :is(.chat-band, .preview-band)::after { content: ""; display: block; margin-top: calc(-1 * var(--hairline)); border-bottom: var(--hairline) solid var(--rule); }
 :is(.chat-band, .preview-band) .band-row { gap: 0; }
 :is(.chat-band, .preview-band) .band-name { color: var(--text); font-weight: 400; font-size: var(--small); }
-/* A helper's band names it as its page's title. */
+/* A helper's band names it as its page's title, then whose it is; a phone puts that on a line of its own. */
 .chat-band .band-name-row:has(> .crumb) .band-name { color: var(--ink); font-weight: 500; }
+@media (max-width: 759px) {
+  .band-name-row:has(> .crumb) { flex-wrap: wrap; row-gap: 0; }
+  .band-name-row:has(> .crumb) > .crumb { flex-basis: 100%; margin-left: 0; }
+  .band-name-row:has(> .crumb) .intro { display: none; }
+}
 .band-project { color: var(--ink); font-weight: 700; font-size: var(--t-prose); line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (min-width: 760px) {
   .chat-band, .preview-band { padding-top: calc(var(--safe-t) + var(--s5)); }
@@ -258,11 +263,10 @@ kbd {
 .band-name-row .band-name { flex: 0 1 auto; }
 /* What the project and title do not say gives way before the title does. */
 .band-name-row > :is(.intro, .preview-identity) { flex: 0 9999 auto; min-width: 0; margin-left: var(--s1); }
-/* A subagent's name gives way last: its parent's crumb shrinks first, the name keeps at most the whole row. */
-.band-name-row:has(> .crumb) .band-name { flex: none; max-width: calc(100% - 2em); }
-.band-name-row > .crumb { flex: 0 1 auto; min-width: 0; display: flex; }
-.crumb-sep { flex: none; white-space: pre; }
-.crumb-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A subagent's name gives way last: its parent's name shrinks first, the subagent's keeps at most the whole row. */
+.band-name-row:has(> .crumb) .band-name { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.band-name-row > .crumb { flex: 0 1 auto; min-width: 0; display: flex; margin-left: var(--s1); white-space: pre; }
+.crumb-name { color: var(--accent); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Readings, subagents and model are sibling keys. The rule belongs to the header, not a separate strip. */
 .readout {
@@ -1156,9 +1160,12 @@ dialog:has(> .model-panel) { max-height: 60dvh; }
 .sub-key {
   min-height: var(--tap); padding: 0; border: 0; background: none; text-align: left; color: var(--accent); cursor: pointer; align-self: center;
 }
-.crumb { color: var(--muted); font-weight: 400; font-size: var(--t-md); margin-right: var(--s1); }
+.crumb { color: var(--muted); font-weight: 400; font-size: var(--t-sm); }
 .readonly { display: flex; align-items: center; justify-content: flex-end; gap: var(--s2); min-height: var(--tap); padding: 0 var(--s2); color: var(--muted); font-size: var(--t-sm); }
-.helper-step { display: flex; align-items: center; }
+.helper-step { display: flex; align-items: center; color: var(--muted); font-size: var(--t-sm); }
+/* What was written for a subagent that can no longer take it: text, never a field. */
+.unsent { display: flex; flex-direction: column; gap: var(--s2); max-height: 30vh; overflow: auto; padding: var(--s2); }
+.unsent .pre { overflow-wrap: anywhere; }
 /* A helper's page is a preview, with its transcript under a fold. */
 .helper-page { display: flex; flex-direction: column; min-width: 0; }
 .helper-page > :first-child { padding-top: 0; border-top: 0; }

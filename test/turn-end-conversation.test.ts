@@ -56,14 +56,14 @@ test("the bridge sends the notice as it stands now, also to a reader that holds 
     getEditorText: () => "", setEditorText() {}, compacting: () => false, uiPromptOpen: () => false, getCommands: () => [], sendUserMessage() {}, abort() {}, compact() {}, reload() {},
     listModels: () => ({ models: [] }), async setModel() { return true; }, setThinkingLevel() {}, turnEnd: () => end };
   try {
-    for (const readOnly of [false, true]) {
-      const server = await startSessionInteraction({ ...adapter, readOnly });
+    for (const subagent of [false, true]) {
+      const server = await startSessionInteraction({ ...adapter, subagent });
       const read = (since?: string) => requestSessionInteraction({ ...server.target, version: 1, id: crypto.randomUUID(), kind: "read", ...(since ? { since } : {}) } as InteractionRequest, env) as Promise<ConversationPage>;
       try {
         end = QUESTION;
         const page = await read();
-        assert.equal(page.notice?.toolCallId, readOnly ? undefined : "q1");
-        if (readOnly) continue;
+        assert.equal(page.notice?.toolCallId, subagent ? undefined : "q1");
+        if (subagent) continue;
         const token = conversationToken(page);
         assert.ok("unchanged" in await read(token));
         end = undefined;

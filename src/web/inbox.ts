@@ -574,7 +574,7 @@ function inboxHelper(child: RuntimeSession, siblings: readonly RuntimeSession[])
 }
 
 /**
- * A child's read-only view: its row and card, and its parent's row for the band. Only when the child's current owner is
+ * A child's view: its row and card, and its parent's row for the band. Only when the child's current owner is
  * that parent and the parent is not archived; anything else is not found.
  */
 export function inboxChild(sessions: RuntimeSession[], parentId: string, childId: string, now: number): { row: RuntimeSession; parent: InboxSession; session: InboxSession; card: InboxCard; details?: InboxDetails } | undefined {
@@ -584,7 +584,7 @@ export function inboxChild(sessions: RuntimeSession[], parentId: string, childId
   if (!parent || !child || child.kind !== "subagent" || child.parentId !== parent.id || parent.kind === "subagent") return undefined;
   if (projection.cockpitOwnerById.get(parent.id) !== parent.id || sectionOf(parent, projection) === "archived") return undefined;
   const descendants = projection.allTree.descendants(child.id);
-  // Never a write target: no bridge instance, no interaction.
+  // The registry names no bridge for it: only its own read can make it a target.
   const { instanceId: _, ...row } = inboxSession(child, descendants, now, projection);
   const details = inboxDetails(child, projection, now);
   const family = projection.allTree.descendants(parent.id);

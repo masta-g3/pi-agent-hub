@@ -3664,7 +3664,7 @@
   plan_file: agent-work/history/20261226_feedback-010_sidebar_wording.md
   completed_at: '2026-12-26'
 - id: feedback-011
-  status: pending
+  status: done
   title: Subagent page
   subtitle: Work with subagents like main sessions
   description: User can reply to, steer, stop, answer and switch the model of a running
@@ -3675,6 +3675,8 @@
   - feedback-001
   - feedback-002
   - feedback-007
+  plan_file: agent-work/history/20261226_feedback-011_subagent_page.md
+  completed_at: '2026-12-26'
 - id: phone-tap-001
   status: done
   title: First tap
