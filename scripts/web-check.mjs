@@ -18809,7 +18809,7 @@ const turnEndFleet = () => {
     session("fail", { title: "Checkout", group: "myapp", lastActivityAt: Date.now() - 120_000, workflow: flow, turnEnd: { kind: "failed", reason: "Credit balance too low" } }),
     session("both", { title: "Older request", group: "myapp", turnEnd: { kind: "failed", reason: "Overloaded" }, ...attention("ready", "r-old", "The plan is ready") }),
     session("cut", { title: "Queued Messages", group: "hub", lastActivityAt: Date.now() - 60_000, turnEnd: CUT_QUESTION }),
-    session("half", { title: "Half done", group: "hub", workflow: flow, turnEnd: { kind: "interrupted", what: "turn" } }),
+    session("half", { title: "Half done", group: "hub", workflow: { ...flow, activity: { id: "read", label: "Reading" } }, turnEnd: { kind: "interrupted", what: "turn" } }),
   ]);
   say("fail", "user", "Go on");
   say("cut", "user", "Start");
@@ -18993,9 +18993,31 @@ check("reply history: sending a recalled message keeps the unsent draft; a refus
     await wide.getByText(/^Rejected/u).waitFor();
     assert.equal((await replyState(wide))[0], "Run it again");
     world.fail = undefined;
-    await wide.keyboard.press("Enter");
+    await wide.keyboard.press("Meta+Enter");
     await assertSoon(async () => assert.equal((await replyState(wide))[0], "half a thought"));
+    await wide.keyboard.press("Meta+Enter");
+    await wide.waitForTimeout(150);
+    assert.equal((await replyState(wide))[0], "half a thought");
     assert.deepEqual(sends(), ["send:a:send:Run it again", "send:a:send:Run it again"]);
+  });
+});
+
+check("reply history: Use as reply over a recalled message leaves the draft underneath", async (page) => {
+  await desktop(page, async (wide) => {
+    const request = attention("ready", "r1", "Ready to go");
+    request.context.attention.reply = "Proceed";
+    reset([session("a", { status: "waiting", ...request })]);
+    say("a", "user", "Earlier");
+    await open(wide, "/#/s/a");
+    await startDraft(wide, "unfinished");
+    for (const key of ["ArrowDown", "Control+u", "Enter"]) {
+      await recalls(wide, "ArrowUp", "Earlier");
+      await wide.getByRole("button", { name: "Use as reply" }).click();
+      assert.equal(await reply(wide).inputValue(), "Proceed");
+      await wide.keyboard.press(key);
+      await assertSoon(async () => assert.equal(await reply(wide).inputValue(), "unfinished"));
+    }
+    assert.deepEqual(sends(), ["send:a:send:Proceed"]);
   });
 });
 

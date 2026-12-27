@@ -1473,7 +1473,7 @@ function cardStatus(session, foreign) {
   const orchestrates = foreign && session.orchestrator ? "ORCH" : undefined;
   // The ticket line already names the task.
   const shown = line?.kind === "task" && line.text === session.subtitle ? undefined : line;
-  const recap = session.activity && line?.kind !== "compacting" && line?.kind !== "waiting";
+  const recap = session.activity && line?.kind !== "compacting" && line?.kind !== "waiting" && line?.kind !== "interrupted";
   const value = stepper ? h("span", { class: "row-value text" }, (orchestrates || stepper.kind === "run") && h("span", { class: "step-name inline" }, orchestrates ?? stepper.label), stepperNodes(stepper, "wrap"))
     // The producer's activity goes ahead of any other line, as on the dashboard's board.
     : recap ? h("span", { class: "row-value text recap" }, h("span", { class: "one-line" }, session.activity))
@@ -2701,9 +2701,9 @@ function requestBlock(session, interaction, card, { reply, canRead, blocked, pre
   if (reuse || canRead || snoozeKey) parts.push(["acts", JSON.stringify([reuse, readKey, blocked, snoozeKey]), () => h("div", { class: "block-acts" },
     reuse && h("button", { class: "btn", type: "button", onclick: () => {
       // Prefill only: nothing is sent until Send.
-      setDraft(draftKey(session), reuse);
       const box = showComposer(session.id);
-      if (box) { box.value = reuse; box.dispatchEvent(new Event("input")); box.focus(); }
+      if (box) { box.hubReuse(reuse); box.focus(); }
+      else setDraft(draftKey(session), reuse);
     } }, "Use as reply"),
     canRead && h("button", { class: "btn read-key", type: "button", disabled: blocked, title: "Mark read (a)", onclick: () => markRead(session, shownRequestId(session)) }, "Mark read"),
     later && h("button", { class: "btn later-key", type: "button", disabled: blocked, title: "Defer this request; it stays unread", onclick: () => openPalette({ step: "later", shown: shownTarget(session) }) }, "Later…"),
@@ -2778,11 +2778,11 @@ function composer(session, interaction, blocked, keys) {
   /** Replace the text, as typing would. */
   const setText = (text) => { box.value = text; takeText(); };
   const caretAt = () => box.selectionStart === box.selectionEnd ? box.selectionStart : undefined;
-  const showRecall = (history, at, edge) => {
+  const showRecall = (history, at, edge, text = history.texts[at]) => {
     // The skill list stays closed over a recalled `/command`, so the arrows go on through the messages.
-    recall = { history, at, dismissed: recall ? recall.dismissed : dismissed };
+    recall = { history, at, target: Symbol(), dismissed: recall ? recall.dismissed : dismissed };
     dismissed = true;
-    box.value = history.texts[at];
+    box.value = text;
     textChanged();
     const caret = edge === "start" ? 0 : box.value.length;
     box.setSelectionRange(caret, caret);
@@ -2833,10 +2833,11 @@ function composer(session, interaction, blocked, keys) {
     if (recall ? caret !== 0 && caret !== box.value.length : !up || caret !== 0) return false;
     // A held key does not pile up steps behind a slow read.
     if (up) { if (!reading || !repeat) void recallOlder(); }
-    else if (recall.at) showRecall(recall.history, recall.at - 1, "end");
+    else if (recall.at > 0) showRecall(recall.history, recall.at - 1, "end");
     else endRecall();
     return true;
   };
+  const clearText = () => recall ? endRecall() : setText("");
   const box = h("textarea", { class: "field grow", rows: 1, autocomplete: "off", "data-draft": key, "aria-label": "Reply", value: draftOf(key) ?? "",
     oninput: takeText,
     onkeydown: (event) => {
@@ -2844,7 +2845,7 @@ function composer(session, interaction, blocked, keys) {
       // 229: Safari reports the Enter that confirms an input method's text after composition has ended.
       if (event.isComposing || event.keyCode === 229 || event.altKey) return;
       // The dashboard's clear key.
-      if (event.ctrlKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === "u") { event.preventDefault(); setText(""); return; }
+      if (event.ctrlKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === "u") { event.preventDefault(); clearText(); return; }
       // With a hardware keyboard, the completion list and then the step chips take their keys first, as in the dashboard.
       const matches = desk.matches ? shownMatches() : [];
       const steps = desk.matches && !matches.length ? shownSteps() : undefined;
@@ -2900,7 +2901,7 @@ function composer(session, interaction, blocked, keys) {
   // Keep the keyboard up: a tap on a suggestion must not blur the box first.
   const keep = (event) => event.preventDefault();
   // Touch has no Ctrl+U: a clear control inside the box while it has text.
-  const clear = h("button", { class: "clear-reply", type: "button", "aria-label": "Clear text", hidden: !box.value, onclick: () => { setText(""); box.focus(); } }, icon("close"));
+  const clear = h("button", { class: "clear-reply", type: "button", "aria-label": "Clear text", hidden: !box.value, onclick: () => { clearText(); box.focus(); } }, icon("close"));
   /** `/` lists matching skills; an empty, focused box offers the workflow steps on the strip, the next one marked. */
   function suggest() {
     const matches = shownMatches();
@@ -3084,6 +3085,13 @@ function composer(session, interaction, blocked, keys) {
   compose.hubDeliver = deliver;
   // The draft was sent: a message recalled meanwhile stays in the box.
   compose.hubSpent = () => { if (!recall) setText(""); };
+  box.hubReuse = (text) => {
+    if (!recall) { setText(text); return; }
+    reading = undefined;
+    // A suggestion sits between the newest message and the draft, not in history.
+    showRecall(recall.history, -1, "end", text);
+  };
+  compose.hubTarget = () => recall?.target ?? key;
   compose.hubReady = () => Boolean(box.value.trim() || shotsOf(key)?.items.length);
   compose.hubSend = () => send(busy ? "steer" : "send")();
   return compose;
@@ -8383,7 +8391,7 @@ function commandEnter(event) {
   const answer = () => commandSend(form.dataset.tool, form.hubSubmit);
   if (answering) { if (form) answer(); }
   else if (!replying && screenUnseen()) return;
-  else if (compose?.hubReady()) commandSend(compose.dataset.draft, compose.hubSend);
+  else if (compose?.hubReady()) commandSend(compose.hubTarget(), compose.hubSend);
   else if (!replying && form) answer();
 }
 
