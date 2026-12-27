@@ -1225,6 +1225,8 @@ body.split .back { display: none; }
 .preview-said { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
 .preview-said > .md { width: 100%; }
 .preview-said > .short { max-height: calc(4lh + var(--s2)); overflow: hidden; }
+/* Cut, not squeezed: a table or code block would shrink to nothing. */
+.preview-said > .short > * { flex-shrink: 0; }
 .said-key { padding: 0; font-size: var(--small); font-weight: 500; }
 /* A rule parts what is said, the facts and the folds; the band already rules off the top. */
 .preview-facts, .preview-folds { padding-top: var(--s3); border-top: var(--hairline) solid var(--rule); }
@@ -1232,6 +1234,14 @@ body.split .back { display: none; }
 .preview-facts { display: flex; flex-direction: column; gap: var(--s3); }
 .preview-body .card-field { align-items: start; }
 .prompt-text { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+/* The ordinary overview: what was aimed for and said is read; the ages and the rest are facts beside it. */
+.timeline :is(.preview-goal, .preview-said, .prompt-text) { font-size: var(--t-prose); }
+.agent-said { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s1); min-width: 0; }
+.agent-said > .preview-said { width: 100%; }
+.said-meta { color: var(--muted); font-size: var(--small); font-variant-numeric: tabular-nums; }
+.earlier-said { display: flex; flex-direction: column; gap: var(--s3); width: 100%; margin-bottom: var(--s2); }
+/* A 44px key that adds one line. */
+.agent-said > .earlier-key { margin-block: calc((1lh - var(--tap)) / 2); }
 .fact-helper { display: flex; flex-direction: column; }
 .fact-helper > .muted { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .run-line { display: flex; gap: var(--s2); }

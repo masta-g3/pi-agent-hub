@@ -8,7 +8,7 @@ import { queuedLabel, QUEUED_MAX, type QueuedMessages } from "../core/prompt.js"
 import { isErrno, isObject } from "../core/atomic-json.js";
 import { effectiveDashboardShortcuts } from "../core/config.js";
 import { supportsHistoricalFork, forkPublisher, type ForkSdk, type Source } from "./historical-fork.js";
-import { conversationPicture, conversationText, conversationToken, cutText, firstTask, ITEM_BYTES, lastAssistantText, liveText, lastPrompt, questionCallArguments, readConversation, toolDetail, type ConversationRead } from "../core/conversation.js";
+import { conversationPicture, conversationText, conversationToken, firstTask, ITEM_BYTES, lastWords, liveText, questionCallArguments, readConversation, toolDetail, type ConversationRead } from "../core/conversation.js";
 import { conversationNotice } from "../core/turn.js";
 import type { TurnEnd } from "../core/types.js";
 import { captionError, HELD_IDLE, LAST_MESSAGE_CHARS, RETURNED_BYTES_MAX, RETURNED_CHANGED, RETURNED_MOVED, RETURNED_UNKNOWN, SKILL_DESCRIPTION_CHARS, SKILL_LIST_MAX, SKILL_NAME, OPTION_PREVIEW_BYTE_CAP, INTERACTION_BYTE_CAP, INTERACTION_TIMEOUT_MS, DELIVERY_UNCONFIRMED, IMAGE_FRAME_CAP, IMAGE_FRAME_PREFIX, IMAGES_UNAVAILABLE, interactionSocketPath, probeSocket, isWriteRequest, parseInteractionRequest, parsePendingQuestions, responseCap, sameInteractionTarget, sessionModels, thinkingLevels, type ForkDelivery, type InteractionRequest, type InteractionResponse, type InteractionResult, type InteractionTarget, type MessageDelivery, type ReplyImage, type PendingQuestion, type PiModelInfo, type SessionInteractionState, type SessionSkill, type ReturnedOffer, type StopResult, type ThinkingLevelName } from "../core/session-interaction.js";
@@ -340,23 +340,31 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
           });
         });
       }
-      // The questionnaire comes first, then your prompt's short line, whole or not at all; the latest message takes what the frame has left.
-      // A subagent's read-only bridge never sends it: the web reads only a parent's preview, and the child's prompt is its parent's task.
-      const prompt = adapter.readOnly ? undefined : lastPrompt(branch);
-      const promptBytes = prompt === undefined ? 0 : Buffer.byteLength(JSON.stringify(prompt)) + 14;
-      if (prompt !== undefined && promptBytes <= budget) { state.lastPrompt = prompt; budget -= promptBytes; }
+      /** Adds a field with its name and comma, whole or not at all. */
+      const add = <K extends keyof SessionInteractionState>(key: K, value: SessionInteractionState[K]): boolean => {
+        const bytes = Buffer.byteLength(JSON.stringify({ [key]: value })) - 1;
+        if (value === undefined || bytes > budget) return false;
+        state[key] = value;
+        budget -= bytes;
+        return true;
+      };
+      // The questionnaire comes first, then your prompt's short line; the latest message takes what the frame has left.
+      // A subagent's read-only bridge sends its text alone: the child's prompt is its parent's task.
+      const { lastPrompt, lastPromptAt, lastMessage, lastMessageAt, writing, turn, previousMessage } = lastWords(branch, generation, LAST_MESSAGE_CHARS, request.live ? liveText(branch, adapter.writing?.()) : undefined);
+      if (!adapter.readOnly && add("lastPrompt", lastPrompt)) add("lastPromptAt", lastPromptAt);
       const queued = adapter.readOnly || !adapter.queued ? undefined : queuedMessages(adapter.queued(), budget - QUEUED_FIELD_BYTES);
-      if (queued) { state.queued = queued; budget -= Buffer.byteLength(JSON.stringify(queued)) + 10; }
-      const call = adapter.readOnly ? undefined : adapter.runningCall?.();
-      const callBytes = call ? Buffer.byteLength(JSON.stringify(call)) + 8 : 0;
-      if (call && callBytes <= budget) { state.call = call; budget -= callBytes; }
-      const task = adapter.readOnly ? firstTask(branch) : undefined;
-      const taskBytes = task === undefined ? 0 : Buffer.byteLength(JSON.stringify(task)) + 8;
-      if (task !== undefined && taskBytes <= budget) { state.task = task; budget -= taskBytes; }
-      const live = request.live ? liveText(branch, adapter.writing?.(), true)?.text.trim() : undefined;
-      const lastMessage = live ? cutText(live, LAST_MESSAGE_CHARS) : lastAssistantText(branch, LAST_MESSAGE_CHARS);
-      const fitted = lastMessage && boundedPreview(lastMessage, budget - 16 - (live ? 15 : 0));
-      if (fitted) { state.lastMessage = fitted; if (live) state.writing = true; }
+      if (queued) add("queued", queued);
+      if (!adapter.readOnly) add("call", adapter.runningCall?.());
+      if (adapter.readOnly) add("task", firstTask(branch));
+      /** The text cut to what is left beside `name` and the marks around it. */
+      const fitted = (text: string, name: string) => boundedPreview(text, budget - Buffer.byteLength(name));
+      const message = lastMessage && fitted(lastMessage, `"lastMessage":,${writing ? '"writing":true,' : ""}`);
+      if (message && add("lastMessage", message)) {
+        if (writing) add("writing", writing);
+        if (!adapter.readOnly) { add("lastMessageAt", lastMessageAt); add("turn", turn); }
+      }
+      const earlier = !adapter.readOnly && previousMessage && fitted(previousMessage.text, '"previousMessage":{"text":,"at":0000000000000},');
+      if (earlier) add("previousMessage", { ...previousMessage, text: earlier });
       return state;
     }
     if (request.kind === "submit-answer") {

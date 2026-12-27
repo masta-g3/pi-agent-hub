@@ -91,6 +91,7 @@ test("handoff facts keep identity separate from outcome and evidence", () => {
   assert.equal(detail.session.attention, undefined);
   assert.equal(detail.session.evidence, undefined);
   assert.equal(detail.card.lastOutcome, "Owned chart now matches wanted chart");
+  assert.equal(typeof detail.card.lastOutcomeAt, "number");
   const artifact = "config/two  spaces.py";
   const file = asking("file", { kind: "ready", text: "Review", artifact });
   assert.equal(inboxDetail([file], "file", NOW)?.session.attention?.artifact, artifact);

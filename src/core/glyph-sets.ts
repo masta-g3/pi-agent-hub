@@ -75,7 +75,7 @@ export const nerdIcons = {
   fields: {
     ASK: " ", RDY: " ", BLK: " ", ERR: " ", READY: " ", BLOCKED: " ", ERROR: " ", GOAL: "\u{F4DE}", TASK: "\u{F4A0}",
     DOING: "\u{F427}", DONE: "\u{F42E}", QUEUED: "\u{F432}", WHERE: "\u{F450}", NOW: "\u{F0E7}", LOG: "\u{F464}",
-    SUB: "\u{EBBA}", WAITING: "\u{EBBA}", SAID: "\u{F41F}",
+    SUB: "\u{EBBA}", WAITING: "\u{EBBA}", SAID: "\u{F41F}", EARLIER: "\u{F41F}",
   } as Record<string, string>,
   fieldDefault: "\u{F45E}",
   tools: {
