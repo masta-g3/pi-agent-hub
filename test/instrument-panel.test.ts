@@ -273,7 +273,7 @@ test("quiet agents are modules, archived rows stay one line, a waiting parent sa
   const child = (id: string, agentName: string, taskPreview: string) => session(id, { kind: "subagent", parentId: "parent", agentName, taskPreview });
   const sessions = [picked, parent, child("c1", "code-critic", "Review the pixel map diff"), child("c2", "scout", "Find tile loaders"), resting];
   const lines = moduleLines(render(sessions), "parent");
-  assert.ok(lines.some((line) => /WAITING {2}2 subagents/.test(line)), lines.join("\n"));
+  assert.ok(lines.some((line) => /WAITING {2}for 2 subagents/.test(line)), lines.join("\n"));
   const parentCard = cardText(render(sessions, { selectedId: "parent" }));
   assert.ok(parentCard.some((line) => /SUB {6}code-critic · Review the pixel map diff · \+1 more/.test(line)), parentCard.join("\n"));
   const expanded = moduleLines(render(sessions, { expandedProjectParentIds: new Set(["parent"]) }), "parent");
@@ -542,14 +542,14 @@ test("requests and faults override workflow labels; notes and tool calls share D
     // The step's nodes outrank the DOING sentence and carry their own counts, so no meter joins them.
     { row: session("step", { ...stepped, ...withProgress }), children: [child("step")], label: "EXECUTE", text: /EXECUTE {2}✓ ◉ 2 ··$/, tone: "accent" },
     { row: session("doing", { ...lensed, ...withProgress }), children: [child("doing")], label: "EXECUTE", text: /Render the detail pane .* ▰{4}▱{4} 8\/17$/, tone: "accent" },
-    { row: session("paused", { ...lensed, ...withProgress, status: "idle" }), children: [child("paused")], label: "EXECUTE", text: /Waiting for scout/, tone: "accent" },
+    { row: session("paused", { ...lensed, ...withProgress, status: "idle" }), children: [child("paused")], label: "WAITING", text: /for scout · Find tile/, tone: "muted" },
     { row: session("executing", { ...busy, ...withProgress }), label: "EXECUTE", text: /bash {5}npm run typecheck/, tone: "accent" },
     { row: session("tool", { activity: busy.activity }), children: [child("tool")], label: "DOING", text: /bash {5}npm run typecheck/, tone: "success", value: "text" },
     // Between two calls the last one is named so, and nothing about it looks live; a step keeps its name.
     { row: session("last", { activity: { recent: [act("bash", "npm run typecheck", 3)] } }), label: "LAST", text: /bash {5}npm run typecheck/, tone: "muted", value: "muted" },
     { row: session("steplast", { ...busy, activity: { recent: [act("bash", "npm run typecheck", 3)] } }), label: "EXECUTE", text: /bash {5}npm run typecheck/, tone: "accent", value: "muted" },
     { row: session("note", { lens }), label: "DOING", text: /Render the detail pane/, tone: "success" },
-    { row: session("sub", { status: "idle" }), children: [child("sub")], label: "WAITING", text: /scout · Find tile loaders/, tone: "muted" },
+    { row: session("sub", { status: "idle" }), children: [child("sub")], label: "WAITING", text: /for scout · Find tile loaders/, tone: "muted" },
   ];
   for (const item of cases) {
     const layout = render([session("selected", { status: "idle" }), item.row, ...(item.children ?? [])], { width: 80 });
@@ -1031,15 +1031,14 @@ test("orchestrator lenses render DOING, a rail-free WHERE with summary, and the 
   assert.match(moduleLines(render([epic, runner], { width: 160, selectedId: "epic" }), "single")[1]!, /ORCH +Waiting for the runner/);
 });
 
-test("an orchestrator's run leads its row as ticket nodes and shows every id on its card", () => {
+test("a lens run leads its row with the note, never with ticket nodes, and shows every id on its card", () => {
   const lensOf = (entry: unknown) => (parseWorkflowEntry(entry) as { lens: NonNullable<RuntimeSession["lens"]> }).lens;
   const run = session("run", { title: "Web parity epic", lens: lensOf(ORCHESTRATION_RUN_ENTRY) });
   const other = session("other", { title: "Other", status: "idle", acknowledgedAt: NOW });
   for (const width of [80, 130]) {
     const layout = render([run, other], { width, height: 40, selectedId: "run" });
     const rows = moduleLines(layout, "run").map((line) => line.replace(/^▌/u, " "));
-    // The nodes take the whole line: no meter at its right edge.
-    assert.equal(rows[1]!.trim(), "ORCH     ✓✓ ◉ 003 EX ◉ 004 RV ! 005 · ◇ PR #41", rows.join("\n"));
+    assert.match(rows[1]!.trim(), /^DOING +Waiting on the web-par.* ▰▰▰▱▱▱▱▱ 2\/6$/, rows.join("\n"));
     // A run names no step, so the title row is the one the session shows without it.
     const { run: _run, ...plain } = run.lens!;
     assert.equal(rows[0], moduleLines(render([{ ...run, lens: plain }, other], { width, height: 40, selectedId: "run" }), "run")[0]!.replace(/^▌/u, " "));
@@ -1059,9 +1058,9 @@ test("an orchestrator's run leads its row as ticket nodes and shows every id on 
   const narrow = cardText(render([run, other], { width: 100, height: 40, selectedId: "run" }));
   const at = narrow.findIndex((line) => /^ *RUN /.test(line));
   assert.deepEqual(narrow.slice(at, at + 2).map((line) => line.trimEnd()), ["    RUN      ✓ 001  ✓ 002  ◉ 003 EX  ◉ 004 RV", "             ! 005  · 006  ◇ PR #41"]);
-  // The parked mark reads in bold text, not the request color.
-  const unselected = render([run, other], { width: 130, height: 40, selectedId: "other" });
-  const status = rosterRaw(unselected)[unselected.rowTargets.findIndex((target) => target?.kind === "session" && target.id === "run") + 1]!;
+  // The parked mark reads in bold text, not the request color, on the board, which still draws the nodes.
+  const unselected = render([run, other], { width: 130, height: 40, selectedId: "other", grouping: "stage" });
+  const status = unselected.lines.find((line) => /ORCH ✓✓ ◉ 003/.test(stripAnsi(line)))!;
   assert.ok(status.includes(`\u001b[1m${styleToken(mocha, "text", " !")}`), JSON.stringify(status));
   assert.ok(!status.includes(`${tone("warning")}!`), JSON.stringify(status));
 });

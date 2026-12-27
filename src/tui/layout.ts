@@ -2554,9 +2554,9 @@ function lensListLines(session: RenderSession, valueWidth: number, styles: Layou
   const items = list.items;
   const active = items.findIndex((item) => item.state === "active");
   const next = active >= 0 ? active : items.findIndex((item) => item.state !== "done" && item.state !== "skipped");
-  // Below the roster the card has few rows: it keeps the head and the open item only.
+  // Below the roster the card has few rows: it keeps the head and the open item only, or a run's one ticket, also once committed.
   const start = compact ? Math.max(0, next) : Math.max(0, Math.min((next < 0 ? items.length : next) - LIST_ITEMS_BEFORE, items.length - LIST_ITEMS_SHOWN));
-  const shown = compact ? items.slice(start, next < 0 ? start : start + 1) : items.slice(start, start + LIST_ITEMS_SHOWN);
+  const shown = compact ? items.slice(start, next < 0 && !(session.orchestrator && items.length === 1) ? start : start + 1) : items.slice(start, start + LIST_ITEMS_SHOWN);
   const earlier = list.before + start;
   const later = list.after + Math.max(0, items.length - start - shown.length);
   const values: string[] = [];
@@ -2706,8 +2706,8 @@ function runCardLines(session: RenderSession, width: number, styles: LayoutStyle
 
 /** A roster status line's right edge: the lens progress meter and count. */
 function rosterProgress(session: RenderSession, styles: LayoutStyles, width: number): string {
-  // An orchestrator's line says its count in words.
-  const tasks = !isFault(session) && !session.orchestrator ? lensProgress(lensOf(session)) : undefined;
+  // A run says its count in words, or in the board recap.
+  const tasks = !isFault(session) && !session.run ? lensProgress(lensOf(session)) : undefined;
   if (!tasks) return "";
   const count = styles.text(`${tasks.completed}/${tasks.total}`);
   return width >= 40 ? `${taskMeter(tasks, styles)} ${count}` : count;
@@ -2742,7 +2742,6 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
   const error = session.displayStatus === "error" ? faultText(session) : "";
   const interrupted = attention || error || session.notReportingAge || session.turnEnd;
   const stepper = interrupted || session.waiting || session.orchestrator || !workflowStepper(session.workflow) ? "" : stepperLine(session, width, styles, "compact");
-  const right = !stepper ? rosterProgress(session, styles, width) : "";
   const workflow = interrupted || stepper ? undefined : session.workflow;
   const step = workflow?.steps[workflow.activeIndex];
   // A declared run reads ORCH in every state, also while its agent plans.
@@ -2760,10 +2759,13 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
     stepper: Boolean(stepper),
     doing: rowDoing(session, Boolean(session.orchestrator)),
     child: session.boardExpanded ? undefined : session.runningSubagent,
-    task: session.ticketSubtitle ?? session.ticketDescription ?? session.progress?.goal,
+    runGoal: session.runGoal,
+    // As the web's `sessionCopy()`: a run never borrows its last planning ticket's words.
+    task: session.orchestrator ? session.runGoal : session.ticketSubtitle ?? session.ticketDescription ?? session.progress?.goal,
   });
   const check = workflow?.currentStepComplete && lead && lead.kind !== "waiting" ? `${styles.text(glyphs.ready)} ` : "";
   const count = leadTakesCount(lead) ? session.runCount : undefined;
+  const right = !stepper && !count ? rosterProgress(session, styles, width) : "";
   const tail = count ? `${styles.muted(` ${glyphs.pendingStep} `)}${styles.text(count)}` : "";
   const room = width - FIELD_INDENT.length - displayWidth(check) - (right ? displayWidth(right) + 2 : 0);
   // The count keeps its cells: the text before it is cut, and goes when under four are left.
@@ -2799,7 +2801,7 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
   } else if (lead) {
     const text = lead.kind === "said" ? lead.attention.title ?? lead.attention.text : lead.text;
     const doing = lead.kind === "doing";
-    const prefix = position && !doing ? { said: "Said: ", task: "Task: " }[lead.kind] : "";
+    const prefix = position && !doing ? { said: "Said: ", task: session.orchestrator ? "" : "Task: " }[lead.kind] : "";
     const tone = position ? styles.accent : doing && live ? styles.live : styles.muted;
     const ink = doing ? styles.text : styles.muted;
     prose(position ?? lead.kind.toUpperCase(), tone, prefix + plainAttentionText(text), ink, doing ? 1 : 2);

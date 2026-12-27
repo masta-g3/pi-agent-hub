@@ -123,6 +123,8 @@ export interface RenderSession {
   run?: RunView;
   /** Its committed tickets in the list row's words; see `runCount()`. */
   runCount?: string;
+  /** What the whole run is for, as its producer published it. */
+  runGoal?: string;
   /** Descendant subagents in error: a count only, it never promotes the owner. */
   failedSubagentCount?: number;
   /** The run ticket this subagent works, when its direct parent orchestrates that ticket. */
@@ -1165,6 +1167,7 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
     ...(orchestrates(session) ? { orchestrator: true } : {}),
     ...(run ? { run } : {}),
     ...(count ? { runCount: count } : {}),
+    ...(orchestrates(session) && session.orchestration!.goal ? { runGoal: session.orchestration!.goal } : {}),
     ...orchestratedTicket(session, tree),
     ...(pinned ? { pinned: true } : {}),
     ...(pinSlot !== undefined ? { pinSlot } : {}),

@@ -138,12 +138,13 @@ export function rowDoing(session: { workflow?: WorkflowRuntimeSnapshot; lens?: W
   if (orchestrator && workflow && !workflow.currentStepComplete && workflow.steps[workflow.activeIndex]?.id === "plan-md") return "Planning";
   return (workflow?.lens ?? session.lens)?.doing;
 }
-/** An orchestrator's committed tickets, such as `2 of 7 done`; one ticket, or a run the producer does not send, has no count. */
+/** An orchestrator's committed tickets, such as `2 of 7 done`, also from Rules that sent only the tally; one ticket has no count. */
 export function runCount(session: RuntimeSession): string | undefined {
-  const run = orchestrates(session) ? (session.workflow?.lens ?? session.lens)?.run : undefined;
-  if (!run) return undefined;
-  const done = run.tickets?.length ? run.tickets.map((ticket) => ticket.state === "committed") : run.nodes.filter((node) => !node.gate).map((node) => node.state === "done");
-  return done.length > 1 ? `${done.filter(Boolean).length} of ${done.length} done` : undefined;
+  const lens = orchestrates(session) ? session.workflow?.lens ?? session.lens : undefined;
+  const run = lens?.run;
+  const states = run?.tickets?.length ? run.tickets.map((ticket) => ticket.state === "committed") : run?.nodes.filter((node) => !node.gate).map((node) => node.state === "done");
+  const tally = states ? { completed: states.filter(Boolean).length, total: states.length } : lens?.progress?.unit === "committed" ? lens.progress : undefined;
+  return tally && tally.total > 1 ? `${tally.completed} of ${tally.total} done` : undefined;
 }
 /** Whether the run's count follows this lead: a request, a fault, silence, a cut-off turn and a compaction stand alone. */
 export const leadTakesCount = (lead: RowLead | undefined): boolean => !lead || !["request", "error", "turn-end", "stale", "compacting"].includes(lead.kind);
@@ -174,6 +175,8 @@ export interface RowLeadFacts {
   child?: { agentName: string; taskPreview?: string };
   /** The context's handoff, also once read. */
   said?: SessionAttention;
+  /** An orchestrator's published goal: while it works, this leads between its calls. */
+  runGoal?: string;
   /** The ticket copy, else the goal. */
   task?: string;
 }
@@ -196,10 +199,11 @@ export type RowLead =
 
 /**
  * The one precedence for a list row's status: a failed turn, the request, the fault, a Pi that stopped reporting, an interrupted turn, a running compaction, a wait for helpers, the stepper, the lens DOING,
- * the live (or last) tool call, the running subagent, a handoff already read, then the task.
+ * the live tool call, a working orchestrator's goal, the last call, the running subagent, a handoff already read, then the task.
  */
 export function rowLead(facts: RowLeadFacts): RowLead | undefined {
-  const action = facts.live ? facts.activity?.current ?? facts.activity?.recent?.[0] : undefined;
+  const current = facts.live ? facts.activity?.current : undefined;
+  const last = facts.live ? facts.activity?.recent?.[0] : undefined;
   // The failure put the row in HEALTH; an older request stays on the card.
   if (facts.turnEnd?.kind === "failed") return { kind: "turn-end", end: facts.turnEnd };
   if (facts.attention) return { kind: "request", attention: facts.attention };
@@ -210,7 +214,9 @@ export function rowLead(facts: RowLeadFacts): RowLead | undefined {
   if (facts.waiting) return { kind: "waiting", wait: facts.waiting };
   if (facts.stepper) return { kind: "stepper" };
   if (facts.doing) return { kind: "doing", text: facts.doing };
-  if (action) return { kind: "now", action, live: Boolean(facts.activity?.current) };
+  if (current) return { kind: "now", action: current, live: true };
+  if (facts.live && facts.runGoal) return { kind: "task", text: facts.runGoal };
+  if (last) return { kind: "now", action: last, live: false };
   if (facts.child) return { kind: "sub", child: facts.child };
   if (facts.said) return { kind: "said", attention: facts.said };
   if (facts.task) return { kind: "task", text: facts.task };

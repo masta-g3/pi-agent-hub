@@ -1375,15 +1375,15 @@ const rowTasks = (session, unit) => session.progress && !isFault(session) && h("
  * What a working or resting row says after its name: a state worded alone, a wait, which needs no name, or the lead's
  * word and its value. An orchestrator's `count` ends it and is never cut.
  */
-function leadValue(line, name, count) {
+function leadValue(line, name, count, thinking = true) {
   const counted = count && h("span", { class: "row-count" }, `· ${count}`);
-  const named = name && line?.kind !== "waiting" && h("span", { class: "step-name inline" }, name);
+  const named = name && line?.kind !== "waiting" && h("span", { class: "step-name inline run-name" }, name);
   // Thinking is a state of its own, worded alone, as the chat's activity line says it.
-  if (!line) return h("span", { class: `row-value ${name ? "text step-line" : "thinking"}` }, named, h("span", { class: "one-line" }, "Thinking"), counted);
+  if (!line) return h("span", { class: `row-value ${name ? "text step-line" : "thinking"}` }, named, thinking && h("span", { class: "one-line" }, "Thinking"), counted);
   const [word, tone] = LINE_WORDS[line.kind];
   // The value reads as text after its word; a tool call stays muted in the code face.
   return h("span", { class: `row-value${line.kind === "now" || line.kind === "last" ? " tool" : " text"}${line.kind === "waiting" || name ? " step-line" : ""}` }, named,
-    h("span", { class: "one-line" }, !(name && line.kind === "doing") && [lineWord(word, tone), line.kind === "failed" || line.kind === "interrupted" ? " · " : " "], h("span", { class: "line-text" }, line.text)), counted);
+    h("span", { class: "one-line" }, !(name && (line.kind === "doing" || line.kind === "task")) && [lineWord(word, tone), line.kind === "failed" || line.kind === "interrupted" ? " · " : " "], h("span", { class: "line-text" }, line.text)), counted);
 }
 
 /**
@@ -1401,9 +1401,9 @@ function statusRow(session, childrenShown = false) {
   const line = childrenShown && session.line?.kind === "sub" ? undefined : session.line;
   // A working agent with nothing else to say is thinking, as the chat's activity line says.
   const thinking = !line && Boolean(session.work);
-  if (!line && !thinking && !progress) return undefined;
+  if (!line && !thinking && !progress && !session.runCount) return undefined;
   const name = line?.tone === "fault" ? undefined : orchestrates;
-  return h("div", { class: "status-line" }, line || thinking ? leadValue(line, name, session.runCount) : h("span", { class: "row-value" }), progress);
+  return h("div", { class: "status-line" }, line || thinking || session.runCount ? leadValue(line, name, session.runCount, thinking) : h("span", { class: "row-value" }), progress);
 }
 
 /** What a request or fault leads its board card with, as an Inbox request row does. */
@@ -1421,7 +1421,7 @@ function cardEvidence(session) {
  * Other active.
  */
 function cardStatus(session, foreign) {
-  const { line } = session;
+  const line = session.boardLine ?? session.line;
   const next = session.steps?.[session.stepAt];
   const done = () => h("div", { class: "status-line" }, h("span", { class: "row-value step-done one-line" }, `Done · ${next ? `next ${titleCase(next.label ?? next.short)}` : "last step"}`));
   // Work that goes on past the finished step keeps its line; the check beside the title says the step is done.
@@ -5360,10 +5360,11 @@ function helpersField(card, showSubs) {
   const value = running.length ? running.slice(0, 3).map((child) => [h("span", { class: "live" }, `${nerd.running} `), child.name, child.step && h("span", { class: "mono muted" }, ` ${child.step}`)]).flatMap((part, index) => index ? [" · ", part] : [part])
     // Not running: counted by their own state word, as the list and the panel say it.
     : [...new Set(card.subagents.map(rowWord))].map((word) => `${card.subagents.filter((child) => rowWord(child) === word).length} ${word.toLowerCase()}`).join(" · ");
+  const split = card.helperSplit && h("div", { class: "muted" }, card.helperSplit);
   return showSubs
     ? h("div", { class: "card-field" }, h("button", { class: "card-label sub-key", type: "button", "aria-label": `Subagents, ${card.subagents.length}`, onclick: showSubs }, "Subagents ›"),
-        h("div", { class: "card-value" }, h("span", {}, value)))
-    : cardField("Subagents", h("span", {}, value));
+        h("div", { class: "card-value" }, h("span", {}, value), split))
+    : cardField("Subagents", h("span", {}, value), split);
 }
 
 const stepperField = (stepper) => h("div", { class: "card-field" }, h("span", { class: "card-label step-name" }, stepper.label), h("div", { class: "card-value" }, stepperNodes(stepper, "full")));
@@ -6680,7 +6681,8 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const queuedPart = ["queued", true, waitingLines.some(([, , build]) => build) && (() => cardField("Queued", h("ul", { class: "preview-queued", "aria-label": "Waiting messages" })))];
   const list = !card?.run && card?.list;
   const progress = !card?.run && (list?.progress ?? session.progress);
-  const item = list && list.items[openItem(list.items)]?.text;
+  // A run's one ticket shows also once it is committed.
+  const item = list && (list.items[openItem(list.items)] ?? (session.orchestrator && list.items.length === 1 ? list.items[0] : undefined))?.text;
   const doing = !card?.run && !session.stepDone && card?.doing && !(item && repeatsText(card.doing, [item])) ? card.doing : undefined;
   const helpers = card?.subagents.filter(isLive) ?? [];
   const moreHelpers = Math.max(session.runningSubagents, helpers.length) - Math.min(helpers.length, PREVIEW_HELPERS);
@@ -6697,10 +6699,12 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ["wait", JSON.stringify(session.wait), session.wait && (() => cardField("Now", waitFact(session.wait)))],
     ["now", now, now && (() => cardField("Now", now))],
     ["tasks", JSON.stringify([progress, item, session.steps?.length]), progress && (() => cardField("Tasks", h("span", { class: "list-head" }, meter(progress.completed, progress.total), h("span", { class: "count" }, taskCount(progress, session))), item && h("span", {}, item)))],
+    // A run of one ticket sends its list without a count. A session with steps of its own lists those, not a ticket.
+    ["ticket", item, !progress && session.orchestrator && !session.steps && item && (() => cardField("Ticket", item))],
     ["doing", doing, doing && (() => cardField("Doing", doing))],
-    ["helper", JSON.stringify([helpers.slice(0, PREVIEW_HELPERS).map((child) => [child.name, childWords(child)]), moreHelpers]), helpers.length > 0 && (() => cardField(helpers.length > 1 ? "Subagents" : "Subagent",
+    ["helper", JSON.stringify([helpers.slice(0, PREVIEW_HELPERS).map((child) => [child.name, childWords(child)]), moreHelpers, card?.helperSplit]), helpers.length > 0 && (() => cardField(helpers.length > 1 ? "Subagents" : "Subagent",
       helpers.slice(0, PREVIEW_HELPERS).map((child) => h("span", { class: "fact-helper" }, h("span", {}, child.name), " ", childWords(child) && h("span", { class: "muted" }, childWords(child)))),
-      moreHelpers > 0 && h("span", { class: "muted" }, `${moreHelpers} more`)))],
+      moreHelpers > 0 && h("span", { class: "muted" }, `${moreHelpers} more`), card?.helperSplit && h("span", { class: "muted" }, card.helperSplit)))],
     ["step", JSON.stringify(card?.step), card?.step && (() => cardField("Step", `${card.step.at} of ${card.step.of}: ${card.step.label}${card.step.done ? ", complete" : ""}`))],
   ];
   const goalFact = ["goal", goal, goal && (() => cardField("Goal", goal))];

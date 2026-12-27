@@ -94,6 +94,8 @@ export interface InboxSession {
   runCount?: string;
   /** Board cards only: the stepper in the dashboard board's full form, fitted to a board card, or an orchestrator's run, whose list row says it in words; absent when a request or fault takes the line. */
   boardStepper?: InboxStepper;
+  /** Board cards only: the line in place of `line` where they differ. The ticket line already names an orchestrator's goal, so its card keeps the last call. */
+  boardLine?: InboxSession["line"];
   /** The live model's short tag; absent for a stopped session. */
   modelTag?: string;
   /** The first direct children, running first, for the list's micro rows; nothing in them moves with the clock. */
@@ -480,7 +482,7 @@ const nowWords = (action: SessionAction) => { const { tool, text } = callWords(a
  * What the row says: the status line, which is the dashboard's pick (`rowLead`) in the web's own bounds and worded by the
  * page, or its stepper, then the run's count. A board card keeps a declared run's recap, also while the run waits.
  */
-function rowStatus(row: RuntimeSession, descendants: readonly RuntimeSession[], attention: ReturnType<typeof visibleAttention>, now: number, { subtitle, progress }: ReturnType<typeof sessionCopy>, wait: HelperWait | undefined, onBoard: boolean): Pick<InboxSession, "line" | "stepper" | "runCount" | "boardStepper"> {
+function rowStatus(row: RuntimeSession, descendants: readonly RuntimeSession[], attention: ReturnType<typeof visibleAttention>, now: number, { subtitle, progress }: ReturnType<typeof sessionCopy>, wait: HelperWait | undefined, onBoard: boolean): Pick<InboxSession, "line" | "stepper" | "runCount" | "boardStepper" | "boardLine"> {
   const child = descendants.filter(running).sort(byCreation)[0];
   const silentSince = row.statusEvidence?.reason === "heartbeat-stale" ? row.statusEvidence.heartbeat.updatedAt : undefined;
   const facts: RowLeadFacts = {
@@ -495,18 +497,21 @@ function rowStatus(row: RuntimeSession, descendants: readonly RuntimeSession[], 
     doing: rowDoing(row, orchestrates(row)),
     child: child && { agentName: child.agentName ?? "subagent", ...(child.taskPreview?.trim() ? { taskPreview: child.taskPreview } : {}) },
     said: row.context?.attention,
+    ...(orchestrates(row) ? { runGoal: subtitle } : {}),
     task: subtitle ?? progress?.goal,
   };
   const lead = rowLead(facts);
   const drawn = Boolean(workflowStepper(row.workflow) || lensRun(row));
-  const boardLead = onBoard && drawn ? rowLead({ ...facts, waiting: declaredRun(row) ? undefined : wait, stepper: true }) : undefined;
+  const boardLead = onBoard ? rowLead({ ...facts, runGoal: undefined, waiting: declaredRun(row) ? undefined : wait, stepper: drawn }) : undefined;
   const line = lead && leadLine(lead);
+  const boardLine = boardLead && boardLead.kind !== lead?.kind ? leadLine(boardLead) : undefined;
   const count = leadTakesCount(lead) ? runCount(row) : undefined;
   return {
     ...(line ? { line } : {}),
     ...(lead?.kind === "stepper" ? { stepper: stepperOf(row, ROW_STEPPER_CELLS, "compact")! } : {}),
     ...(count ? { runCount: count } : {}),
     ...(boardLead?.kind === "stepper" ? { boardStepper: stepperOf(row, BOARD_STEPPER_CELLS, "board")! } : {}),
+    ...(boardLine ? { boardLine } : {}),
   };
 }
 
