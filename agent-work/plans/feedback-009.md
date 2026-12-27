@@ -56,5 +56,6 @@
 - [ ] Write failing web checks, then add Remove, Remove all and Undo on phone and desktop
 
 ### Phase 4: Close
+- [ ] Fix the flaky web check "finished subagents fold": give its ended rows one shared time (each has its own `Date.now()`, so `done-0` can fall past the limit of 8)
 - [ ] Update CHANGELOG, Help, `docs/FEATURES.md` and `docs/WEB.md`
 - [ ] Run `npm test`, `npm run package:check` and the web checks, one at a time
