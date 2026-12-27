@@ -3683,3 +3683,14 @@
   created_at: '2026-12-26'
   completed_at: '2026-12-26'
   plan_file: agent-work/history/20261226_feedback-006_overview_order.md
+- id: nested-subagents-001
+  status: pending
+  created_at: '2026-12-26'
+  title: Nested subagents
+  subtitle: Show subagents of subagents on the web
+  priority: 2
+  depends_on:
+  - feedback-009
+  - feedback-011
+  description: User can see, open and remove a subagent of a subagent on the web,
+    listed under the one that started it, as the dashboard already does.
