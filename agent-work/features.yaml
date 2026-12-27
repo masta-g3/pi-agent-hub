@@ -3731,3 +3731,12 @@
   depends_on:
   - connectors-002
   - connectors-003
+- id: nested-subagents-002
+  status: pending
+  title: Question everywhere
+  subtitle: Show subagent questions on session cards
+  description: User sees a subagent question instead of its task on the dashboard
+    card and in the web session page subagent list.
+  priority: 3
+  created_at: '2026-12-27'
+  discovered_from: connectors-003
