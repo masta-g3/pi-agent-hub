@@ -61,6 +61,7 @@ Use this section while developing. Move entries into a versioned section before 
 - Give a subagent's web page the preview's look: its task, latest words and running call, or its final answer first, with Conversation and Details folded. The terminal's subagent card follows the same order.
 - Say on an orchestrator's row what it does and how far the run is, such as `ORCH  Planning · 2 of 7 done`, in place of ticket marks. With updated Rules its card shows the run from the start, also while it plans or runs one ticket.
 - Tell direct from nested subagents on the card, such as `2 direct, 1 nested running`.
+- Show how long each running tool call has run in an opened group, such as `Running 1m 12s`, also when several run together, on the web and in the dashboard's Conversation. Reload running sessions to see it.
 - Say when a session whose turn ended waits for its subagents, such as `Waiting for 3 subagents`, in the same words with or without a workflow, on rows, cards, previews and conversations, instead of `Idle`. The tool is named `subagent` instead of `agent`, and the web says **Subagents** where it said **Helpers**. Rows and board cards name a handoff's link, such as `View PR #42`.
 - Start fleet and board subagent trees collapsed; use arrow keys for one tree and Shift with arrows for all trees.
 - Replace the framed dashboard and tier navigator with painted header and footer bands, ruled tier headings, a clickable fleet meter, and keycap footer controls.
