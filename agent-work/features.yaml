@@ -3644,7 +3644,7 @@
   depends_on:
   - feedback-001
 - id: feedback-010
-  status: pending
+  status: done
   title: Sidebar wording
   subtitle: Say waiting the same way everywhere
   description: User reads one wording for sessions waiting on subagents and sees the
@@ -3653,6 +3653,8 @@
   created_at: '2026-12-26'
   depends_on:
   - feedback-001
+  plan_file: agent-work/history/20261226_feedback-010_sidebar_wording.md
+  completed_at: '2026-12-26'
 - id: feedback-011
   status: pending
   title: Subagent page
