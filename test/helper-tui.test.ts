@@ -98,10 +98,10 @@ test("→ opens the tree, then its finished subagents; ← folds them in turn, a
   view.disposeInteraction();
 });
 
-test("nothing can act on an ended subagent; Open reads its answer", () => {
+test("an ended subagent can only be read or removed; Open reads its answer", () => {
   const commands = buildDashboardCommands({ sessions: fleet, selectedId: "ended", capabilities: { openSession: true, deleteSession: true, closeIdleSubagents: true, sendMessage: true } });
   const own = commands.filter((command) => command.targetSessionId === "ended" && command.enabled && command.group === "actions").map((command) => command.action);
-  assert.deepEqual(own, ["open", "info"]);
+  assert.deepEqual(own, ["open", "delete", "info"]);
   assert.equal(selectWorkspaceCommands(ended, commands, 3).actions[0]?.label, "Read answer");
   assert.deepEqual(idleSubagentIds(fleet), []);
 });

@@ -11,6 +11,7 @@ import { heartbeatPath, multiRepoWorkspacePath } from "../src/core/paths.js";
 import { loadRegistry, registryLockPath, updateRegistry } from "../src/core/registry.js";
 import { HEARTBEAT_STALE_MS } from "../src/core/status.js";
 import { sessionUndo, type RegistryChange, type UndoKind } from "../src/core/session-undo.js";
+import { createSessionTreeIndex, orderedSessionRows } from "../src/core/session-tree.js";
 import type { ManagedSession } from "../src/core/types.js";
 import type { TmuxPresence, TmuxPresenceResult } from "../src/core/tmux.js";
 import { runTmuxChain } from "./fixtures/tmux-chain.js";
@@ -1681,5 +1682,116 @@ test("a helper that comes back and ends within one tick, or that two refreshes f
     // The parent's new group is its helper's too, so the old one is offered nowhere.
     await controller.renameGroup("default", "shop");
     assert.deepEqual(controller.snapshot().sessions.map((item) => item.group), ["shop", "shop"]);
+  });
+});
+
+test("a removed helper stays off the list over refreshes and reads on their way, until the same ending is restored", async () => {
+  await withHelper(async ({ controller, beat, answer, end, helper, list, row }) => {
+    const parent = session("idle", { id: "p", title: "parent" });
+    await beat("running", 10_000);
+    await answer(19_000);
+    await end(20_000);
+    const ending = { id: HELPER_ID, at: helper()!.ended!.at };
+    assert.deepEqual(controller.removeEnded([{ ...ending, at: 1 }]), [], "another ending of the same helper");
+    assert.deepEqual(controller.removeEnded([ending, { id: "nobody", at: 1 }]), [ending]);
+    assert.deepEqual(controller.removeEnded([ending]), [], "already gone");
+    assert.equal(helper(), undefined);
+    await controller.refresh(21_000);
+    controller.keepHelperTask(HELPER_ID, "The whole task");
+    assert.equal(helper(), undefined);
+    // Two refreshes that both still read its old row, one after the other is done with it.
+    const stale = controller as unknown as { keepEndedHelpers(rows: ManagedSession[], now: number): Promise<void> };
+    await stale.keepEndedHelpers([row], 22_000);
+    assert.equal(helper(), undefined, "a late read of the same ending does not bring it back");
+    assert.deepEqual(controller.restoreEnded([ending, { id: "nobody", at: 1 }]), [ending]);
+    assert.deepEqual([helper()?.ended, helper()?.task], [{ how: "finished", at: ending.at }, "The whole task"]);
+    assert.deepEqual(controller.restoreEnded([ending]), [], "nothing left to restore");
+    await stale.keepEndedHelpers([row], 23_000);
+    assert.equal(helper()?.ended?.at, ending.at, "a late read never replaces a known ending");
+    assert.equal(await readFile(row.resultPath!, "utf8"), "Two findings.\n", "nothing on disk goes");
+
+    controller.removeEnded([ending]);
+    await list([parent, { ...row, updatedAt: 30_000 }]);
+    await controller.refresh(30_000);
+    assert.equal(helper()?.status, "running", "one that runs again shows again");
+    assert.deepEqual(controller.restoreEnded([ending]), [], "its earlier ending is gone");
+    await end(40_000);
+    assert.equal(helper()?.ended?.at, 40_000);
+    // Resumed and gone again within one tick.
+    controller.removeEnded([{ id: HELPER_ID, at: 40_000 }]);
+    await stale.keepEndedHelpers([{ ...row, updatedAt: 50_000 }], 51_000);
+    assert.ok(helper()?.ended, "its next ending shows");
+  });
+});
+
+test("a removed helper still links its own helpers to their owner, and goes with its parent", async () => {
+  await withHelper(async ({ controller, beat, end, helper, list }) => {
+    const parent = session("idle", { id: "p", title: "parent" });
+    const nested = session("running", { id: "n", kind: "subagent", parentId: HELPER_ID });
+    await beat("running", 10_000);
+    await updateRegistry((latest) => ({ ...latest, sessions: [...latest.sessions, nested] }));
+    await controller.refresh(11_000);
+    await end(20_000);
+    const ending = { id: HELPER_ID, at: helper()!.ended!.at };
+    controller.removeEnded([ending]);
+    const owner = () => { const { sessions } = controller.snapshot(); const tree = createSessionTreeIndex(sessions); return tree.trace(sessions.find((item) => item.id === "n")!).owner?.id; };
+    assert.equal(owner(), "p");
+    assert.deepEqual(orderedSessionRows(controller.snapshot().sessions, "worker").map((item) => item.id), []);
+    assert.deepEqual(orderedSessionRows(controller.snapshot().sessions).map((item) => item.id), ["p", "n"]);
+    assert.equal(controller.snapshot().sessions.find((item) => item.id === "n")!.parentId, HELPER_ID, "whose it is does not change");
+    assert.equal(controller.snapshot().registry.sessions.find((item) => item.id === "n")!.parentId, HELPER_ID);
+    // The nested one ends while its parent is off the list: put back, it stands under that parent again.
+    await controller.refresh(20_500);
+    await list([parent]);
+    await controller.refresh(21_000);
+    assert.equal(controller.restoreEnded([ending]).length, 1);
+    const { sessions } = controller.snapshot();
+    assert.deepEqual(createSessionTreeIndex(sessions).trace(sessions.find((item) => item.id === "n")!).parents.map((item) => item.id), [HELPER_ID, "p"]);
+    controller.removeEnded([ending]);
+    controller.removeSession("p");
+    assert.deepEqual(controller.restoreEnded([ending]), [], "its parent is gone");
+    await list([parent]);
+    await controller.refresh(30_000);
+    assert.equal(helper(), undefined);
+  });
+});
+
+test("removed helpers leave their parent's limit first", async () => {
+  await withHelper(async ({ controller, list }) => {
+    const parent = session("idle", { id: "p", title: "parent" });
+    const run = async (from: number, count: number) => {
+      for (let index = from; index < from + count; index += 1) {
+        await list([parent, session("running", { id: `k${index}`, kind: "subagent", parentId: "p" })]);
+        await controller.refresh(30_000 + index * 1_000);
+        await list([parent]);
+        await controller.refresh(30_500 + index * 1_000);
+      }
+    };
+    const shown = () => controller.snapshot().sessions.filter((item) => item.ended);
+    await run(0, 20);
+    const newest = shown().sort((a, b) => b.ended!.at - a.ended!.at).slice(0, 5).map((item) => ({ id: item.id, at: item.ended!.at }));
+    controller.removeEnded(newest);
+    await run(20, 3);
+    assert.equal(shown().length, 18, "the older ones still in view stay");
+    assert.equal(controller.restoreEnded(newest).length, 2, "three made room");
+    // Those a working subagent hangs from stay, at every level, whatever the limit.
+    const middle = { id: "k22", at: shown().find((item) => item.id === "k22")!.ended!.at };
+    const inner = session("running", { id: "inner", kind: "subagent", parentId: "k22" });
+    await list([parent, inner]);
+    await controller.refresh(60_000);
+    controller.removeEnded([middle]);
+    for (let index = 40; index < 62; index += 1) {
+      const deep = session("running", { id: "deep", kind: "subagent", parentId: "inner" });
+      await list([parent, deep, session("running", { id: `k${index}`, kind: "subagent", parentId: "p" })]);
+      await controller.refresh(30_000 + index * 1_000);
+      await list([parent, deep]);
+      await controller.refresh(30_500 + index * 1_000);
+    }
+    assert.equal(shown().filter((item) => item.parentId === "p").length, 20);
+    assert.equal(controller.restoreEnded([middle]).length, 1);
+    await controller.refresh(95_000);
+    const { sessions } = controller.snapshot();
+    assert.ok(sessions.some((item) => item.id === "k22"), "still there once it is put back");
+    assert.equal(createSessionTreeIndex(sessions).trace(sessions.find((item) => item.id === "deep")!).owner?.id, "p");
   });
 });

@@ -14,7 +14,7 @@ import { readPiSessionName } from "../core/pi-session-name.js";
 import { effectiveSnooze, outstandingAttention, readRequestId, validSnooze } from "../core/unread.js";
 import { applyComputedStatus, computeStatus, isFreshHeartbeat, markAcknowledged, markInteracted, readHeartbeat } from "../core/status.js";
 import { KILL_BATCH, killSessionBatch, realTmuxExec, sessionPresence, sessionPresenceSnapshot, type TmuxExec, type TmuxPresence, type TmuxPresenceResult } from "../core/tmux.js";
-import type { SessionsRegistry, ManagedSession, RuntimeSession, PiAgentHubContextV1, SessionSnooze, RuntimeStatusEvidence, SessionBucket, SessionClosure, WorkflowModeDisplay, WorktreeLifecycleSnapshot } from "../core/types.js";
+import type { SessionsRegistry, ManagedSession, RuntimeSession, HelperEnding, PiAgentHubContextV1, SessionSnooze, RuntimeStatusEvidence, SessionBucket, SessionClosure, WorkflowModeDisplay, WorktreeLifecycleSnapshot } from "../core/types.js";
 import { observeSessions, type HeartbeatCache, type SessionObservation } from "./session-observation.js";
 import { identifySession } from "./session-interaction.js";
 import { removeSessionFiles } from "./session-lifecycle.js";
@@ -30,6 +30,9 @@ export interface SessionsSnapshot {
 
 /** Ended helpers kept under one parent. */
 const ENDED_HELPERS_MAX = 20;
+
+/** `removed`: the user took this ending off the list. The row stays, so a refresh does not bring it back and Undo can. */
+type EndedHelper = RuntimeSession & { removed?: true };
 
 export type SyncPiNameResult =
   | { status: "synced"; name: string }
@@ -52,8 +55,8 @@ export class SessionsController {
   private helperTasks = new Map<string, string>();
   /** Every helper as the last refresh left it: its producer removes the row and heartbeat the moment it ends. */
   private helpers = new Map<string, RuntimeSession>();
-  /** Helpers that are gone, newest first, at most `ENDED_HELPERS_MAX` for a parent. Memory only. */
-  private ended: RuntimeSession[] = [];
+  /** Helpers that are gone, newest first, at most `ENDED_HELPERS_MAX` for a parent, those the user removed among them. Memory only. */
+  private ended: EndedHelper[] = [];
   private statusEvidence = new Map<string, { fingerprint: string; evidence: RuntimeStatusEvidence }>();
   /** Why the last tick's tmux query failed; rows keep their state meanwhile, so the refresh loop reports it. */
   private tmuxFailure: string | undefined;
@@ -218,25 +221,32 @@ export class SessionsController {
   /** Moves the helpers this refresh no longer found into `ended`, and forgets those whose parent is gone. */
   private async keepEndedHelpers(observed: readonly ManagedSession[], now: number): Promise<void> {
     const live = new Set(this.registry.sessions.map((session) => session.id));
-    for (const session of observed) if (isSubagentSession(session) && !this.helpers.has(session.id)) this.helpers.set(session.id, session);
+    // Its registry row is written anew when it runs again, so an older one is an ending already kept, read late.
+    const known = (session: ManagedSession) => this.ended.some((row) => row.id === session.id && session.updatedAt <= row.updatedAt);
+    for (const session of observed) if (isSubagentSession(session) && !this.helpers.has(session.id) && !known(session)) this.helpers.set(session.id, session);
     const gone = [...this.helpers.values()].filter((session) => !live.has(session.id));
     const fresh = await Promise.all(gone.map((session) => endedHelper({ ...session, task: this.helperTasks.get(session.id) ?? session.task ?? this.ended.find((row) => row.id === session.id)?.task }, now)));
     // By id: one that came back and ended again within a tick, or that two refreshes both found gone, is one helper.
-    const rows = [...new Map([...this.ended, ...fresh].map((row) => [row.id, row])).values()].sort((a, b) => b.ended!.at - a.ended!.at);
+    const rows = [...new Map([...this.ended, ...fresh.filter((row) => !known(row))].map((row) => [row.id, row])).values()].sort((a, b) => b.ended!.at - a.ended!.at);
     const counts = new Map<string, number>();
-    this.ended = this.attachedHelpers(rows).filter(({ parentId }) => {
+    const attached = this.attachedHelpers(rows);
+    // Removed ones make room first. Those above a helper that still exists link it to the owner and stay, whatever the limit.
+    const tree = createSessionTreeIndex<RuntimeSession>([...this.registry.sessions, ...attached]);
+    const links = new Set(this.registry.sessions.flatMap((row) => tree.trace(row).linkedParentIds));
+    const kept = new Set([...attached.filter((row) => !row.removed), ...attached.filter((row) => row.removed)].filter(({ id, parentId }) => {
       const count = (counts.get(parentId!) ?? 0) + 1;
       counts.set(parentId!, count);
-      return count <= ENDED_HELPERS_MAX;
-    });
+      return count <= ENDED_HELPERS_MAX || links.has(id);
+    }));
+    this.ended = attached.filter((row) => kept.has(row));
     this.helpers = new Map();
     this.metadataRevision += 1;
-    this.helpers = new Map(this.sessionsWithMetadata().filter((row) => isSubagentSession(row) && live.has(row.id)).map((row) => [row.id, row]));
+    this.helpers = new Map(this.sessionsWithMetadata().filter((row) => isSubagentSession(row) && live.has(row.id)).map(({ listedUnder: _, ...row }) => [row.id, row]));
     for (const kept of [this.helperRuns, this.helperTasks]) for (const id of kept.keys()) if (!live.has(id)) kept.delete(id);
   }
 
   /** Ended helpers still under a listed parent, without one that runs again. */
-  private attachedHelpers(rows: readonly RuntimeSession[]): RuntimeSession[] {
+  private attachedHelpers(rows: readonly EndedHelper[]): EndedHelper[] {
     const live = new Set(this.registry.sessions.map((session) => session.id));
     const ended = rows.filter((row) => !live.has(row.id));
     if (!ended.length) return ended;
@@ -246,6 +256,24 @@ export class SessionsController {
       // A moved or renamed group is the parent's: the registry no longer updates this row.
       return !owner ? [] : [owner.group === row.group ? row : { ...row, group: owner.group }];
     });
+  }
+
+  /** Takes these exact endings off the list, in memory only, and returns those it took. */
+  removeEnded(endings: readonly HelperEnding[]): HelperEnding[] {
+    return this.markEnded(this.ended.filter((row) => !row.removed), endings, true);
+  }
+
+  /** Puts removed endings back and returns them: not one whose parent is gone, that ran again, or that made room for newer ones. */
+  restoreEnded(endings: readonly HelperEnding[]): HelperEnding[] {
+    return this.markEnded(this.attachedHelpers(this.ended).filter((row) => row.removed), endings, undefined);
+  }
+
+  private markEnded(rows: readonly EndedHelper[], endings: readonly HelperEnding[], removed: true | undefined): HelperEnding[] {
+    const taken = endings.filter(({ id, at }) => rows.some((row) => row.id === id && row.ended!.at === at));
+    const ids = new Set(taken.map(({ id }) => id));
+    this.ended = this.ended.map((row) => ids.has(row.id) ? { ...row, removed } : row);
+    this.metadataRevision += 1;
+    return taken;
   }
 
   /** The whole task a helper's live bridge told a reader's screen; kept with the helper, also after it ends. */
@@ -678,7 +706,15 @@ export class SessionsController {
       return snooze && snooze.until > this.clock ? { ...row, deferred: true } : row;
     });
     // One that just went keeps its last row until `keepEndedHelpers()` says how it ended, so a selection stays on it.
-    return [...rows, ...this.attachedHelpers([...this.helpers.values(), ...this.ended])];
+    const all: EndedHelper[] = [...rows, ...this.attachedHelpers([...this.helpers.values(), ...this.ended])];
+    const removed = new Map(all.flatMap((row) => row.removed ? [[row.id, row.parentId!] as const] : []));
+    if (!removed.size) return all;
+    // Its own helpers stay in the list, under the nearest session that does.
+    const above = (id: string | undefined, seen = new Set<string>()): string | undefined => {
+      if (!id || !removed.has(id) || seen.has(id)) return id;
+      return above(removed.get(id), seen.add(id));
+    };
+    return all.flatMap((row) => row.removed ? [] : [row.parentId && removed.has(row.parentId) ? { ...row, listedUnder: above(row.parentId) } : row]);
   }
 }
 

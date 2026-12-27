@@ -20,16 +20,16 @@ import { claimRefused, heldRefused, DELIVERY_UNCONFIRMED, FORK_VERSION_ERROR, fo
 import type { SessionFavorite } from "../core/session-favorites.js";
 import { nextSkill, workflowSkillSteps } from "../core/skill-reply.js";
 import type { SessionSection } from "../core/session-bucket.js";
-import type { RuntimeSession, SessionBucket, SessionClosure } from "../core/types.js";
+import type { HelperEnding, RuntimeSession, SessionBucket, SessionClosure } from "../core/types.js";
 import { accountStale, aggregateUsage, mergeUsageBuckets, rankByUse, USAGE_PERIODS, usagePace, windowExpired, type UsageData, type UsagePeriod } from "../core/usage.js";
 import { coLocateCatchAll, displayOption, formatQuestionText } from "../core/question-text.js";
 import { handoffEvidence, type HandoffEvidence } from "../core/row-lead.js";
 import { helperTask } from "../core/prompt.js";
 import { effectiveSnooze, outstandingAttention, visibleAttention } from "../core/unread.js";
 import { isSnoozePreset, snoozeUntil } from "../core/snooze.js";
-import { sessionUndo, type RegistryChange, type SessionUndo, type UndoKind } from "../core/session-undo.js";
+import { sessionUndo, type RegistryChange, type RemovedHelpers, type SessionUndo, type UndoKind } from "../core/session-undo.js";
 import { archiveRefusal, messageForkRefusal, nextSkillRefusal, registryActionRefusal, webActions } from "./commands.js";
-import { boundedText, buildInboxSnapshot, displayTitle, forkLinks, inboxChild, inboxDetail } from "./inbox.js";
+import { boundedText, buildInboxSnapshot, childName, displayTitle, forkLinks, inboxChild, inboxDetail } from "./inbox.js";
 import { ALERT_MODES, type AlertMode } from "./push.js";
 import type { WebThemeChoices } from "./theme.js";
 
@@ -152,8 +152,10 @@ export interface WebServerDeps {
   moveGroup?(sessionId: string, group: string, expected: { piSessionId?: string }): Promise<RegistryChange | void>;
   /** Stops the session and its subagents and forgets them; must refuse unless the latest row still shows `title`. */
   deleteSession?(sessionId: string, title: string, expected: { piSessionId?: string }): Promise<void>;
-  /** Runs `take()` inside the serialized mutator, then applies the entry it returns; `take` throws when there is none. */
-  undo?(take: () => SessionUndo): Promise<void>;
+  /** Takes these exact endings off this server's own list, in memory only, and answers with those it took; rejects when none is left. */
+  removeHelpers?(endings: readonly HelperEnding[]): Promise<HelperEnding[]>;
+  /** Runs `take()` inside the serialized mutator, then applies the entry it returns; `take` throws when there is none. A note says what stayed undone. */
+  undo?(take: () => SessionUndo | RemovedHelpers): Promise<string | void>;
   newSession?: {
     options(): Promise<NewSessionOptions>;
     /** The sub-folders of one folder, the home folder without a path; a `FolderError` says why there are none. */
@@ -280,6 +282,13 @@ function favoriteInstructions(options: NewSessionOptions, id: unknown): string |
   return favorite.workspaceInstructions;
 }
 
+/** The endings the page showed. */
+function shownEndings(body: Record<string, unknown>): HelperEnding[] {
+  const { endings } = body;
+  if (!onlyKeys(body, ["endings"]) || !Array.isArray(endings) || !endings.length
+    || !endings.every((ending) => isObject(ending) && typeof ending.id === "string" && Number.isFinite(ending.at))) throw new HttpError(400, "Invalid subagents");
+  return (endings as HelperEnding[]).map(({ id, at }) => ({ id, at }));
+}
 const onlyKeys = (body: Record<string, unknown>, keys: readonly string[]) => Object.keys(body).length === keys.length && keys.every((key) => key in body);
 
 /** The engine's reason in fixed words: its own can name files. `stale`: this selection can never be sent. */
@@ -459,18 +468,20 @@ export function createWebServer(deps: WebServerDeps): WebServer {
   };
 
   /** Undo entries live in this process only, the newest few, each for a short time. */
-  const undos = new Map<string, { undo: SessionUndo; expiresAt: number }>();
+  const undos = new Map<string, { undo: SessionUndo | RemovedHelpers; expiresAt: number }>();
   /**
    * The accepted answer's undo token for an explicit action, when it changed a recorded field. `label` names the change;
    * `undone` is the plain receipt once it is reversed, such as `Archive undone`, so no old state word stands alone.
    */
   const undoable = (kind: UndoKind, session: RuntimeSession, label: string, undone: string) => (change: RegistryChange | undefined | void) => {
     const undo = sessionUndo(kind, change || undefined, session.id, displayTitle(session), label);
-    if (!undo) return {};
+    return undo ? offerUndo(undo, undone) : {};
+  };
+  const offerUndo = (undo: SessionUndo | RemovedHelpers, undone: string) => {
     const token = randomUUID();
     undos.set(token, { undo, expiresAt: now() + UNDO_TTL_MS });
     while (undos.size > UNDO_ENTRIES) undos.delete(undos.keys().next().value!);
-    return { undo: { token, label, undone } };
+    return { undo: { token, label: undo.label, undone } };
   };
   const takeUndo = (token: string) => () => {
     const entry = undos.get(token);
@@ -499,7 +510,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     if (!origin) throw new HttpError(403, "Host not allowed");
     const url = new URL(req.url ?? "/", origin);
     const path = url.pathname;
-    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|site|diff|changes|next|shortcut|stop|take-back|resume|restart|fork|fork-from-message|fork-selection|fork-check|rename|group|delete|archive|backlog|restore|later|wake|model|models|picture|tool|queued))?$/u.exec(path);
+    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|site|diff|changes|next|shortcut|stop|take-back|resume|restart|fork|fork-from-message|fork-selection|fork-check|rename|group|delete|archive|backlog|restore|later|wake|model|models|picture|tool|queued|remove-agents))?$/u.exec(path);
     const [, sessionId, action] = sessionRoute ?? [];
 
     // A subagent's read-only view: a GET under its parent, and never a target of any write route.
@@ -733,8 +744,8 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       const undo = deps.undo;
       if (typeof body.token !== "string" || !body.token || body.token.length > TOKEN_CHARS) throw new HttpError(400, "Invalid token");
       const take = takeUndo(body.token);
-      let applied: SessionUndo | undefined;
-      return write(res, () => undo(() => (applied = take())), { accepted: () => ({ sessionId: applied!.sessionId, label: applied!.label }), definite: true });
+      let applied: SessionUndo | RemovedHelpers | undefined;
+      return write(res, () => undo(() => (applied = take())), { accepted: (note?: string) => ({ sessionId: applied!.sessionId, label: applied!.label, ...(note ? { note } : {}) }), definite: true });
     }
     if (!action || action === "conversation" || action === "models" || action === "site" || action === "picture" || action === "tool") throw new HttpError(404, "Not found");
     const session = findSession(sessionId!);
@@ -759,6 +770,20 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       catch (error) { throw new HttpError(409, error instanceof Error ? error.message : "Changes could not be read"); }
       findSession(session.id);
       return json(res, 200, read);
+    }
+
+    // Off this server's own list only: no bridge, registry row or file is touched, and Undo puts them back.
+    if (action === "remove-agents") {
+      const remove = deps.removeHelpers;
+      if (!remove) throw new HttpError(404, "Not found");
+      const asked = shownEndings(body);
+      const own = new Map(deps.sessions().filter((row) => row.ended && row.parentId === session.id).map((row) => [row.id, row]));
+      const endings = asked.filter(({ id, at }) => own.get(id)?.ended!.at === at);
+      if (!endings.length) throw new HttpError(409, "No longer in the list");
+      return write(res, () => remove(endings), { definite: true, accepted: (removed: HelperEnding[]) => {
+        const one = removed.length === 1;
+        return offerUndo({ sessionId: session.id, label: `Removed ${one ? childName(own.get(removed[0]!.id)!) : `${removed.length} subagents`}`, removed }, one ? "Subagent restored" : "Subagents restored");
+      } });
     }
 
     if (action === "resume" && deps.resume) {

@@ -13,6 +13,7 @@ import { listFolder } from "../core/folders.js";
 import { CLI_COMMAND } from "../core/names.js";
 import { worktreesDir } from "../core/paths.js";
 import { historicalForkSource, loadRegistry } from "../core/registry.js";
+import { missedRestore } from "../core/session-undo.js";
 import { sameInteractionTarget } from "../core/session-interaction.js";
 import { loadRepoHistory, mergeRepoCwds, rankedRepoCwds } from "../core/repo-history.js";
 import { loadSessionFavorites, saveSessionFavorite } from "../core/session-favorites.js";
@@ -225,7 +226,7 @@ const APPS: WebApps = {
   rename: renameManagedSession,
 };
 
-type WebWrites = Pick<WebServerDeps, "acknowledge" | "snooze" | "open" | "resume" | "restart" | "fork" | "messageFork" | "rename" | "moveGroup" | "deleteSession" | "undo" | "lifecycle">;
+type WebWrites = Pick<WebServerDeps, "acknowledge" | "snooze" | "open" | "resume" | "restart" | "fork" | "messageFork" | "rename" | "moveGroup" | "deleteSession" | "removeHelpers" | "undo" | "lifecycle">;
 
 /**
  * The web's registry and lifecycle writes. `mutate` is the web's serialized registry mutator; `lifecycle` the same,
@@ -331,7 +332,19 @@ export function webWrites(deps: {
       controller.removeSession(deleted.id);
     }),
     // The entry is taken out first, inside the queue: two requests with one token apply it once, and a refused undo stays spent.
-    undo: (take) => lifecycle(() => controller.undoChange(take())),
+    undo: (take) => lifecycle(async () => {
+      const undo = take();
+      if (!("removed" in undo)) return controller.undoChange(undo);
+      const restored = controller.restoreEnded(undo.removed).length;
+      const missed = missedRestore(undo.removed.length, restored, controller.snapshot().sessions.some((session) => session.id === undo.sessionId));
+      if (!restored) throw new Error(missed);
+      return missed;
+    }),
+    removeHelpers: (endings) => lifecycle(async () => {
+      const removed = controller.removeEnded(endings);
+      if (!removed.length) throw new Error("No longer in the list");
+      return removed;
+    }),
     // Labels only, except that Archive ends failed and stopped subagents. The terminal dashboard closes a pin when it sees the archive.
     lifecycle: {
       archive: (id, closure: SessionClosure | undefined, expected) => lifecycle(() =>

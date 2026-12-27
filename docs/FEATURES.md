@@ -84,7 +84,7 @@ Hub works without the optional integrations. See [Configuration](CONFIG.md#optio
 | `h` / `l` | On the workflow board, select the first card of the previous / next step with cards |
 | `r` | Restart choices: `r` resume selected, `n` new conversation, `a` restart all Active parents |
 | `R` | Rename the selected live, unlinked session |
-| `d` | Delete or forget the selected session; in the dialog, `s` closes only its subagents, running ones included |
+| `d` | Delete or forget the selected session; in the dialog, `s` closes only its subagents, running ones included. On a subagent that ended, or on the line that counts them, it removes them from the list at once |
 | `X` | Close the selected session's idle subagents (waiting, idle, error or stopped); running and starting ones stay. **Close idle subagents (all sessions)** in `:` does the same across the fleet |
 | `f` | Fork the selected session through the group-selection form |
 | `F` | Choose a group, fork, clear inherited ticket/workflow metadata, and compact |
@@ -92,7 +92,7 @@ Hub works without the optional integrations. See [Configuration](CONFIG.md#optio
 | `V` | [Review diff or Open site](#inspect-a-handoff) for the selected ready handoff |
 | `y` | Copy the selected handoff's evidence path or URL |
 | `A` / `B` / `U` | Archive (Done, Abandoned, or archive only) / move to Backlog / restore or reopen to Active |
-| `z` | Undo the last Backlog, Archive, Restore/Reopen, Mark read, or Move group |
+| `z` | Undo the last Backlog, Archive, Restore/Reopen, Mark read, Move group, or removal of finished subagents |
 | `w` | Finish the selected hub-owned worktree session |
 | `N` | Sync the Hub title from Pi's saved name |
 | `g` / `G` | Move a session to a group / rename its group |
@@ -390,7 +390,7 @@ Columns need 22 cells each, so five steps fit from 118 columns. In a narrower wi
 
 Rules supplies Plan → Execute → Review → Reflect → Commit. Other producers can supply their own ordered steps. Hub's board is read-only: it does not dispatch skills, advance stages, or infer completion from an idle agent. A `✓` means the producer reported the current step complete, not that the session may move on. A stopped session can retain its last workflow position.
 
-Subagent trees start collapsed in both fleet and board; see [Dashboard keys](#dashboard-keys) to unfold them. A selected subagent's card shows `TASK`, `FOR` (its parent), `RUN` (how long it works, or how and when it ended), `AGENT` (its definition, model and context), `USED` (cost and tokens as its producer counts them) and `IN` (repository and branch), each only when known. A subagent that ended stays under its parent, marked `✓` finished, `×` failed or `-` stopped; it never changes the parent's tier or counts. In an unfolded tree the finished and stopped ones share one line, such as `▸ 18 finished`: press `→` again or click it to list them, `←` to fold them. Failed ones and the selected one stay in view, and a filter shows every match. `Enter` or `c` reads its last saved answer. Hub keeps the 20 newest for each parent in memory, until the parent or this dashboard goes. Filtering reveals matching child context without changing saved section preferences. Each visible child remains independently selectable.
+Subagent trees start collapsed in both fleet and board; see [Dashboard keys](#dashboard-keys) to unfold them. A selected subagent's card shows `TASK`, `FOR` (its parent), `RUN` (how long it works, or how and when it ended), `AGENT` (its definition, model and context), `USED` (cost and tokens as its producer counts them) and `IN` (repository and branch), each only when known. A subagent that ended stays under its parent, marked `✓` finished, `×` failed or `-` stopped; it never changes the parent's tier or counts. In an unfolded tree the finished and stopped ones share one line, such as `▸ 18 finished`: press `→` again or click it to list them, `←` to fold them. `↑`/`↓` reach that line too, where `Enter` opens or folds it and `d` removes all it counts; `d` on one that ended, also a failed one, removes only that one. Neither asks, `z` brings back what the last `d` took, and no file is deleted. A removed one shows again if it runs again. The web app keeps a list of its own. Failed ones and the selected one stay in view, and a filter shows every match. `Enter` or `c` reads its last saved answer. Hub keeps the 20 newest for each parent in memory, and any with a subagent of its own still open, until the parent or this dashboard goes. Filtering reveals matching child context without changing saved section preferences. Each visible child remains independently selectable.
 
 ## Dashboard themes
 
@@ -518,7 +518,7 @@ Within Status sections, errors and unread waits come first across all groups; ev
 
 Backlog and Archive do not stop Pi. Archive closes the tmux sessions of the parent's failed and stopped subagents, skipping any that started working again; running ones keep going, and Undo does not restart the closed ones. Archiving closes the session's pin; Backlog does not. An archive from the phone page closes the pin at the dashboard's next refresh; a pin you open on an archived session afterwards stays. Children follow their parent's lifecycle and cannot move independently.
 
-After `B`, `A`, `U`, `a`, or `g`, the footer names the change, such as `z Undo · Backlog → Checkout flow`. `z` reverses only the most recent of these changes, for the session and its children, then selects and reveals the session without opening it. It stays available until the next such change or a dashboard restart, and is never saved. If the session changed since, now runs a different Pi conversation, or was removed, `z` changes nothing and says so. Undo does not reopen a pin that Archive closed.
+After `B`, `A`, `U`, `a`, `g`, or `d` on an ended subagent or the line that counts them, the footer names the change, such as `z Undo · Backlog → Checkout flow`. `z` reverses only the most recent of these changes, for the session and its children, then selects and reveals the session without opening it. It stays available until the next such change or a dashboard restart, and is never saved. If the session changed since, now runs a different Pi conversation, or was removed, `z` changes nothing and says so. For removed subagents it brings back those it can and says how many it could not. Undo does not reopen a pin that Archive closed.
 
 Archived shows five recent parent trees by default. Select the older-items row and press `Enter` to show more. A lifecycle-only filter keeps this preview; a text, status or group filter shows every archived match. After seven days, dashboard cleanup can forget an archived tree only when every parent/child tmux session is confirmed gone. It removes Hub records and owned symlink workspaces, not Pi conversations or worktrees.
 

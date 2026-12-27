@@ -664,6 +664,13 @@ async function loadDetail() {
       } finally { clearTimeout(slow); if (detailAbort === controller) detailAbort = undefined; }
       if (!child && !missing) settleRetired(data, seq);
       if (!current()) continue;
+      // Removed: the parent takes the page, once, as its step back lands later. A removal on its way reads again when it is done.
+      if (missing && child && !state.pending.has(route())) {
+        // The parent's receipt already names what this page removed.
+        if (!state.receipts.get(route())?.here) showStatus("This subagent is no longer listed.");
+        if (leavingChild !== id) { leavingChild = id; openParent(); }
+        continue;
+      }
       if (state.readFail?.id === id && !state.readFail.retry) state.readFail = undefined;
       if (missing || !data?.session || (expect && data.session.piSessionId !== expect.piSessionId)) state.detail = { id, missing: true };
       else applyDetail(id, data, preview);
@@ -913,8 +920,9 @@ function receiptOf({ kind, data, status }, what) {
 /**
  * Every write shows a receipt and is sent once. Returns the receipt kind. `what` names the change on an accepted
  * receipt; `onAccepted(data)` gets the accepted answer (an undo token, a fork's id and note) and may return the receipt.
+ * `here`: the session's list row shows the receipt too, as the change was made there.
  */
-async function write(session, action, body, what, { onAccepted, onRejected, timeout, type, gone = false, advance = false, spend } = {}) {
+async function write(session, action, body, what, { onAccepted, onRejected, timeout, type, gone = false, advance = false, spend, here } = {}) {
   if (state.pending.has(session.id) || state.stale) return undefined;
   // Act and advance: where the reader is and the requests after this one, read before the write.
   const origin = advance ? advanceFrom(session.id) : undefined;
@@ -925,7 +933,7 @@ async function write(session, action, body, what, { onAccepted, onRejected, time
   detailToken += 1;
   // The reader went on: `z` and the palette keep the older change's Undo.
   if (state.undo) fadeUndoKey(state.undo);
-  state.receipts.set(session.id, { kind: "submitting", text: "Submitting…" });
+  state.receipts.set(session.id, { kind: "submitting", text: "Submitting…", ...(here ? { here } : {}) });
   // Watched from before the send: a reload can replace the bridge before its answer arrives.
   const awaited = action === "reply" && body.delivery === "send" && awaitedCommand(session.id, body.text);
   if (awaited) state.awaits.set(session.id, awaited);
@@ -934,6 +942,7 @@ async function write(session, action, body, what, { onAccepted, onRejected, time
   if (answer.kind === "rejected") onRejected?.(answer.data);
   const receipt = (answer.kind === "accepted" && onAccepted?.(answer.data)) || receiptOf(answer, what);
   state.pending.delete(session.id);
+  if (here && receipt.undo) receipt.here = here;
   state.receipts.set(session.id, receipt);
   // Named, so the spoken line says what it is and never repeats the receipt's own text word for word.
   announce(`Receipt: ${receipt.text}`);
@@ -1174,7 +1183,10 @@ let undoTimer;
 /** The receipt that offered the token keeps its text and loses the key. */
 function fadeUndoKey(undo) {
   const receipt = state.receipts.get(undo.sessionId);
-  if (receipt?.undo === undo.token) state.receipts.set(undo.sessionId, { kind: receipt.kind, text: receipt.text });
+  if (receipt?.undo !== undo.token) return;
+  // A list row carries it only for its Undo.
+  if (receipt.here) state.receipts.delete(undo.sessionId);
+  else state.receipts.set(undo.sessionId, { kind: receipt.kind, text: receipt.text });
 }
 
 /** The page forgets its token. */
@@ -1208,6 +1220,21 @@ function offerUndo(sessionId, change) {
   return { kind: "accepted", text: undo.label, undo: undo.token };
 }
 
+/**
+ * Take ended subagents off the page's list, by their exact endings; no file goes. The receipt with Undo sits on the
+ * parent, whose list row shows it too.
+ */
+async function removeHelpers(parentId, endings) {
+  const kind = await write({ id: parentId }, "remove-agents", { endings }, undefined, { here: true, onAccepted: undoable(parentId) });
+  if (!kind) return;
+  // Nothing in view says it otherwise.
+  if (kind !== "accepted" && viewKey() !== parentId) showStatus(state.receipts.get(parentId).text);
+  // The page of one that went finds it gone and gives way to the parent.
+  if (route() === parentId && childRoute()) void loadDetail();
+  // The key that was pressed goes with its line, now or with the next snapshot.
+  else if (document.activeElement === document.body || document.activeElement.matches(".micro-remove")) document.querySelector(`[data-focus="undo:${parentId}"]`)?.focus({ preventScroll: true });
+}
+
 /** Undo, `z` and the palette's entry: send the token once; the server says whether it still applies. */
 async function undoLast() {
   const undo = state.undo;
@@ -1222,7 +1249,7 @@ async function undoLast() {
   // Not a session path: the token names the change.
   const answer = await (undo.send ? undo.send() : post("/api/undo", { token: undo.token }));
   state.pending.delete(undo.sessionId);
-  const receipt = answer.kind === "accepted" ? { kind: "accepted", text: undo.undone } : { ...receiptOf(answer), ...(answer.kind === "rejected" && undo.text ? { put: undo.text, conversation: undo.conversation } : {}) };
+  const receipt = answer.kind === "accepted" ? { kind: "accepted", text: answer.data.note ?? undo.undone } : { ...receiptOf(answer), ...(answer.kind === "rejected" && undo.text ? { put: undo.text, conversation: undo.conversation } : {}) };
   // An undone Mark read brings the request back.
   if (answer.kind === "accepted") for (const key of state.spent) if (key.startsWith(`${undo.sessionId}:`)) state.spent.delete(key);
   state.receipts.set(undo.sessionId, receipt);
@@ -1470,7 +1497,9 @@ function microRow(parent, child) {
     // A runner of one of the parent's tickets is named by it.
     h("span", { class: "micro-name" }, child.ticket ? `${nerd.orchestration} ${child.ticket}` : child.name),
     child.step && stepSpan(child),
-    (child.compacting || child.text) && h("span", { class: "micro-text" }, child.compacting ? "Compacting…" : child.text)));
+    (child.compacting || child.text) && h("span", { class: "micro-text" }, child.compacting ? "Compacting…" : child.text)),
+    child.ended && h("button", { class: "link-btn micro-remove", type: "button", title: "Remove from the list", "aria-label": `Remove ${child.name}`, "data-focus": `remove:${child.id}`,
+      onclick: () => void removeHelpers(parent.id, [{ id: child.id, at: child.endedAt }]) }, icon("close")));
 }
 
 /** A child matches what its micro row shows: name, runner ticket and text. */
@@ -1584,12 +1613,14 @@ function rowParts(session, board, tier, preview = false) {
     ended && h("li", {}, h("button", { class: "micro ended-fold", type: "button", "aria-expanded": String(showEnded), "data-focus": `ended:${session.id}`, onclick: () => {
       if (!endedOpen.delete(session.id)) endedOpen.add(session.id);
       render();
-    } }, icon(showEnded ? "down" : "right"), ended.text)),
+    } }, icon(showEnded ? "down" : "right"), ended.text),
+      h("button", { class: "link-btn micro-remove", type: "button", title: "Remove from the list", "aria-label": `Remove all ${ended.text}`, "data-focus": `remove-all:${session.id}`, onclick: () => void removeHelpers(session.id, ended.endings) }, "Remove all")),
     shown.filter(foldsAway).map((child) => microRow(session, child)), showEnded && moreRow(ended.count - children.filter(foldsAway).length))) : undefined;
   // The micro rows have their own part, so a child's update leaves the parent's row as it is.
   const { children: _children, endedFold: _ended, ...own } = session;
   // A receipt carried onto the next request's screen shows there, not twice.
-  const receipt = (attention || fault) && state.carried?.from !== session.id ? state.receipts.get(session.id) : undefined;
+  const kept = state.receipts.get(session.id);
+  const receipt = (attention || fault || (kept?.here && viewKey() !== session.id)) && state.carried?.from !== session.id ? kept : undefined;
   return {
     className: attention?.kind === "ready" ? "row ready" : "row",
     parts: [
@@ -1997,6 +2028,8 @@ const pickEntry = () => {
 const keepBoardPlace = () => { if (pageView() === "board") history.replaceState({ ...history.state, y: window.scrollY }, "", location.href); };
 /** The step back off a chosen card, until its route lands or the browser swallowed it: a second leave never steps twice. */
 let leavingPick;
+/** The removed subagent's view being left for its parent, until the route lands. */
+let leavingChild;
 /** Back to the plain board from its chosen card. */
 function leavePick() {
   if (afterSheet(leavePick)) return;
@@ -4196,13 +4229,15 @@ function renderDetail() {
     body.querySelector(".block .option input")?.focus();
   }
   if (parent) {
-    const { place } = detail.data.card.helper;
+    const { place, ended } = detail.data.card.helper;
+    const childId = childRoute();
     // Read only: no composer, chips or lifecycle; the strip where a reply box would go leads on.
     sync(dock, [
       pillPart(chat),
-      ["readonly", JSON.stringify([parent.id, place]), () => h("div", { class: "readonly" },
+      ["readonly", JSON.stringify([parent.id, childId, place, ended]), () => h("div", { class: "readonly" },
         place.of > 1 && h("span", { class: "helper-step" }, helperStep(parent.id, place.previous, "Previous subagent", "back"),
           h("span", { class: "count", "aria-label": `Subagent ${place.at} of ${place.of}` }, `${place.at}/${place.of}`), helperStep(parent.id, place.next, "Next subagent", "right")),
+        ended && h("button", { class: "btn", type: "button", title: "Remove from the list", onclick: () => void removeHelpers(parent.id, [{ id: childId, at: ended.at }]) }, "Remove"),
         h("button", { class: "btn", type: "button", onclick: (event) => { stampOpen(route()); openParent(event); } }, "Open parent"))],
     ]);
     if (state.helperFocus) {
@@ -5337,7 +5372,8 @@ function openParent(event) {
   if (!id) return;
   // Open parent is a pick: the parent's entry leaves the queue once Back lands on it.
   if (history.state?.fromParent) { leaveQueue = `#/s/${id}`; history.back(); return; }
-  history.replaceState(null, "", `#/s/${id}`);
+  // Reached from the list, Back leads there from the parent too.
+  history.replaceState(history.state?.fromList ? { fromList: true } : null, "", `#/s/${id}`);
   onRoute();
 }
 
@@ -7255,6 +7291,7 @@ let routed = location.hash;    // the address the screen was last drawn for
 function onRoute(seed) {
   clearTimeout(leavingPick);
   leavingPick = undefined;
+  leavingChild = undefined;
   // An address or a history entry can name a session that has left the board since.
   if (pickGone()) { leaveGone(); return; }
   const from = goneFrom;

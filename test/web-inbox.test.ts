@@ -585,9 +585,11 @@ test("ended children that did not fail follow the others and are counted by the 
   const many = row([...Array.from({ length: 12 }, (_, index) => end(`done${index}`, "finished")), end("broken", "failed"), session("run", { kind: "subagent", parentId: "p", status: "running" })]);
   assert.deepEqual(many.children!.slice(0, 2).map((child) => child.id), ["run", "broken"]);
   assert.equal(many.children!.length, 10, "two in view and the first eight that fold");
-  assert.deepEqual(many.endedFold, { text: "12 finished", count: 12 });
+  assert.deepEqual([many.endedFold!.text, many.endedFold!.count], ["12 finished", 12]);
+  assert.deepEqual(many.endedFold!.endings.map((ending) => ending.id).sort(), Array.from({ length: 12 }, (_, index) => `done${index}`).sort(), "every one it counts, and no failed one");
+  assert.deepEqual(many.children![1], { ...many.children![1], ended: "failed", endedAt: NOW - 1_000 });
   assert.equal(many.moreChildren, undefined);
-  assert.deepEqual(row([end("a", "finished"), end("b", "stopped")]).endedFold, { text: "2 ended", count: 2 });
+  assert.deepEqual(row([end("a", "finished"), end("b", "stopped")]).endedFold, { text: "2 ended", count: 2, endings: [{ id: "a", at: NOW - 1_000 }, { id: "b", at: NOW - 1_000 }] });
   assert.equal(row([end("broken", "failed")]).endedFold, undefined);
 });
 

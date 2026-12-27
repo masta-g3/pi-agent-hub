@@ -6,7 +6,11 @@ export interface SessionTreeRow {
   id: string;
   kind?: "main" | "subagent";
   parentId?: string;
+  listedUnder?: string;
 }
+
+/** Where a row hangs in the tree: under its parent, or above one the user removed from the list. */
+export const listedParent = (session: Pick<SessionTreeRow, "parentId" | "listedUnder">): string | undefined => session.listedUnder ?? session.parentId;
 
 export interface SessionTreeTrace<T extends SessionTreeRow> {
   owner: T | undefined;
@@ -32,10 +36,11 @@ export function createSessionTreeIndex<T extends SessionTreeRow>(sessions: reado
   const traces = new Map<T, SessionTreeTrace<T>>();
   const childrenByParent = new Map<string, T[]>();
   for (const session of sessions) {
-    if (!session.parentId) continue;
-    const children = childrenByParent.get(session.parentId) ?? [];
+    const parentId = listedParent(session);
+    if (!parentId) continue;
+    const children = childrenByParent.get(parentId) ?? [];
     children.push(session);
-    childrenByParent.set(session.parentId, children);
+    childrenByParent.set(parentId, children);
   }
   const descendantCache = new Map<string, readonly T[]>();
   return {
@@ -64,11 +69,12 @@ export function createSessionTreeIndex<T extends SessionTreeRow>(sessions: reado
       if (cached) return cached;
       const linkedParentIds: string[] = [];
       const linked = new Set<string>();
-      let linkedParentId = session.parentId;
+      let linkedParentId = listedParent(session);
       while (linkedParentId && !linked.has(linkedParentId)) {
         linked.add(linkedParentId);
         linkedParentIds.push(linkedParentId);
-        linkedParentId = byId.get(linkedParentId)?.parentId;
+        const linkedParent = byId.get(linkedParentId);
+        linkedParentId = linkedParent && listedParent(linkedParent);
       }
 
       const seen = new Set<string>();
@@ -76,13 +82,15 @@ export function createSessionTreeIndex<T extends SessionTreeRow>(sessions: reado
       let terminal = session;
       let missingParent = false;
       let cycle = false;
-      while (isSubagentSession(terminal) && terminal.parentId) {
-        if (seen.has(terminal.parentId)) {
+      while (isSubagentSession(terminal)) {
+        const parentId = listedParent(terminal);
+        if (!parentId) break;
+        if (seen.has(parentId)) {
           cycle = true;
           break;
         }
-        seen.add(terminal.parentId);
-        const parent = byId.get(terminal.parentId);
+        seen.add(parentId);
+        const parent = byId.get(parentId);
         if (!parent) {
           missingParent = true;
           break;
@@ -122,10 +130,11 @@ export function orderedSessionRows(sessions: RuntimeSession[], filter?: string):
   const childrenByParent = new Map<string, RuntimeSession[]>();
   const childRows = visible.filter(isSubagentSession);
   for (const child of childRows) {
-    if (!child.parentId) continue;
-    const children = childrenByParent.get(child.parentId) ?? [];
+    const parentId = listedParent(child);
+    if (!parentId) continue;
+    const children = childrenByParent.get(parentId) ?? [];
     children.push(child);
-    childrenByParent.set(child.parentId, children);
+    childrenByParent.set(parentId, children);
   }
 
   const rows: RuntimeSession[] = [];
@@ -140,52 +149,22 @@ export function orderedSessionRows(sessions: RuntimeSession[], filter?: string):
   }
 
   for (const parent of orderedSessions(visible.filter((session) => !isSubagentSession(session)))) addWithChildren(parent);
-  for (const orphan of orderedSessions(childRows.filter((child) => !child.parentId || !visibleIds.has(child.parentId)))) addWithChildren(orphan);
+  for (const orphan of orderedSessions(childRows.filter((child) => !visibleIds.has(listedParent(child) ?? "")))) addWithChildren(orphan);
   for (const residual of orderedSessions(childRows.filter((child) => !added.has(child.id)))) addWithChildren(residual);
   return rows;
 }
 
 function treeFilteredSessions(sessions: RuntimeSession[], filter: DashboardFilter): RuntimeSession[] {
-  const byId = new Map(sessions.map((session) => [session.id, session]));
-  const childrenByParent = new Map<string, RuntimeSession[]>();
-  for (const session of sessions) {
-    if (!isSubagentSession(session) || !session.parentId) continue;
-    const children = childrenByParent.get(session.parentId) ?? [];
-    children.push(session);
-    childrenByParent.set(session.parentId, children);
-  }
-
-  const visible = new Map<string, RuntimeSession>();
   const tree = createSessionTreeIndex(sessions);
+  const visible = new Map<string, RuntimeSession>();
   for (const session of sessions) {
     if (!matchesDashboardFilter(session, filter, tree)) continue;
-    visible.set(session.id, session);
-    if (isSubagentSession(session) && session.parentId) {
-      addAncestors(session, byId, visible);
-    } else {
-      addDescendants(session.id, childrenByParent, visible);
-    }
+    const family = isSubagentSession(session) && listedParent(session)
+      ? tree.trace(session).linkedParentIds.flatMap((id) => tree.get(id) ?? [])
+      : tree.descendants(session.id).filter(isSubagentSession);
+    for (const row of [session, ...family]) visible.set(row.id, row);
   }
   return [...visible.values()];
 }
 
 export const matchesFilter = matchesDashboardTextFilter;
-
-function addAncestors(session: RuntimeSession, byId: Map<string, RuntimeSession>, visible: Map<string, RuntimeSession>): void {
-  const seen = new Set<string>();
-  let parentId = session.parentId;
-  while (parentId && !seen.has(parentId)) {
-    seen.add(parentId);
-    const parent = byId.get(parentId);
-    if (!parent) return;
-    visible.set(parent.id, parent);
-    parentId = parent.parentId;
-  }
-}
-
-function addDescendants(id: string, childrenByParent: Map<string, RuntimeSession[]>, visible: Map<string, RuntimeSession>): void {
-  for (const child of childrenByParent.get(id) ?? []) {
-    visible.set(child.id, child);
-    addDescendants(child.id, childrenByParent, visible);
-  }
-}

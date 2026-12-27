@@ -314,10 +314,15 @@ export interface RuntimeSession extends ManagedSession {
    * stays readable. It is not in the registry, so nothing can act on it.
    */
   ended?: { how: HelperEnd; at: number };
+  /** The nearest listed session above it, when the user removed its own parent, an ended helper, from the list. Never persisted. */
+  listedUnder?: string;
   statusEvidence?: RuntimeStatusEvidence;
   /** The outstanding request is snoozed at the last refresh's clock; see `effectiveSnooze()`. Never persisted. */
   deferred?: true;
 }
+
+/** One exact ending of a helper: one that runs again has another. */
+export interface HelperEnding { id: string; at: number }
 
 export interface SessionsRegistry {
   version: 1;
