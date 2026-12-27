@@ -365,7 +365,7 @@ function isToolLine(value: unknown): boolean {
   return isObject(value) && typeof value.tool === "string" && Boolean(value.tool) && [...value.tool].length <= ACTION_TOOL_MAX
     && (value.detail === undefined || typeof value.detail === "string" && [...value.detail].length <= ACTION_DETAIL_MAX)
     && (value.call === undefined || validToolCall(value.call)) && optionalTrue(value.pending) && optionalTrue(value.failed)
-    && [value.ms, value.added, value.removed].every((count) => count === undefined || nonnegativeFinite(count));
+    && [value.at, value.ms, value.added, value.removed].every((count) => count === undefined || nonnegativeFinite(count));
 }
 const toolText = (value: unknown) => typeof value === "string" && Buffer.byteLength(value) <= TOOL_TEXT_BYTES;
 const isToolSection = (value: unknown): boolean => isObject(value) && typeof value.label === "string" && value.label.length <= 80 && Number.isInteger(value.lines)

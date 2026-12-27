@@ -733,11 +733,13 @@ span.picture.lost { display: inline-flex; align-items: center; height: var(--tap
 }
 div.call-head { min-height: 28px; }
 .tool-more { padding-block: var(--s1); }
-.tool-name { flex: none; min-width: var(--tool-col); max-width: 16ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool-name { flex: 0 1 auto; min-width: var(--tool-col); max-width: 16ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tool-detail { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .call-result { flex: none; font-size: var(--t-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .call-sign { margin-right: 0.5ch; }
 .call-result.running { color: var(--success); }
+/* Room for `Running 59m 59s` from the start (RUNNING_CELLS), so the command beside it stays as time passes. */
+.call-result.running[data-at] { min-width: 15ch; text-align: right; }
 .call-result.failed { color: var(--error); font-weight: 600; }
 /* Open, the whole command shows, and its name, result and mark stay on its first line. */
 .call.open > .call-head { align-items: flex-start; padding-block: var(--s3); color: var(--text); }
