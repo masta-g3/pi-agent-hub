@@ -444,9 +444,11 @@ kbd {
 /* Subagent micro rows: one line each, no plate, a full-height hit box. */
 .micro-list { margin-top: calc(var(--s1) * -1); padding-bottom: var(--s1); }
 .micro {
-  display: flex; align-items: center; gap: var(--s2); width: 100%; min-height: var(--tap); padding: 0 var(--s4) 0 var(--pad);
+  display: flex; align-items: center; gap: var(--s2); width: 100%; min-height: var(--tap); padding: 0 var(--s4) 0 calc(var(--pad) + var(--indent, 0px));
   border: 0; background: none; color: var(--muted); font-size: var(--t-sm); text-align: left; white-space: nowrap; overflow: hidden;
 }
+/* A nested subagent sits a step in from the one that started it; a deep tree keeps room for its names. */
+.micro-list > li, .sub-row { --indent: min(calc(var(--depth, 0) * var(--s4)), 25%); }
 .micro .branch { flex: none; color: var(--rule); font-family: var(--mono); }
 .micro .glyph { width: auto; font-size: var(--t-md); }
 .micro-name { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 600; }
@@ -1155,7 +1157,7 @@ dialog:has(> .model-panel) { max-height: 60dvh; }
 .sub-row .meta { margin-left: auto; white-space: normal; }
 .sub-task { margin-top: var(--s1); }
 .subs-panel .tier-head { padding: 0; margin-top: 0; }
-.subs-panel .row-main { padding-left: 0; padding-right: 0; }
+.subs-panel .row-main { padding-left: var(--indent); padding-right: 0; }
 .subs-panel .go { color: var(--accent); }
 .sub-key {
   min-height: var(--tap); padding: 0; border: 0; background: none; text-align: left; color: var(--accent); cursor: pointer; align-self: center;

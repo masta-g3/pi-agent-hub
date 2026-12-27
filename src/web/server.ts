@@ -27,6 +27,7 @@ import { handoffEvidence, type HandoffEvidence } from "../core/row-lead.js";
 import { helperTask } from "../core/prompt.js";
 import { effectiveSnooze, outstandingAttention, visibleAttention } from "../core/unread.js";
 import { isSnoozePreset, snoozeUntil } from "../core/snooze.js";
+import { createSessionTreeIndex } from "../core/session-tree.js";
 import { sessionUndo, type RegistryChange, type RemovedHelpers, type SessionUndo, type UndoKind } from "../core/session-undo.js";
 import { archiveRefusal, messageForkRefusal, nextSkillRefusal, registryActionRefusal, webActions } from "./commands.js";
 import { boundedText, buildInboxSnapshot, childName, displayTitle, forkLinks, inboxChild, inboxDetail } from "./inbox.js";
@@ -764,7 +765,9 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       const remove = deps.removeHelpers;
       if (!remove) throw new HttpError(404, "Not found");
       const asked = shownEndings(body);
-      const own = new Map(deps.sessions().filter((row) => row.ended && row.parentId === session.id).map((row) => [row.id, row]));
+      const rows = deps.sessions();
+      const tree = createSessionTreeIndex(rows);
+      const own = new Map(rows.filter((row) => row.ended && tree.trace(row).owner?.id === session.id).map((row) => [row.id, row]));
       const endings = asked.filter(({ id, at }) => own.get(id)?.ended!.at === at);
       if (!endings.length) throw new HttpError(409, "No longer in the list");
       return write(res, () => remove(endings), { definite: true, accepted: (removed: HelperEnding[]) => {

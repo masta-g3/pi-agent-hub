@@ -331,14 +331,16 @@ web = createWebServer({
     failing();
     const taken = (row) => endings.some(({ id, at }) => id === row.id && at === row.ended?.at);
     world.removed = world.sessions.filter(taken);
-    change(() => { world.sessions = world.sessions.filter((row) => !taken(row)); });
+    // As the controller lists them: those of a removed one hang one level up.
+    const up = new Map(world.removed.map((row) => [row.id, row.listedUnder ?? row.parentId]));
+    change(() => { world.sessions = world.sessions.filter((row) => !taken(row)).map((row) => up.has(row.parentId) ? { ...row, listedUnder: up.get(row.parentId) } : row); });
     return endings;
   },
   async undo(take) {
     const undo = take();
     world.calls.push(`undo:${undo.label}`);
     failing();
-    if (undo.removed) { change(() => { world.sessions = [...world.sessions, ...world.removed]; }); return world.undoNote; }
+    if (undo.removed) { change(() => { world.sessions = [...world.sessions.map(({ listedUnder: _, ...row }) => row), ...world.removed]; }); return world.undoNote; }
     change(() => { world.sessions = applySessionUndo(world.sessions, undo, Date.now()); });
   },
   newSession: {
@@ -8753,6 +8755,114 @@ check("Remove takes an ended subagent off the list and Remove all those the line
   }
 });
 
+check("a nested subagent stands under the one that started it in the list and the panel; its page names it, writes to it alone and steps among its siblings", async (page) => {
+  const kid = (id, parentId, extra = {}) => session(id, { kind: "subagent", parentId, status: "running", agentName: id, piSessionId: undefined, interaction: undefined, ...extra });
+  const over = (at) => ({ status: "stopped", ended: { how: "finished", at: Date.now() - at } });
+  const fleet = () => [
+    session("p", { title: "Project Notes", group: "beta", status: "running" }),
+    kid("runner-009", "p", { createdAt: 1, taskPreview: "Ship the feedback fixes" }),
+    kid("code-critic", "runner-009", { createdAt: 1, taskPreview: "reading server.ts" }),
+    kid("scout", "runner-009", { createdAt: 2, status: "waiting", taskPreview: "map the routes", ...attention("question", "rs", "Which route?") }),
+    kid("tester", "code-critic", { taskPreview: "run the refusal table" }),
+    kid("asker", "p", { createdAt: 2, status: "waiting", taskPreview: "compare the stores" }),
+    kid("old-runner", "p", { ...over(60_000), taskPreview: "an earlier ticket" }),
+    kid("old-critic", "old-runner", { ...over(90_000), taskPreview: "an earlier review" }),
+    kid("late", "old-runner", { createdAt: 9, taskPreview: "still at work" }),
+  ];
+  const shot = async (view, name) => { if (process.env.SHOTS) { await hubFonts(view); await view.mouse.move(0, 0); await view.waitForTimeout(300); await view.screenshot({ path: join(process.env.SHOTS, name) }); } };
+  const left = async (rows) => (await rows.locator(".glyph").evaluateAll((all) => all.map((el) => el.getBoundingClientRect().x))).map(Math.round);
+  const steps = (xs) => xs.map((x) => (x - Math.min(...xs)) / 16);
+  for (const width of [390, 1440]) {
+    reset(fleet());
+    for (const id of ["code-critic", "scout", "runner-009"]) { world.bridges.set(id, `inst-${id}`); say(id, "assistant", `Words of ${id}`); }
+    say("p", "assistant", "Main words");
+    await page.setViewportSize({ width, height: 900 });
+    await open(page);
+    const row = rowOf(page, "Project Notes");
+    const micros = microsOf(page, "Project Notes");
+    const names = () => micros.locator(".micro-name").allTextContents();
+    await row.locator(".head .request", { hasText: "?1 subagent" }).waitFor();
+    await press(page, page.getByRole("button", { name: "Project Notes: subagents" }));
+    const fold = page.getByRole("button", { name: "2 finished", exact: true });
+    await fold.waitFor();
+    // The working one under a finished one stays in view, a level up while that one is folded.
+    assert.deepEqual(await names(), ["runner-009", "code-critic", "tester", "scout", "asker", "late"]);
+    assert.deepEqual(steps(await left(micros.filter({ has: page.locator(".micro-name") }))), [0, 1, 2, 1, 0, 0]);
+    assert.deepEqual(await page.locator(".micro-list > li[aria-level]").evaluateAll((all) => all.map((el) => el.getAttribute("aria-level"))), ["1", "2", "3", "2", "1", "1"]);
+    assert.equal(await row.locator(".head .request").count(), 0, "a request on a shown nested row is not hidden");
+    await press(page, fold);
+    await page.locator(".micro-name", { hasText: "old-critic" }).waitFor();
+    assert.deepEqual((await names()).slice(-2), ["old-runner", "old-critic"]);
+    assert.deepEqual(steps(await left(micros.filter({ hasText: "old-" }))), [0, 1]);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+    await shot(page, `list-${width}.png`);
+
+    // The finished one between goes: the one that works for it stays, and Undo brings it back.
+    await press(page, page.getByRole("button", { name: "Remove old-runner" }));
+    await row.locator(".receipt", { hasText: "Removed old-runner" }).waitFor();
+    assert.deepEqual(await names(), ["runner-009", "code-critic", "tester", "scout", "late", "asker", "old-critic"], "it hangs under the main session now");
+    await press(page, row.locator(".receipt").getByRole("button", { name: "Undo" }));
+    await page.getByRole("button", { name: "2 finished", exact: true }).waitFor();
+    await press(page, page.getByRole("button", { name: "Remove old-critic" }));
+    await row.locator(".receipt", { hasText: "Removed old-critic" }).waitFor();
+    await press(page, row.locator(".receipt").getByRole("button", { name: "Undo" }));
+    await press(page, page.getByRole("button", { name: "Remove all 2 finished" }));
+    await row.locator(".receipt", { hasText: "Removed 2 subagents" }).waitFor();
+    assert.deepEqual(world.calls.filter((call) => call.startsWith("remove:")), ["remove:old-runner", "remove:old-critic", "remove:old-runner,old-critic"]);
+    await press(page, row.locator(".receipt").getByRole("button", { name: "Undo" }));
+    await page.getByRole("button", { name: "2 finished", exact: true }).waitFor();
+
+    // The panel: what a working one hangs under stands with it, once.
+    await open(page, "/#/s/p");
+    await page.getByText("Main words").waitFor();
+    await page.getByRole("button", { name: "4 running subagents" }).click();
+    const rowsOf = () => subs(page).locator(".sub-row");
+    await rowsOf().first().waitFor();
+    assert.deepEqual(await rowsOf().locator(".title").allTextContents(), ["runner-009", "code-critic", "tester", "old-runner", "late"]);
+    assert.deepEqual(steps(await left(rowsOf())), [0, 1, 2, 0, 1]);
+    await subs(page).getByRole("button", { name: /Other/u }).click();
+    await subs(page).locator(".title", { hasText: "asker" }).waitFor();
+    assert.deepEqual((await rowsOf().locator(".title").allTextContents()).slice(5), ["scout", "asker", "old-critic"]);
+    assert.deepEqual(await subs(page).locator(".tier-count").allTextContents(), ["4", "3"]);
+    await shot(page, `panel-${width}.png`);
+
+    // Its page, from the panel.
+    await subs(page).getByText("code-critic", { exact: true }).click();
+    await page.waitForURL(/#\/s\/p\/a\/code-critic$/u);
+    const band = page.locator(".chat-band");
+    await page.getByText("Words of code-critic").first().waitFor();
+    assert.match(await band.textContent(), /beta.*code-critic.*Subagent of runner-009.*1\/2/u);
+    await shot(page, `nested-${width}.png`);
+    // Also after a reload; a reply reaches it alone.
+    world.writable = new Set(["code-critic"]);
+    world.busy.add("code-critic");
+    await page.reload();
+    await reply(page).fill("only for the critic");
+    await page.getByRole("button", { name: "Steer", exact: true }).click();
+    await assertSoon(() => assert.deepEqual(sends(), ["send:code-critic:steer:only for the critic"]));
+    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await assertSoon(() => assert.deepEqual(world.calls.filter((call) => call.startsWith("stop:")), ["stop:code-critic"]));
+    await band.getByRole("button", { name: "Next subagent: scout" }).click();
+    await page.waitForURL(/#\/s\/p\/a\/scout$/u);
+    await band.getByText("2/2").waitFor();
+    await band.getByRole("link", { name: "runner-009" }).click();
+    await page.waitForURL(/#\/s\/p\/a\/runner-009$/u);
+    await band.getByText("Subagent of Project Notes").waitFor();
+    await page.getByRole("button", { name: "Open parent" }).waitFor();
+    // Every step took the same entry: Back is the main session.
+    await band.locator(".back").click();
+    await page.waitForURL(/#\/s\/p$/u);
+    await page.getByText("Main words").waitFor();
+    // By link, and by its bottom button.
+    await open(page, "/#/s/p/a/tester");
+    await band.getByRole("link", { name: "code-critic" }).waitFor();
+    await page.getByRole("button", { name: "Open session" }).click();
+    await page.waitForURL(/#\/s\/p$/u);
+    await page.getByText("Main words").waitFor();
+    for (const wrong of ["/#/s/runner-009/a/code-critic", "/#/s/p/a/nobody"]) { await open(page, wrong); await page.getByText("This subagent is no longer listed.").waitFor(); }
+  }
+});
+
 check("a waiting subagent shows its request in its micro row and Waiting in the panel, with no stripe or plate", async (page) => {
   reset(LIST_KIDS());
   await open(page);
@@ -10498,7 +10608,7 @@ const MARKED_FLEET = () => [
   session("runner", { kind: "subagent", parentId: "hub", status: "running", agentName: "ticket-runner", piSessionId: undefined, interaction: undefined,
     workflow: { ...FLOW(2), ticketId: "audit-003" } }),
   session("asker", { kind: "subagent", parentId: "hub", status: "waiting", agentName: "helper", piSessionId: undefined, interaction: undefined, ...attention("blocked", "r-kid", "Which CDN?") }),
-  // Nested under the runner: never a micro row of the parent, so its request stays hidden.
+  // Nested under the runner: its micro row stands under the runner's.
   session("nested", { kind: "subagent", parentId: "runner", status: "waiting", agentName: "deep", piSessionId: undefined, interaction: undefined, ...attention("question", "r-deep", "Deep?") }),
   session("check", { title: "Check Pending", status: "running", cwd: "/src/web", ...LIFECYCLE("check-needed") }),
 ];
@@ -10516,10 +10626,10 @@ check("rows keep new only outside the NEW heading; micro rows name runners and c
   await page.getByRole("button", { name: "Hub Quality Audit: subagents" }).click();
   const micro = page.locator(".micro-list .micro");
   await micro.first().waitFor();
-  assert.deepEqual(await micro.locator(".micro-name").allTextContents(), ["⊛ audit-003", "helper"]);
-  assert.equal(await micro.nth(1).locator(".glyph.request").textContent(), nerd.requestBlocked);
-  // The shown child's request is no longer counted; the nested one still is.
-  assert.equal(await hubHead(page).locator(".request").textContent(), "?1 subagent");
+  assert.deepEqual(await micro.locator(".micro-name").allTextContents(), ["⊛ audit-003", "deep", "helper"]);
+  assert.equal(await micro.nth(2).locator(".glyph.request").textContent(), nerd.requestBlocked);
+  // Both requests show on their rows, so neither is counted as hidden.
+  assert.equal(await hubHead(page).locator(".request").count(), 0);
   // A runner is found by the ticket its micro row shows: folded, the search reveals only the matching child.
   await page.getByRole("button", { name: "Hub Quality Audit: subagents" }).click();
   await searchFor(page, "audit-003");
@@ -13599,7 +13709,7 @@ check("icons: request, state, worktree, repo and subagent marks and the band ico
   // Micro rows: a blocked child's request, and a running child's state.
   await page.getByRole("button", { name: "Hub Quality Audit: subagents" }).click();
   const micro = page.locator(".micro-list .micro");
-  await drawsCells(page, micro.nth(1).locator(".glyph.request"), nerd.requestBlocked, "a blocked child");
+  await drawsCells(page, micro.nth(2).locator(".glyph.request"), nerd.requestBlocked, "a blocked child");
   await drawsCells(page, micro.nth(0).locator(".glyph"), nerd.running, "a running child");
   // The readout: a ready request, then a turn that waits unread.
   await open(page, "/#/s/ready");

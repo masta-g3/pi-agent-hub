@@ -452,7 +452,7 @@ test("detail opens a parent beyond the list caps", () => {
   assert.equal(inboxDetail(archived, "a24", NOW)!.card.section, "archived");
 });
 
-test("the card lists direct children, running first, bounded, with status, step, task and age; the row counts running only", () => {
+test("the card lists the children in tree order, running first, bounded, with status, step, task and age; the row counts running only", () => {
   const parent = session("p", { status: "running" });
   const kids = [
     session("done1", { kind: "subagent", parentId: "p", status: "stopped", agentName: "finished", lastActivityAt: NOW - 60_000 }),
@@ -463,8 +463,7 @@ test("the card lists direct children, running first, bounded, with status, step,
   ];
   const detail = inboxDetail([parent, ...kids], "p", NOW)!;
   assert.equal(detail.card.subagents.length, 24);
-  assert.deepEqual(detail.card.subagents.slice(0, 2).map((child) => child.id), ["run1", "done1"]);
-  assert.equal(detail.card.subagents.some((child) => child.id === "grand"), false, "a nested child is listed under its own parent");
+  assert.deepEqual(detail.card.subagents.slice(0, 3).map((child) => [child.id, child.under]), [["run1", undefined], ["grand", "run1"], ["done1", undefined]], "a nested child follows the one that started it");
   assert.deepEqual(detail.card.subagents[0], { id: "run1", name: "critic", status: "running", task: "review app.css", step: "RV", age: "5m" });
   assert.equal(detail.session.runningSubagents, 2);
 });
@@ -482,9 +481,27 @@ test("a child's view opens only under its current live parent, and never for a p
   assert.equal(inboxChild([parent, child], "p", "nope", NOW), undefined, "unknown child");
   assert.equal(inboxChild([parent, child], "p", "p", NOW), undefined, "a parent is not its own child");
   assert.equal(inboxChild([{ ...parent, bucket: "archived" }, child], "p", "c", NOW), undefined, "archived parent");
-  // A grandchild belongs to its own parent, which is a child, not to the top-level parent.
-  const grand = session("g", { kind: "subagent", parentId: "c", status: "running" });
-  assert.equal(inboxChild([parent, child, grand], "p", "g", NOW), undefined);
+  assert.equal(shown.card.helper!.under, undefined, "the main session itself started it");
+});
+
+test("a nested child opens under the main session its chain leads to, and nowhere else", () => {
+  const kid = (id: string, parentId: string, overrides: Partial<RuntimeSession> = {}) => session(id, { kind: "subagent", parentId, status: "running", agentName: `n-${id}`, ...overrides });
+  const parent = session("p", { status: "running" });
+  const rows = [parent, session("q"), kid("c", "p"), kid("c2", "p"), kid("g", "c"), kid("g2", "c", { createdAt: 9 }), kid("d", "g")];
+  const shown = inboxChild(rows, "p", "g", NOW)!;
+  assert.deepEqual([shown.row.id, shown.parent.id, shown.session.canInteract, shown.session.instanceId], ["g", "p", false, undefined]);
+  assert.deepEqual(shown.card.helper!.under, { id: "c", name: "n-c" });
+  assert.deepEqual(shown.card.helper!.place, { at: 1, of: 2, next: { id: "g2", name: "n-g2" } }, "only those of the same one");
+  assert.deepEqual(inboxChild(rows, "p", "d", NOW)!.card.helper!.under, { id: "g", name: "n-g" }, "at any depth");
+  assert.equal(inboxChild(rows, "q", "g", NOW), undefined, "another main session");
+  assert.equal(inboxChild(rows, "c", "g", NOW), undefined, "the one in between is no owner");
+  assert.equal(inboxChild(rows.map((row) => row.id === "p" ? { ...row, bucket: "archived" as const } : row), "p", "g", NOW), undefined, "archived");
+  assert.equal(inboxChild(rows.filter((row) => row.id !== "c"), "p", "g", NOW), undefined, "a missing link");
+  assert.equal(inboxChild([parent, kid("x", "y"), kid("y", "x")], "p", "x", NOW), undefined, "a cycle");
+  // The one in between was removed from the list: its own hang one level up.
+  const moved = inboxChild(rows.flatMap((row) => row.id === "c" ? [] : row.parentId === "c" ? [{ ...row, listedUnder: "p" }] : [row]), "p", "g", NOW)!;
+  assert.equal(moved.card.helper!.under, undefined);
+  assert.equal(moved.card.helper!.place.of, 3);
 });
 
 test("another ticket's copy is neither the row subtitle nor hides the card's goal", () => {
@@ -553,7 +570,7 @@ test("a row carries the model's short tag only while its session is not stopped"
   assert.equal(rows.get("bare")!.modelTag, undefined);
 });
 
-test("a parent row carries its first eight direct children, running first, with no clock in them", () => {
+test("a parent row carries its first eight children, running first, with no clock in them", () => {
   const kids = [
     session("idle1", { kind: "subagent", parentId: "p", status: "waiting", agentName: "waiter", taskPreview: "wait here", lastActivityAt: NOW - 1000 }),
     session("run1", { kind: "subagent", parentId: "p", status: "running", agentName: "critic", taskPreview: "review", lastActivityAt: NOW - 2000,
@@ -567,10 +584,10 @@ test("a parent row carries its first eight direct children, running first, with 
   assert.deepEqual(rows.map((row) => row.id), ["p"], "a child is never a row of its own");
   const parent = rows[0]!;
   assert.equal(parent.children!.length, 8);
-  assert.equal(parent.moreChildren, 3);
+  assert.equal(parent.moreChildren, 4);
   assert.deepEqual(parent.children![0], { id: "run1", name: "critic", status: "running", step: "RV", text: "Reading app.css" });
-  assert.deepEqual(parent.children![1], { id: "idle1", name: "waiter", status: "waiting", text: "wait here" });
-  assert.equal(parent.children!.some((child) => child.id === "grand"), false);
+  assert.deepEqual(parent.children![1], { id: "grand", name: "nested", status: "running", under: "run1" });
+  assert.deepEqual(parent.children![2], { id: "idle1", name: "waiter", status: "waiting", text: "wait here" });
   // A child's clock moving changes nothing the page receives, even when it would reorder the tree.
   const later = fleetRows([session("p", { status: "running" }), ...kids.map((kid) => ({ ...kid, lastActivityAt: (kid.lastActivityAt ?? 0) + 60_000 }))]);
   assert.equal(JSON.stringify(later), JSON.stringify(snapshot));
@@ -591,6 +608,29 @@ test("ended children that did not fail follow the others and are counted by the 
   assert.equal(many.moreChildren, undefined);
   assert.deepEqual(row([end("a", "finished"), end("b", "stopped")]).endedFold, { text: "2 ended", count: 2, endings: [{ id: "a", at: NOW - 1_000 }, { id: "b", at: NOW - 1_000 }] });
   assert.equal(row([end("broken", "failed")]).endedFold, undefined);
+});
+
+test("nested children: ended ones fold with the others, a working one under them stays, and the caps keep working ones with those they hang under", () => {
+  const kid = (id: string, parentId: string, overrides: Partial<RuntimeSession> = {}) => session(id, { kind: "subagent", parentId, status: "running", agentName: id, ...overrides });
+  const over = (how: "finished" | "failed" = "finished") => ({ status: "stopped" as const, ended: { how, at: NOW - 1_000 } });
+  const lists = (kids: RuntimeSession[]) => {
+    const rows = [session("p", { status: "running" }), ...kids];
+    return { row: buildInboxSnapshot(rows, NOW).tiers.flatMap((tier) => tier.sessions)[0]!, card: inboxDetail(rows, "p", NOW)!.card };
+  };
+  const mixed = lists([kid("a", "p"), kid("a1", "a", over()), kid("w", "a1"), kid("b", "p", over()), kid("b1", "b", over("failed"))]);
+  assert.deepEqual(mixed.row.children!.map((child) => [child.id, child.under]), [["a", undefined], ["w", "a1"], ["b1", "b"], ["a1", "a"], ["b", undefined]]);
+  assert.deepEqual(mixed.row.endedFold!.endings.map((ending) => ending.id), ["a1", "b"], "Remove all takes those the line counts");
+  assert.deepEqual(mixed.card.subagents.map((child) => child.id), ["a", "a1", "w", "b", "b1"], "the panel keeps the tree's order");
+  // The working one is last in the tree, under a finished one, and past every cap.
+  const idle = Array.from({ length: 30 }, (_, index) => kid(`i${index}`, "p", { status: "idle", createdAt: index }));
+  const done = Array.from({ length: 12 }, (_, index) => kid(`f${index}`, "p", { ...over(), ended: { how: "finished", at: NOW - index } }));
+  const crowded = lists([...idle, ...done, kid("late", "p", { ...over(), ended: { how: "finished", at: 1 } }), kid("mid", "late", { status: "idle" }), kid("deep", "mid")]);
+  assert.deepEqual(crowded.row.children!.filter((child) => !child.ended).map((child) => child.id), ["i0", "i1", "i2", "i3", "i4", "i5", "mid", "deep"]);
+  assert.deepEqual(crowded.row.children!.filter((child) => child.ended).map((child) => child.id), ["f0", "f1", "f2", "f3", "f4", "f5", "f6", "late"], "what a shown one hangs under is listed too");
+  assert.equal(crowded.row.moreChildren, 24);
+  assert.equal(crowded.row.endedFold!.count, 13);
+  assert.equal(crowded.card.subagents.length, 24);
+  assert.deepEqual(crowded.card.subagents.slice(-3).map((child) => child.id), ["late", "mid", "deep"]);
 });
 
 test("an archived parent lists no children", () => {
@@ -750,6 +790,7 @@ test("a micro row names a runner by its ticket and carries the child's own reque
   const byId = new Map(children.map((child) => [child.id, child]));
   assert.equal(byId.get("r1")!.ticket, "audit-003");
   assert.equal("ticket" in byId.get("r2")!, false, "a ticket outside the parent's run is a plain helper");
+  assert.equal("ticket" in byId.get("nested")!, false, "nor is a runner's own helper");
   assert.equal(byId.get("asker")!.attention, "blocked");
   assert.equal("attention" in byId.get("r1")!, false);
 });

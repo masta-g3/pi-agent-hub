@@ -1507,10 +1507,23 @@ const waitFact = ({ on }) => `Waiting for ${on}`;
 /** The lead's word at the start of a status line, in its tone. */
 const lineWord = (word, tone) => h("span", { class: `state-word${tone ? ` ${tone}` : ""}` }, word);
 
+/** How deep a subagent sits among the `shown` rows of its group: one it hangs under that is not there does not indent it. */
+function nesting(child, shown, all) {
+  let depth = 0;
+  for (let up = child; (up = all.find((other) => other.id === up.under));) if (shown.includes(up)) depth += 1;
+  return depth;
+}
+/** A subagent's list item, indented by its depth (`--depth`; the page's policy allows no style attribute). */
+function nestedItem(props, depth, ...parts) {
+  const item = h("li", { ...props, "aria-level": depth + 1 }, ...parts);
+  item.style.setProperty("--depth", depth);
+  return item;
+}
+
 /** One subagent under its parent: branch mark, state, name, its step, then its DOING or task. */
-function microRow(parent, child) {
+function microRow(parent, child, depth) {
   const word = rowWord(child);
-  return h("li", {}, h("a", { class: child.attention === "ready" ? "micro ready" : "micro", href: `#/s/${parent.id}/a/${child.id}`, "data-focus": `child:${parent.id}:${child.id}`, onclick: (event) => openChildFromList(event, parent.id, child.id) },
+  return nestedItem({}, depth, h("a", { class: child.attention === "ready" ? "micro ready" : "micro", href: `#/s/${parent.id}/a/${child.id}`, "data-focus": `child:${parent.id}:${child.id}`, onclick: (event) => openChildFromList(event, parent.id, child.id) },
     h("span", { class: "branch", "aria-hidden": "true" }, "└"),
     // The child's own request replaces its state glyph, as on the dashboard's micro row.
     stateGlyph(child, child.attention, { title: child.attention ? KIND_LABELS[child.attention] : word, "aria-hidden": "true" }),
@@ -1629,14 +1642,15 @@ function rowParts(session, board, tier, preview = false) {
   const more = treeOpen && session.moreChildren ? session.moreChildren : 0;
   const moreRow = (count) => count > 0 && h("li", {}, h("button", { class: "micro more", type: "button", onclick: () => openAllSubs(session.id) }, `+ ${count} more`));
   const showEnded = Boolean(ended) && endedOpen.has(session.id);
+  const nestedRows = (group) => group.map((child) => microRow(session, child, nesting(child, group, children)));
   const micro = !board && (shown.length || more || ended) ? () => h("li", { class: "micro-host" }, h("ul", { class: "micro-list" },
-    shown.filter((child) => !foldsAway(child)).map((child) => microRow(session, child)), moreRow(more),
+    nestedRows(shown.filter((child) => !foldsAway(child))), moreRow(more),
     ended && h("li", {}, h("button", { class: "micro ended-fold", type: "button", "aria-expanded": String(showEnded), "data-focus": `ended:${session.id}`, onclick: () => {
       if (!endedOpen.delete(session.id)) endedOpen.add(session.id);
       render();
     } }, icon(showEnded ? "down" : "right"), ended.text),
       h("button", { class: "link-btn micro-remove", type: "button", title: "Remove from the list", "aria-label": `Remove all ${ended.text}`, "data-focus": `remove-all:${session.id}`, onclick: () => void removeHelpers(session.id, ended.endings) }, "Remove all")),
-    shown.filter(foldsAway).map((child) => microRow(session, child)), showEnded && moreRow(ended.count - children.filter(foldsAway).length))) : undefined;
+    nestedRows(shown.filter(foldsAway)), showEnded && moreRow(ended.count - children.filter(foldsAway).length))) : undefined;
   // The micro rows have their own part, so a child's update leaves the parent's row as it is.
   const { children: _children, endedFold: _ended, ...own } = session;
   // A receipt carried onto the next request's screen shows there, not twice.
@@ -4056,7 +4070,9 @@ function renderDetail() {
   // The readout is synced inside the band after it: a reading never rebuilds the band, the transcript or the composer.
   const context = session && [session.ticketId, session.branch && `${nerd.worktree} ${session.branch}`, session.subtitle].filter(Boolean).join(" · ");
   const project = (parent ?? session)?.group;
-  const head = session && [project, session.title, parent?.title];
+  // Who started a nested subagent; the main session is the parent of every other.
+  const under = parent && detail.data.card.helper.under;
+  const head = session && [project, session.title, parent?.title, under?.id, under?.name];
   const band = ["band", JSON.stringify([state.stale, state.stale ? ageSince(state.snapshotAt) : "", head, roomy.matches, sideOff, pad.matches]), () => h("header", { class: "band chat-band" },
     // The list's own band hides it; this one brings it back.
     h("div", { class: "band-row" }, backLink(parent), sideOff && sideToggle(),
@@ -4064,7 +4080,9 @@ function renderDetail() {
       session ? h(parent ? "div" : "button", parent ? { class: "band-id" } : { class: "band-id", type: "button", "aria-label": `${[project, session.title].filter(Boolean).join(", ")}, session card`, onclick: () => toggleSummary(detail.id) },
         project && h("span", { class: "band-project", title: project }, project),
         h("span", { class: "band-name-row" }, h("span", { class: "band-name", title: session.title }, session.title),
-          parent && h("span", { class: "crumb" }, "Subagent of ", h("a", { class: "crumb-name", href: `#/s/${parent.id}`, title: parent.title, onclick: openParent }, parent.title)),
+          parent && h("span", { class: "crumb" }, "Subagent of ", under
+            ? h("a", { class: "crumb-name", href: `#/s/${parent.id}/a/${under.id}`, title: under.name, onclick: (event) => { event.preventDefault(); swapChild(parent.id, under.id); } }, under.name)
+            : h("a", { class: "crumb-name", href: `#/s/${parent.id}`, title: parent.title, onclick: openParent }, parent.title)),
           h("span", { class: "intro" }), !parent && pad.matches && summaryChevron()))
         : h("span", { class: "band-fill" }),
       session && !parent && h("button", { class: "link-btn all-actions", type: "button", "data-focus": "chat-actions", onclick: () => openPalette() }, "Actions"),
@@ -4278,10 +4296,10 @@ function renderDetail() {
       pillPart(chat),
       ["receipt", receiptKey(session.id), state.receipts.has(session.id) && (() => receiptLine(session.id))],
       unsentPart(unsentTexts(session.id)),
-      ["readonly", JSON.stringify([parent.id, session.id, ended, detail.data.readOnly]), () => h("div", { class: "readonly" },
+      ["readonly", JSON.stringify([parent.id, session.id, Boolean(under), ended, detail.data.readOnly]), () => h("div", { class: "readonly" },
         detail.data.readOnly && h("span", { class: "grow" }, "Read only. Run /reload in Pi to write from here."),
         ended && h("button", { class: "btn", type: "button", title: "Remove from the list", onclick: () => void removeHelpers(parent.id, [{ id: session.id, at: ended.at }]) }, "Remove"),
-        h("button", { class: "btn", type: "button", onclick: (event) => { stampOpen(route()); openParent(event); } }, "Open parent"))],
+        h("button", { class: "btn", type: "button", onclick: (event) => { stampOpen(route()); openParent(event); } }, under ? "Open session" : "Open parent"))],
     ]);
     if (state.helperFocus) {
       const side = state.helperFocus;
@@ -5373,15 +5391,20 @@ const savedAnswer = ({ text, at, final, shortened, said }) => h("section", { cla
   h("div", { class: "preview-copy md" }, renderMarkdown(text, inert)),
   shortened && h("p", { class: "notice" }, "Shortened to its first 64 KB"));
 
-/** The next or previous helper of the same parent, in the parent's entry, so Back still returns there. */
+/** Another helper of the same main session, in this one's history entry, so Back still returns where it did. */
+function swapChild(parentId, childId) {
+  history.replaceState(history.state, "", `#/s/${parentId}/a/${childId}`);
+  onRoute();
+}
+/** The next or previous helper under the same one. */
 const helperStep = (parentId, helper, label, side) => h("button", { class: "icon-btn", type: "button", disabled: !helper, title: helper?.name, "aria-label": helper ? `${label}: ${helper.name}` : label, "data-focus": `helper:${side}`,
-  onclick: () => { history.replaceState(history.state, "", `#/s/${parentId}/a/${helper.id}`); onRoute(); state.helperFocus = side; } }, icon(side));
+  onclick: () => { swapChild(parentId, helper.id); state.helperFocus = side; } }, icon(side));
 
 const SUBS_SHEET = "Subagents";
 // The list beside the readout from 760, as the model panel is; a bottom sheet on a phone.
 const subsPop = popPanel("subs-panel", SUBS_SHEET, () => { if (state.subs?.host === "pop") state.subs = undefined; });
 
-/** `↳N` and SUB: every child the parent's card lists, RUNNING then OTHER; OTHER is folded at rest while any child runs. */
+/** `↳N` and SUB: every child the parent's card lists, RUNNING (with those a running one hangs under) then OTHER; OTHER is folded at rest while any child runs. */
 function openSubs(id) {
   const entry = { id, host: panelHost(), done: undefined };
   state.subs = entry;
@@ -5408,12 +5431,16 @@ function renderSubs() {
   if (entry.host === "sheet" && !entry.open?.()) { state.subs = undefined; return; }
   const root = entry.host === "pop" ? subsPop : settings.lastChild;
   const children = detail.data?.card?.subagents ?? [];
-  const running = children.filter(isLive);
+  const live = children.filter(isLive);
+  // What a running one hangs under stands above it.
+  const above = new Set();
+  for (const child of live) for (let up = child; (up = children.find((other) => other.id === up.under));) above.add(up);
+  const running = children.filter((child) => isLive(child) || above.has(child));
   const done = children.filter((child) => !running.includes(child));
   // Until the reader toggles it, OTHER is open when there is nothing above it.
   const doneOpen = entry.done ?? !running.length;
-  const row = (child) => {
-    return h("li", { class: "row sub-row" }, h("a", { class: "row-main", href: `#/s/${entry.id}/a/${child.id}`, onclick: (event) => { event.preventDefault(); openChild(entry.id, child.id); } },
+  const row = (child, _index, group) => {
+    return nestedItem({ class: "row sub-row" }, nesting(child, group, children), h("a", { class: "row-main", href: `#/s/${entry.id}/a/${child.id}`, onclick: (event) => { event.preventDefault(); openChild(entry.id, child.id); } },
       h("div", { class: "head" },
         stateGlyph(child, undefined, { "aria-hidden": "true" }),
         h("span", { class: "title" }, child.name),
@@ -5427,7 +5454,7 @@ function renderSubs() {
   const title = rows().find((item) => item.id === entry.id)?.title ?? detail.data.session.title;
   sync(root, [
     ["head", title, () => h("h2", {}, `Subagents · ${title}`)],
-    ["running", JSON.stringify(running), running.length && (() => h("div", {}, h("h3", { class: "tier-head" }, "Running", h("span", { class: "tier-count" }, String(running.length))), h("ul", {}, running.map(row))))],
+    ["running", JSON.stringify(running), running.length && (() => h("div", {}, h("h3", { class: "tier-head" }, "Running", h("span", { class: "tier-count" }, String(live.length))), h("ul", {}, running.map(row))))],
     ["done", JSON.stringify([done, doneOpen]), done.length && (() => h("div", {},
       h("button", { class: "tier-head", type: "button", "aria-expanded": String(doneOpen), onclick: () => { entry.done = !doneOpen; renderSubs(); } },
         "Other", h("span", { class: "tier-count" }, String(done.length)), h("span", { class: "tier-toggle" }, icon(doneOpen ? "down" : "right"))),

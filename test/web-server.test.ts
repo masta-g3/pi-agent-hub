@@ -754,6 +754,7 @@ const CHILD = { id: "kid", title: "kid", cwd: "/tmp/ask", group: "default", tmux
   kind: "subagent" as const, parentId: "ask", agentName: "critic", taskPreview: "review app.css", piSessionId: "pi-kid" };
 
 const KID = { piSessionId: "pi-kid", instanceId: "inst-kid" };
+const GRANDKID = { piSessionId: "pi-grandkid", instanceId: "inst-grandkid" };
 const MESSAGE = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
 /** Every write a subagent's page has, with a body its route accepts. */
 const CHILD_WRITES = {
@@ -769,6 +770,18 @@ test("a write reaches only the exact subagent its page showed: never its parent,
       assert.deepEqual(writes(), [], why);
     };
     const kid = "/api/sessions/ask/agents/kid";
+    const nested = "/api/sessions/ask/agents/grandkid";
+    await refused(nested, { ...GRANDKID, instanceId: "old" }, 409, "a nested one's replaced bridge");
+    await refused(nested, { ...GRANDKID, piSessionId: "pi-old" }, 409, "a nested one's replaced conversation");
+    await refused(nested, {}, 409, "no target for a nested one");
+    await refused(nested, KID, 409, "the target of the one that started it");
+    await refused(nested, TARGET, 409, "the main session's target");
+    await refused(nested, { piSessionId: "pi-grandkid2", instanceId: "inst-grandkid2" }, 409, "a nested sibling's target");
+    await refused(kid, GRANDKID, 409, "a nested one's target on the page of the one that started it");
+    await refused("/api/sessions/ask", GRANDKID, 409, "a nested one's target on the main session's route");
+    await refused("/api/sessions/kid/agents/grandkid", GRANDKID, 404, "the one that started it as its owner");
+    await refused("/api/sessions/other/agents/grandkid", GRANDKID, 404, "a nested one under another main session");
+    await refused("/api/sessions/grandkid", GRANDKID, 404, "a nested one's session route");
     await refused(kid, { ...KID, instanceId: "old" }, 409, "a replaced bridge");
     await refused(kid, { ...KID, piSessionId: "pi-old" }, 409, "a replaced conversation");
     await refused(kid, {}, 409, "no target");
@@ -793,8 +806,16 @@ test("a write reaches only the exact subagent its page showed: never its parent,
     await refused(kid, KID, 409, "an ended one, though its bridge still answers");
     h.sessions = sessions.map((row) => row.id === "ask" ? { ...row, bucket: "archived" } : row);
     await refused(kid, KID, 404, "an archived parent");
-    h.sessions = [...sessions, { ...CHILD, id: "grandkid", parentId: "kid" }];
-    for (const path of ["/api/sessions/kid/agents/grandkid", "/api/sessions/ask/agents/grandkid"]) await refused(path, KID, 404, "a subagent's own subagent");
+    await refused(nested, GRANDKID, 404, "a nested one of an archived session");
+    const changed = (id: string, change: Partial<RuntimeSession>) => sessions.map((row) => row.id === id ? { ...row, ...change } : row);
+    h.sessions = changed("grandkid", { status: "stopped", ended: { how: "finished", at: 900 } });
+    await refused(nested, GRANDKID, 409, "a nested one that ended");
+    h.sessions = sessions.filter((row) => row.id !== "kid");
+    await refused(nested, GRANDKID, 404, "a missing link");
+    h.sessions = changed("kid", { parentId: "grandkid" });
+    await refused(nested, GRANDKID, 404, "a cycle");
+    h.sessions = changed("kid", { parentId: "other" });
+    await refused(nested, GRANDKID, 404, "a chain that leads to another main session");
     // One Pi conversation id in two places: the bridge still tells them apart.
     h.sessions = sessions.map((row) => row.id === "ask" ? { ...row, piSessionId: "pi-kid" } : row);
     await refused("/api/sessions/ask", KID, 409, "a parent that shares the conversation id");
@@ -810,8 +831,12 @@ test("a write reaches only the exact subagent its page showed: never its parent,
     // It ends while its bridge is asked who it is.
     h.identified = () => { h.sessions = sessions.map((row) => row.id === "kid" ? { ...row, status: "stopped", ended: { how: "finished", at: 900 } } : row); };
     for (const [action, fields] of Object.entries(CHILD_WRITES)) { h.sessions = sessions; assert.equal((await h.post(`${kid}/${action}`, { ...KID, ...fields })).status, 409, action); }
+    // The link to its main session goes while a nested one's bridge is asked.
+    h.identified = () => { h.sessions = sessions.filter((row) => row.id !== "kid"); };
+    for (const [action, fields] of Object.entries(CHILD_WRITES)) { h.sessions = sessions; assert.equal((await h.post(`${nested}/${action}`, { ...GRANDKID, ...fields })).status, 404, action); }
     assert.deepEqual(writes(), []);
-  }, [asking(), CHILD, { ...CHILD, id: "kid2", agentName: "scout", piSessionId: "pi-kid2" }]);
+  }, [asking(), asking({ id: "other", piSessionId: "pi-other" }), CHILD, { ...CHILD, id: "kid2", agentName: "scout", piSessionId: "pi-kid2" },
+    { ...CHILD, id: "grandkid", parentId: "kid", piSessionId: "pi-grandkid" }, { ...CHILD, id: "grandkid2", parentId: "kid", piSessionId: "pi-grandkid2" }]);
 });
 
 test("a subagent's page sends, stops, changes and answers as a session's does, and no row is touched for it", async () => {
@@ -823,12 +848,12 @@ test("a subagent's page sends, stops, changes and answers as a session's does, a
       model: ["model:inst-kid:anthropic/m2:high", { status: "accepted" }], answer: ['answer:inst-kid:call-1:[{"questionIndex":0,"kind":"option","optionIndex":1}]', { status: "accepted" }],
     };
     h.held = MESSAGE;
-    for (const [action, fields] of Object.entries(CHILD_WRITES)) {
+    for (const id of ["kid", "grandkid"]) for (const [action, fields] of Object.entries(CHILD_WRITES)) {
       h.calls.length = 0;
       // A request id of the fleet, whatever the page sends, is never acknowledged.
-      const answer = await h.post(`${kid}/${action}`, { ...KID, ...fields, requestId: "req-1" });
+      const answer = await h.post(`/api/sessions/ask/agents/${id}/${action}`, { piSessionId: `pi-${id}`, instanceId: `inst-${id}`, ...fields, requestId: "req-1" });
       assert.deepEqual([answer.status, await answer.json()], [200, expected[action]![1]], action);
-      assert.deepEqual(h.calls, ["identify:kid", expected[action]![0]], action);
+      assert.deepEqual(h.calls, [`identify:${id}`, expected[action]![0].replace("inst-kid", `inst-${id}`)], `${id}: ${action}`);
     }
     // Its parent's Pi can be gone while it still works.
     h.calls.length = 0;
@@ -851,7 +876,7 @@ test("a subagent's page sends, stops, changes and answers as a session's does, a
     assert.equal((await h.post(`${kid}/reply`, { ...KID, text: " ", delivery: "send" })).status, 400);
     assert.equal((await h.post(`${kid}/reply`, { ...KID, text: "x", delivery: "send", images: [] })).status, 400);
     assert.equal((await h.post(`${kid}/reply`, { ...KID, text: "x", images: [], delivery: "send" }, { "Content-Type": IMAGE_REPLY_TYPE })).status, 403);
-  }, [asking(), CHILD]);
+  }, [asking(), CHILD, { ...CHILD, id: "grandkid", parentId: "kid", piSessionId: "pi-grandkid" }]);
 });
 
 test("a child's view: its row, card and conversation, through identify, and what its page can do", async () => {
@@ -2081,7 +2106,7 @@ test("a long conversation read is compressed for a browser that takes it, and pl
   });
 });
 
-test("ended helpers are removed by their exact endings under their own parent, and the answer offers Undo", async () => {
+test("ended helpers are removed by their exact endings under their own main session, nested ones too, and the answer offers Undo", async () => {
   const over = (id: string, at: number, parentId = "ask"): RuntimeSession => ({ ...CHILD, id, agentName: id, parentId, status: "stopped", ended: { how: "finished", at } });
   await withServer(async (h) => {
     const path = "/api/sessions/ask/remove-agents";
@@ -2095,11 +2120,18 @@ test("ended helpers are removed by their exact endings under their own parent, a
     const [, many] = await send({ endings: [{ id: "scout", at: 700 }, { id: "mapper", at: 800 }, { id: "planner", at: 1 }, { id: "theirs", at: 900 }, { id: "kid", at: 1 }] });
     assert.equal(many.undo.label, "Removed 2 subagents");
     assert.deepEqual(h.calls, ["remove:scout@700", "undo:Removed scout", "remove:scout@700,mapper@800"]);
+    const [, nested] = await send({ endings: [{ id: "deep", at: 950 }, { id: "deep-theirs", at: 960 }, { id: "lost", at: 970 }] });
+    assert.equal(nested.undo.label, "Removed deep");
+    assert.equal(h.calls.pop(), "remove:deep@950", "not one below another session, nor one without an owner");
+    assert.equal((await send({ endings: [{ id: "deep", at: 1 }] }))[0], 409, "another ending of a nested one");
+    assert.equal((await send({ endings: [{ id: "deep", at: 950 }] }, "/api/sessions/other/remove-agents"))[0], 409, "another main session");
+    assert.equal((await send({ endings: [{ id: "deep", at: 950 }] }, "/api/sessions/scout/remove-agents"))[0], 404, "the one that started it");
     assert.deepEqual(await send({ endings: [{ id: "theirs", at: 900 }] }), [409, { error: "No longer in the list" }]);
     for (const body of [{}, { endings: [] }, { endings: "scout" }, { endings: [{ id: "scout" }] }, { endings: [{ id: 1, at: 1 }] }, { endings: [null] }, { endings: [{ id: "scout", at: 700 }], all: true }]) assert.equal((await send(body))[0], 400, JSON.stringify(body));
     assert.equal((await h.post(path, { endings: [{ id: "scout", at: 700 }] }, { Origin: "http://evil.example" })).status, 403);
     assert.equal((await send({ endings: [{ id: "scout", at: 700 }] }, "/api/sessions/scout/remove-agents"))[0], 404, "a subagent is no target");
     assert.equal((await fetch(`${h.base}${path}`)).status, 404, "never by GET");
     assert.equal(h.calls.length, 3);
-  }, [asking(), { ...CHILD }, over("scout", 700), over("mapper", 800), over("planner", 850), over("theirs", 900, "other")]);
+  }, [asking(), { ...CHILD }, over("scout", 700), over("mapper", 800), over("planner", 850), over("theirs", 900, "other"),
+    asking({ id: "other", piSessionId: "pi-other" }), over("deep", 950, "scout"), over("deep-theirs", 960, "theirs"), over("lost", 970, "gone")]);
 });
