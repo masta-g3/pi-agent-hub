@@ -108,6 +108,7 @@ Use this section while developing. Move entries into a versioned section before 
 
 ### Fixed
 
+- `pi-hub explain` with the ID of a subagent or an older archived session explains that session, not the first one in the list.
 - Keep the text of an answer in the web app when its question closes before you send it: it stays above the reply box with **Copy** and **Clear**, and is never sent by itself.
 - Keep answers, notes and replies you typed in the dashboard when their question closes or Pi reloads, stops or starts another conversation. They stay on the card as `KEPT`, and `:` puts them in the reply box or clears them. A key typed as that happens no longer acts on the session list.
 - Web app: the preview of a new session shows the folder, branch and model it will work with, in place of **Waiting**, **Mark read** and **Idle · nothing reported yet**.

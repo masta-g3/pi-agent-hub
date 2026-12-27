@@ -63,6 +63,22 @@ test("live explanation observes the full fleet and names the deterministic activ
   assert.match(output, /result\s+→ waiting · ACTIVE · fresh heartbeat reports an unread result; first is running/);
 });
 
+test("a row the dashboard folds away is explained as itself, not as the first one listed", async () => {
+  const now = 1_800_000_000_000;
+  const sessions = [
+    session("first", { title: "First" }),
+    session("parent"),
+    session("child", { title: "Child", kind: "subagent", parentId: "parent" }),
+    session("nested", { title: "Nested", kind: "subagent", parentId: "child" }),
+    session("old", { title: "Old", bucket: "archived", bucketChangedAt: 1 }),
+    session("old-child", { title: "Old child", kind: "subagent", parentId: "old" }),
+  ];
+  for (const { id, title } of sessions) {
+    const output = await explainSession(id, { load: async () => ({ version: 1, sessions }), observe: async () => new Map(), now: () => now });
+    assert.equal(output.split("\n")[0], `${id}\t${title}`);
+  }
+});
+
 test("unknown tmux observation is not described as a missing session", async () => {
   const item = session("unknown");
   const output = await explainSession(item.id, {

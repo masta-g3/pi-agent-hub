@@ -18,8 +18,12 @@ export async function explainSession(query: string, deps: ExplainSessionDeps = {
   const now = deps.now?.() ?? Date.now();
   const observations = await (deps.observe ?? observeSessions)(registry.sessions);
   const runtime = registry.sessions.map((session) => observedRuntimeSession(session, observations.get(session.id), now));
-  const rendered = buildRenderModel({ sessions: runtime, selectedId: selected.id, width: 120, now }).selected;
-  if (!rendered) throw new Error(`Session disappeared during inspection: ${selected.id}`);
+  // Unfolded and revealed: the model selects its first listed row in place of one it hides.
+  const rendered = buildRenderModel({
+    sessions: runtime, selectedId: selected.id, revealedSessionId: selected.id,
+    expandedProjectParentIds: new Set(runtime.map((session) => session.id)), width: 120, now,
+  }).selected;
+  if (rendered?.id !== selected.id) throw new Error(`Session disappeared during inspection: ${selected.id}`);
   return formatSessionExplanation(rendered, now);
 }
 
