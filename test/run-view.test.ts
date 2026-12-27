@@ -194,7 +194,7 @@ test("the selected orchestrator's card is a ticket table instead of repeated lis
   const card = text(render(rows, { width: 148 })).map((line) => line.slice(50)).join("\n");
   assert.match(card, /RUN\s+2\/5 committed\s+◇ #37 open/);
   assert.doesNotMatch(card, /STEPS/);
-  assert.match(card, /BLOCKED\s+004 Waits on a flaky test/);
+  assert.match(card, /STUCK\s+004 Waits on a flaky test/);
   assert.match(card, /TICKETS\s+✓ 001\s+Check session ownership before launch\s+Done/);
   assert.match(card, /✓ 002\s+Done/);
   assert.match(card, /▲ 003\s+Truthful row states\s+RV\s+50m\s+Reviewing changes/);

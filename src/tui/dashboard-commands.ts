@@ -98,6 +98,8 @@ export interface DashboardCommandInput {
   conversation?: boolean;
   /** The selected session has an unsent message edit, which stays reachable whatever its state. */
   heldForkEdit?: boolean;
+  /** Set while the selected session keeps typed text; names exactly that text, so a stale command never acts on another. */
+  keptText?: string;
   filter?: string;
   grouping?: "project" | "stage";
   fleetGrouping?: "status" | "repo";
@@ -237,6 +239,9 @@ const actionSpecs: ActionSpec[] = [
   { name: "open", label: "Open in Pi", footerLabel: "Open in Pi", hint: "attach to the session; stopped sessions restart; a failed launch opens its kept pane", keys: ["Enter", "C-m", "C-j"], available: openAvailability },
   { name: "restart", label: `Restart choices${glyphs.ellipsis}`, hint: "resume, start a new conversation, or restart Active sessions", keys: ["r"], available: guards(notSubagent, capable("restart", "restart unavailable")) },
   { name: "send", label: "Reply", hint: "send, steer now, or queue for later from this card", keys: ["p"], available: sendAvailability },
+  // Keyless, and listed only while the card shows KEPT.
+  { name: "put-kept", label: "Put kept text in reply", hint: "move the text you typed for a closed question to the reply box; Enter sends it", keys: [], available: sendAvailability },
+  { name: "clear-kept", label: "Clear kept text", hint: "drop the text this card keeps", keys: [], available: () => enabled() },
   { name: "next-skill", label: "Next skill", hint: "send the next workflow step's skill once the current step is complete", keys: [">"], available: nextSkillAvailability },
   { name: "rename", label: `Rename${glyphs.ellipsis}`, hint: "change the Pi session name", keys: ["R", "e"], available: renameAvailability },
   { name: "sync-name", label: "Sync Pi name", hint: "read the latest native Pi name", keys: ["N", "M-n"], available: guards(notSubagent, capable("syncPiName", "Pi name sync unavailable")) },
@@ -339,6 +344,7 @@ export function buildDashboardCommands(input: DashboardCommandInput): DashboardC
     for (const spec of actionSpecs) {
       if (spec.name === "focus-follow" && !(input.pinState?.following && isLive(selected))) continue;
       if (spec.name === "ticket-map" && !declaredRun(selected)) continue;
+      if ((spec.name === "put-kept" || spec.name === "clear-kept") && !input.keptText) continue;
       const links = FORK_LINKS[spec.name]?.(selected, input.sessions);
       if (links && !links.length) continue;
       commands.push(actionCommand(spec, selected, input, links));
@@ -546,7 +552,7 @@ export function dashboardFooter(width: number, options: { coaching?: boolean; re
 }
 
 /** Card writes that share one exact-target receipt; a second one waits for the first to settle. */
-const BRIDGE_WRITES = new Set(["send", "stop-turn", "compact"]);
+const BRIDGE_WRITES = new Set(["send", "put-kept", "stop-turn", "compact"]);
 
 function actionCommand(spec: ActionSpec, session: RuntimeSession, input: DashboardCommandInput, links?: readonly RuntimeSession[]): DashboardCommand {
   const availability = input.interactionBlockedReason ? disabled(input.interactionBlockedReason)
@@ -591,6 +597,7 @@ function actionCommand(spec: ActionSpec, session: RuntimeSession, input: Dashboa
   // Request-bound IDs keep a stale click from copying a newer handoff's evidence.
   const requestSuffix = spec.name === "delete" && session.ended ? `:${session.ended.at}`
     : spec.name === "evidence" ? `:${evidence?.token ?? ""}`
+    : spec.name === "put-kept" || spec.name === "clear-kept" ? `:${input.keptText}`
     : spec.name === "ticket-map" ? `:${encodeURIComponent(session.piSessionId ?? "")}`
     : spec.name === "copy-path" ? `:${encodeURIComponent(visibleAttention(session)?.requestId ?? "")}`
     // The exact conversation, request and snooze revision listed: a stale entry never defers or wakes a later one.

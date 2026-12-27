@@ -24,19 +24,19 @@ const text = (selectedId: string, input = {}) => renderFleet(fleet, { selectedId
 
 test("a subagent's card says what it was asked, by whom, with which model, for how long and at what cost", () => {
   const card = text("live");
-  for (const row of [/TASK +Review the address validation diff\. +Report only|TASK +Review the address validation diff\. Report only/, /FOR +Checkout flow/, /RUN +Working 4m/, /AGENT +code-critic · .*opus4\.5 high/, /NOW +3s +read +src\/address\.ts/, /RECENT +9s +bash +npm test/, /USED +\$0\.42 · 61\.0k tokens/, /IN +shop/]) assert.match(card, row);
+  for (const row of [/TASK +Review the address validation diff\. +Report only|TASK +Review the address validation diff\. Report only/, /FOR +Checkout flow/, /RUN +Working 4m/, /WHO +code-critic · .*opus4\.5 high/, /NOW +3s +read +src\/address\.ts/, /RECENT +9s +bash +npm test/, /USED +\$0\.42 · 61\.0k tokens/, /IN +shop/]) assert.match(card, row);
   assert.match(text("ended"), /RUN +Finished 8m ago · ran 2m/);
   const broken = text("failed");
-  assert.match(broken, /ERR +The usage limit has been reached/);
+  assert.match(broken, /ERROR +The usage limit has been reached/);
   assert.match(broken, /RUN +Failed 1m ago/);
   // The helper page's order.
   const order = (card: string, labels: string[]) => { const at = labels.map((label) => card.search(new RegExp(`${label} `, "u"))); assert.deepEqual(at, [...at].sort((a, b) => a - b), labels.join()); assert.ok(at.every((place) => place >= 0), labels.join()); };
-  order(text("live", { width: 120, selectedMessage: "Still looking." }), ["TASK", "SAID", "NOW", "RUN", "AGENT"]);
-  order(text("ended", { width: 120, selectedMessage: "Mapped." }), ["SAID", "TASK", "RUN"]);
-  order(text("failed", { width: 120, selectedMessage: "Half." }), ["ERR", "RUN", "SAID", "TASK"]);
+  order(text("live", { width: 120, selectedMessage: "Still looking." }), ["TASK", "AGENT", "NOW", "RUN", "WHO"]);
+  order(text("ended", { width: 120, selectedMessage: "Mapped." }), ["AGENT", "TASK", "RUN"]);
+  order(text("failed", { width: 120, selectedMessage: "Half." }), ["ERROR", "RUN", "AGENT", "TASK"]);
   // Its answer comes with the key that reads all of it.
   const said = text("ended", { selectedMessage: Array.from({ length: 80 }, (_, index) => `Line ${index}`).join("\n\n") });
-  assert.match(said, /SAID/);
+  assert.match(said, /AGENT/);
   assert.match(said, /c Read all/);
   for (const width of [60, 80, 100, 160]) for (const id of ["live", "ended", "failed"]) for (const line of renderFleet(fleet, { selectedId: id, now: NOW, height: 24, width, expandedProjectParentIds: new Set(["p"]) }).lines) assert.ok(visibleWidth(line) <= width);
 });

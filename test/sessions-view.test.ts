@@ -128,7 +128,7 @@ test("narrow fleet shows Details by default and Enter opens directly", async () 
   let workspace = stripAnsi(view.render(60).join("\n"));
   assert.match(workspace, /\? default · Project API/);
   assert.match(workspace, /LIVE DETAILS/);
-  assert.match(workspace, /▌ +ASK +Choose rollout order/);
+  assert.match(workspace, /▌ +ASKS +Choose rollout order/);
   view.handleInput("i");
   workspace = stripAnsi(view.render(60).join("\n"));
   assert.match(workspace, /\? default · Project API/);
@@ -5176,7 +5176,7 @@ test("double-clicking the side pane's card opens the selected session; one click
 });
 
 test("C toggles the selected card's full message and resets when the selection moves", () => {
-  // A handoff already read: the card shows its text under SAID.
+  // A handoff already read: the card shows its text as AGENT.
   const sessions = [{ ...session("one", "one"), status: "idle" as const, acknowledgedAt: 2, context: { version: 1 as const, updatedAt: 1, attention: { kind: "ready" as const, text: "Shipped it." } } }, session("two", "two")];
   const controller = new SessionsController({ version: 1, sessions });
   const view = new SessionsView(controller, () => {});
@@ -5193,7 +5193,7 @@ test("C toggles the selected card's full message and resets when the selection m
   assert.doesNotMatch(view.render(130).map(stripAnsi).join("\n"), /C Fold/);
 });
 
-test("C opens a message from before yours, the one the card shows as EARLIER", async () => {
+test("C opens a message from before yours, the one the card shows above YOU", async () => {
   const text = Array.from({ length: 30 }, (_, line) => `Line ${line}`).join("\n\n");
   for (const words of [{}, { previousMessage: { text } }]) {
     const controller = new SessionsController({ version: 1, sessions: [readySession("api", "api")] });
@@ -5204,7 +5204,7 @@ test("C opens a message from before yours, the one the card shows as EARLIER", a
     const before = view.render(130).map(stripAnsi).join("\n");
     view.handleInput("C");
     const after = view.render(130).map(stripAnsi).join("\n");
-    if ("previousMessage" in words) { assert.match(before, /EARLIER/); assert.match(after, /C Fold/); }
+    if ("previousMessage" in words) { assert.match(before, /AGENT[^]*YOU +Go on/); assert.match(after, /C Fold/); }
     else assert.match(after, /no message to show/);
   }
 });

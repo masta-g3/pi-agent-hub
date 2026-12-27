@@ -1636,9 +1636,9 @@ test("filter bar shifts exact mouse targets without owning a target", () => {
 test("error reason appears in selected metadata", () => {
   const broken = { ...session("a", "default", "error", "api"), error: "MCP failed" };
   const card = cardRowsOf(renderSessions(workspaceModel({ sessions: [broken], selectedId: "a", width: 120 })));
-  // The card states the error once, in its ERR field, then what to do about it.
+  // The card states the error once, in its ERROR field, then what to do about it.
   assert.equal(card.filter((line) => /MCP failed/.test(line)).length, 1, card.join("\n"));
-  assert.ok(card.findIndex((line) => /ERR {6}MCP failed/.test(line)) < card.findIndex((line) => /Check Details before restarting\./.test(line)), card.join("\n"));
+  assert.ok(card.findIndex((line) => /ERROR {4}MCP failed/.test(line)) < card.findIndex((line) => /Check Details before restarting\./.test(line)), card.join("\n"));
 });
 
 test("selected and stopped rows have distinct treatments with inactive stopped rows last", () => {
@@ -2174,7 +2174,7 @@ test("attention-only context shows the request without provenance narration", ()
   };
   const text = renderSessions(workspaceModel({ sessions: [selected], selectedId: "api", width: 160, now })).lines.map(stripAnsi).join("\n");
   assert.match(text, /▌ +\? Choose the rollout/);
-  assert.match(text, /ASK {6}Choose the rollout/);
+  assert.match(text, /ASKS {5}Choose the rollout/);
   assert.doesNotMatch(text, /producer|CONTEXT|no explicit request|RECOMMENDED/);
 });
 
@@ -2186,7 +2186,7 @@ test("handoff workspace shows recommendation, suggested reply and evidence rows 
     context: { version: 1 as const, updatedAt: 20_000, attention: { requestId: "r1", kind: "ready" as const, text: "Send form supports Steer", recommendation: "Commit, then reload idle sessions", reply: "Yes, commit it.", artifact } },
   };
   const lines = cardRowsOf(renderSessions(workspaceModel({ sessions: [selected], selectedId: "api", width: 160, now })));
-  const request = lines.findIndex((line) => /^ +RDY {6}Send form supports Steer/.test(line));
+  const request = lines.findIndex((line) => /^ +READY {4}Send form supports Steer/.test(line));
   assert.ok(request >= 0, lines.join("\n"));
   assert.match(lines[request + 1] ?? "", /→ Commit, then reload idle sessions/);
   assert.match(lines[request + 2] ?? "", /^ +Reply: “Yes, commit it\.”/);
@@ -2255,7 +2255,7 @@ test("generic context and producer attention define canonical parent hierarchy",
   assert.doesNotMatch(output, /ticket:/);
   assert.doesNotMatch(output, /Use one generic[\s\S]*contract/);
   assert.match(output, /▌ +\? Choose the rollout order/);
-  assert.match(output, /ASK {6}Choose the rollout order/);
+  assert.match(output, /ASKS {5}Choose the rollout order/);
   assert.doesNotMatch(output, /CONTEXT|bounded producer|producer context/);
 });
 
@@ -2303,7 +2303,7 @@ test("adaptive cockpit uses full parents, micro children, and single lifecycle r
 
   assert.match(roster, /▌ +▾ \? Use the approved card hierarchy\? ↳1/);
   assert.match(roster, /▌ +agents · Release decision/);
-  assert.match(card, /ASK {6}Use the approved card hierarchy\?/);
+  assert.match(card, /ASKS {5}Use the approved card hierarchy\?/);
   assert.doesNotMatch(text, /#cockpit-008/);
   // The roster module and the side pane card each name the group once.
   assert.equal(roster.match(/agents/g)?.length, 1);

@@ -79,15 +79,15 @@ test("focused answers replace the collapsed question and restore it after Escape
     loadInteractionState: async () => ({ answerChannel: "rpiv-events", questionProtocol: true, pending: [pending] }), submitAnswer: async () => {}, sendMessage: async () => {}, attachOutsideTmux: () => {},
   });
   view.render(80); await view.refreshInteraction();
-  assert.match(text(view, 80), /▌ +ASK +Boundary · Should the card shell own the answer form\?/);
+  assert.match(text(view, 80), /▌ +ASKS +Boundary · Should the card shell own the answer form\?/);
   view.handleInput("\t");
   const focused = text(view, 80);
-  assert.doesNotMatch(focused, /▌ +ASK +Boundary · Should the card shell own the answer form\?/);
+  assert.doesNotMatch(focused, /▌ +ASKS +Boundary · Should the card shell own the answer form\?/);
   // The docked panel shows the question once; the list row above keeps its module unchanged.
   const dock = focused.slice(focused.search(/^─{20,}$/mu));
   assert.equal(dock.match(/Should the card shell own the answer form\?/g)?.length, 1);
   view.handleInput("\x1b");
-  assert.match(text(view, 80), /▌ +ASK +Boundary · Should the card shell own the answer form\?/);
+  assert.match(text(view, 80), /▌ +ASKS +Boundary · Should the card shell own the answer form\?/);
 });
 
 test("the shared panel wraps question prose at words without clipping or word fragments", async () => {
@@ -227,13 +227,16 @@ test("notes use the real card input path, survive page/selection/Escape, and res
   view.handleInput("\x1b[D"); assert.match(text(view), /✎ nCO exact note/);
   view.handleInput("\r"); view.handleInput("\r"); await tick();
   assert.deepEqual(writes[0], [{ questionIndex: 0, kind: "option", optionIndex: 1, notes: "nCO exact note" }, { questionIndex: 1, kind: "option", optionIndex: 0, notes: "Second note" }]);
-  view.handleInput("\t"); view.handleInput("n"); view.handleInput("Old note"); view.handleInput("\r"); view.handleInput("\x1b");
+  text(view); view.handleInput("\t"); view.handleInput("n"); view.handleInput("Old note"); view.handleInput("\r"); view.handleInput("\x1b");
   pending = { ...pending, toolCallId: "replacement" }; now += 2000; await view.refreshInteraction(); view.handleInput("\t");
-  assert.doesNotMatch(text(view), /Old note|Second note|nCO exact note/);
+  // The new form starts clean; the old notes stay readable above it.
+  const [context, form] = text(view).split("── ASKS");
+  assert.doesNotMatch(form!, /Old note|Second note|nCO exact note/);
+  assert.match(context!, /KEPT +Note · Old note/);
   view.handleInput("n"); view.handleInput("Old instance"); view.handleInput("\r"); view.handleInput("\x1b");
   controller.snapshot().sessions.find(row => row.id === "s")!.interaction = { version: 1, instanceId: "new-instance" };
   view.render(120); now += 2000; await view.refreshInteraction(); view.handleInput("\t");
-  assert.doesNotMatch(text(view), /Old instance/);
+  assert.doesNotMatch(text(view).split("── ASKS")[1]!, /Old instance/);
 });
 
 test("staged answers and uncertainty are exact-target bound across selection and restarts", async () => {
@@ -328,7 +331,7 @@ test("an open question sits under its own rule; the message above it is a short 
     loadInteractionState: async () => ({ answerChannel: "rpiv-events" as const, questionProtocol: true, pending: [request], messageDelivery: "idle" as const, lastMessage: long }), submitAnswer: async () => {} });
   view.render(150); await view.refreshInteraction(); view.handleInput("\t");
   const pane = text(view, 150).split("\n").map((line) => line.slice(line.indexOf("│") + 1).trimEnd());
-  const ask = pane.findIndex((line) => /^ +── ASK ─+$/.test(line));
+  const ask = pane.findIndex((line) => /^ +── ASKS ─+$/.test(line));
   assert.ok(ask > 0, pane.join("\n"));
   // Four lines of the message, then how much is hidden, with no key named while the panel owns the keys.
   assert.match(pane[ask - 1]!, /… 8 more lines$/);

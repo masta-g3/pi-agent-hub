@@ -34,7 +34,7 @@ test("a failed turn is in HEALTH with its reason on both surfaces, before an old
   const asking = row("a", { turnEnd: FAILED, context: request("ready", "r0") });
   assert.equal(tierOf([asking], "a"), "health");
   for (const width of [60, 140]) assert.match(screen([asking], width), /Turn failed · Credit balance too low/, String(width));
-  assert.match(screen([asking], 140), /RDY\s+Older request/);
+  assert.match(screen([asking], 140), /READY\s+Older request/);
   assert.match(screen([asking], 140, "stage"), /ERROR Turn failed/);
   const web = buildInboxSnapshot([asking], NOW).tiers[0]!.sessions[0]!;
   assert.deepEqual(web.line, { kind: "failed", text: "Credit balance too low", tone: "fault" });

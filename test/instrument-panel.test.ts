@@ -192,11 +192,11 @@ test("modules align their field labels and show a field only with a value", () =
     const layout = render(panelFleet, { width });
     const fields = ["asking", "working", "failing"].flatMap((id) => moduleLines(layout, id).slice(1));
     const labelColumns = new Set(fields.flatMap((line) => {
-      const match = /^( *)(ASK|READY|BLOCKED|ERROR|DOING|EXECUTE|SUB)\b/.exec(line);
+      const match = /^( *)(ASKS|READY|BLOCKED|ERROR|DOING|EXECUTE|SUB)\b/.exec(line);
       return match ? [match[1]!.length] : [];
     }));
     assert.equal(labelColumns.size, 1, `${width}:\n${fields.join("\n")}`);
-    for (const line of fields) assert.doesNotMatch(line, /^ *(ASK|READY|BLOCKED|ERROR|DOING|EXECUTE|TASK|SUB) *$/);
+    for (const line of fields) assert.doesNotMatch(line, /^ *(ASKS|READY|BLOCKED|ERROR|DOING|EXECUTE|TASK|SUB) *$/);
   }
 });
 
@@ -226,7 +226,7 @@ test("ERROR replaces activity, and WHERE drops the mode, the meter, then the cou
   assert.ok(failed.some((line) => /ERROR {4}pi exited 1: ENOSPC/.test(line)));
   assert.ok(!failed.some((line) => /DOING|stale activity/.test(line)), failed.join("\n"));
   const failedCard = cardText(render(panelFleet, { selectedId: "failing" }));
-  assert.ok(failedCard.some((line) => /ERR {6}pi exited 1: ENOSPC/.test(line)), failedCard.join("\n"));
+  assert.ok(failedCard.some((line) => /ERROR {4}pi exited 1: ENOSPC/.test(line)), failedCard.join("\n"));
   assert.ok(!failedCard.some((line) => /stale activity/.test(line)), failedCard.join("\n"));
   const where = (width: number, extra: Record<string, unknown> = {}) => {
     const subject = session("where", { title: "Where agent", workflow: panelWorkflow(2, {
@@ -289,7 +289,7 @@ test("quiet agents are modules, archived rows stay one line, a waiting parent sa
 test("the selected card shows WHERE with the count, the step's nodes under its name, then DOING", () => {
   const layout = render(panelFleet, { width: 120, selectedId: "asking" });
   const lines = cardText(layout);
-  const ask = lines.findIndex((line) => /^ *ASK /.test(line));
+  const ask = lines.findIndex((line) => /^ *ASKS /.test(line));
   const where = lines.findIndex((line) => /^ *WHERE {4}PL✓ EX◉ RV· RF· CM· {2}▰{3}▱{5} 3\/8$/.test(line));
   const stepper = lines.findIndex((line) => /^ *EXECUTE {2}✓ 1 {2}◉ 2 {2}· 3 {2}· 4 {2}· 5$/.test(line));
   const doing = lines.findIndex((line) => /^ *DOING {4}Write the tile tests$/.test(line));
@@ -675,17 +675,17 @@ test("the side pane orders the card's fields and windows the PLAN checklist arou
   assert.match(card[0]!, /▸ .* panel · Mission control ↳1/);
   assert.match(card[1]!, /^ +hub-repo$/);
   assert.match(card[2]!, /^ +Two-pane mission control$/);
-  // Position leads: the rail, then the step's nodes; then the producer's DOING; the message closes the card.
-  const order = ["WHERE", "EXECUTE", "DOING", "PLAN", "NOW", "SUB", "── SAID ─", "Enter Open in Pi"]
+  // The message leads, then position: the rail, the step's nodes, the producer's DOING.
+  const order = ["AGENT", "WHERE", "EXECUTE", "DOING", "PLAN", "NOW", "SUB", "Enter Open in Pi"]
     .map((label) => card.findIndex((line) => new RegExp(`^ *${label}`).test(line)));
   assert.ok(order.every((index) => index > 2), `${order.join(",")}\n${card.join("\n")}`);
   assert.deepEqual([...order].sort((left, right) => left - right), order, card.join("\n"));
   assert.ok(!card.some((line) => /^ *(DONE|NEXT)\b/.test(line)), card.join("\n"));
-  assert.match(card[order[0]!]!, /WHERE {4}PL✓ EX◉ RV· RF· CM· {2}▰{4}▱{4} 8\/17$/);
-  assert.match(card[order[1]!]!, /EXECUTE {2}✓ 1 {2}◉ 2 {2}· 3 {2}· 4$/);
+  assert.match(card[order[1]!]!, /WHERE {4}PL✓ EX◉ RV· RF· CM· {2}▰{4}▱{4} 8\/17$/);
+  assert.match(card[order[2]!]!, /EXECUTE {2}✓ 1 {2}◉ 2 {2}· 3 {2}· 4$/);
   assert.ok(!card.some((line) => /^ *LOG\b/.test(line)), card.join("\n"));
-  // Blank rows separate position, the list, activity and message.
-  for (const label of ["PLAN", "NOW", "── SAID"]) {
+  // Blank rows separate message, position, the list and activity.
+  for (const label of ["AGENT", "WHERE", "PLAN", "NOW"]) {
     const index = pane.findIndex((line) => new RegExp(`^ *${label}\\b`).test(line));
     assert.equal(pane[index - 1]!.trim(), "", `${label} follows a blank row`);
   }
@@ -757,7 +757,7 @@ test("the card's NOW shows the live call and RECENT the three newest finished on
     // Every row the card shows without finished calls is still there with them.
     for (const line of without.filter((line) => !/Enter Open in Pi/.test(line))) assert.ok(pane.includes(line), `${height}: ${line}\n${pane.join("\n")}`);
   }
-  // A request leads: RECENT waits in Details, as on the web.
+  // A question leads: RECENT waits in Details, as on the web.
   const asking = { ...mission, status: "waiting" as const, context: { ...mission.context!, attention: { kind: "question" as const, requestId: "q", text: "Seven rows?" } } };
   const asked = cardText(render([asking, critic, ...panelFleet], { width: 130, height: 60, selectedId: "mission" }));
   assert.ok(!asked.some((line) => /^ *RECENT\b/.test(line)), asked.join("\n"));
@@ -783,13 +783,14 @@ test("the card shows your last prompt as YOU between GOAL and the work, only in 
   assert.equal(at(card({ selectedPrompt: "Seven rows?" }, asking), "YOU"), -1);
   const asked = card({}, asking);
   assert.ok(at(asked, "YOU") > asked.findIndex((line) => line.includes("Seven rows?")), asked.join("\n"));
-  // Never at the cost of another row: whatever a window shows without it stays.
+  // Only a long message gives rows for it, down to four: any other row a window shows without it stays.
+  const message = (line: string) => /Each agent|reports here|more lines? · C/.test(line);
   const said = "Each agent reports here. ".repeat(30);
   for (const width of [80, 130]) for (let height = 12; height <= 60; height += 3) for (const row of [goalMission, asking]) {
     const input = { width, height, selectedMessage: said };
     const without = card({ ...input, selectedPrompt: undefined }, row).filter((line) => line.trim() && !/^ *(?:\d|RECENT)/.test(line));
     const shown = card(input, row);
-    for (const line of without) assert.ok(shown.includes(line) || /edit|read|bash/.test(line), `${width}x${height}: ${line}\n${shown.join("\n")}`);
+    for (const line of without) assert.ok(shown.includes(line) || message(line) || /edit|read|bash/.test(line), `${width}x${height}: ${line}\n${shown.join("\n")}`);
   }
   assert.equal(at(card({ cardPanel: replyPanel }), "YOU"), -1, "a reply is open");
   const unheard = { ...mission, id: "unheard", status: "idle" as const, workflow: undefined, lens: undefined, activity: undefined, context: undefined };
@@ -803,7 +804,9 @@ test("the card shows your last prompt as YOU between GOAL and the work, only in 
       const without = card({ ...input, selectedPrompt: undefined }, quiet);
       const shown = card(input, quiet);
       const start = at(shown, "YOU");
-      assert.deepEqual(start < 0 ? shown : [...shown.slice(0, start), ...shown.slice(start + 2)], without, `${width}x${height}`);
+      const others = (lines: string[]) => lines.filter((line) => !message(line));
+      assert.deepEqual(others(start < 0 ? shown : [...shown.slice(0, start), ...shown.slice(start + 2)]), others(without), `${width}x${height}`);
+      if (start >= 0 && without.filter(message).length > 4) assert.ok(shown.filter(message).length >= 4, `${width}x${height}\n${shown.join("\n")}`);
     }
     assert.equal(at(card({ width, height, cardPanel: replyPanel }, quiet), "YOU"), -1);
   }
@@ -817,11 +820,11 @@ test("a running compaction takes the row and NOW, and nothing says it once it en
   assert.doesNotMatch(render([compacting("done"), ...panelFleet], { width: 130, height: 60, selectedId: "mission" }).lines.join("\n"), /Compact/);
 });
 
-test("a resting card puts RECENT after SAID, and RECENT never takes a row from SAID, with Details open or closed", () => {
+test("RECENT follows the message and never takes a row from it, with Details open or closed", () => {
   const resting = { ...mission, status: "idle" as const, activity: { recent: mission.activity!.recent } };
   for (const details of [false, true]) {
     const card = cardText(render([resting, ...panelFleet], { width: 130, height: 60, selectedId: "mission", selectedMessage: said, workspaceEvidenceVisible: details }));
-    const saidAt = card.findIndex((line) => /SAID/.test(line));
+    const saidAt = card.findIndex((line) => /^ *AGENT /.test(line));
     const recentAt = card.findIndex((line) => /^ *RECENT\b/.test(line));
     assert.ok(saidAt > 0 && recentAt > saidAt, card.join("\n"));
   }
@@ -844,59 +847,52 @@ test("a resting card puts RECENT after SAID, and RECENT never takes a row from S
   }
 });
 
-test("YOU and SAID show their ages in the same layout, and a message from before yours reads EARLIER", () => {
+test("YOU and AGENT lead with their ages, and a message from before yours stands above YOU", () => {
   const card = (width: number, input: Partial<BuildRenderModelInput> = {}, row: RuntimeSession = mission) => {
     const lines = render([row, ...panelFleet], { width, height: 60, selectedId: "mission", selectedPrompt: "Add the pane", ...input });
     return width < 100 ? dockLines(lines).map((line) => line.replace(/^▌/u, " ")) : cardText(lines);
   };
   const ages = { lastPromptAt: NOW - 5 * 60_000, lastMessageAt: NOW - 60_000 };
+  const row = (lines: string[], label: string) => lines.findIndex((line) => new RegExp(`^ *${label} `, "u").test(line));
   const plain = card(130, { selectedMessage: said });
   const dated = card(130, { selectedMessage: said, selectedWords: ages });
   assert.ok(dated.some((line) => /^ *YOU +5m ago · Add the pane$/.test(line)), dated.join("\n"));
-  assert.ok(dated.some((line) => /^ *── SAID · 1m ago ─+$/.test(line)), dated.join("\n"));
-  assert.deepEqual(dated.map((line) => line.replace("5m ago · ", "").replace(/(SAID) · 1m ago (─+)/u, "$1 $2─────────")), plain, "nothing else moves");
+  assert.ok(dated.some((line) => /^ *AGENT +1m ago · Roster rows are in\./.test(line)), dated.join("\n"));
+  assert.deepEqual(dated.map((line) => line.replace(/[15]m ago · /u, "")), plain, "nothing else moves");
+  const older = (lines: string[]) => { assert.ok(row(lines, "AGENT") >= 0 && row(lines, "AGENT") < row(lines, "YOU"), lines.join("\n")); };
+  const newer = (lines: string[]) => { assert.ok(row(lines, "YOU") >= 0 && row(lines, "YOU") < row(lines, "AGENT"), lines.join("\n")); };
+  newer(dated);
   // You wrote last: the message from before is not what it says now, whoever knows it.
   const previousMessage = { text: said, at: NOW - 9 * 60_000 };
   const waiting = card(130, { selectedWords: { lastPromptAt: ages.lastPromptAt, previousMessage } });
-  assert.ok(waiting.some((line) => /^ *── EARLIER · 9m ago ─+$/.test(line)) && !waiting.some((line) => /SAID/.test(line)), waiting.join("\n"));
+  older(waiting);
+  assert.match(waiting[row(waiting, "AGENT")]!, /9m ago · Roster/);
   const read = { ...mission, status: "idle" as const, acknowledgedAt: NOW, context: { version: 1 as const, updatedAt: 1, attention: { kind: "ready" as const, text: "Shipped it." } } };
-  assert.match(card(130, { selectedWords: { lastPromptAt: ages.lastPromptAt } }, read).join("\n"), /── EARLIER ─/, "a read handoff older than your prompt");
+  older(card(130, { selectedWords: { lastPromptAt: ages.lastPromptAt } }, read));
   // A turn that ends with a handoff and no words: that is what it says now, not the message from before yours.
-  const answered = card(130, { selectedWords: { lastPromptAt: ages.lastPromptAt, previousMessage } }, { ...read, context: { ...read.context, updatedAt: NOW - 60_000 } }).join("\n");
-  assert.match(answered, /── SAID ─[^]*Shipped it\./);
-  assert.doesNotMatch(answered, /EARLIER/);
-  assert.match(card(130, { selectedPrompt: undefined }, read).join("\n"), /── SAID ─/, "without a prompt nothing says it is older");
-  // Packed below 100 columns: at the end of the first line, else on its own.
-  const bare = session("mission", { status: "idle" });
-  const short = card(80, { selectedMessage: "Done.", selectedWords: ages }, bare);
-  assert.ok(short.some((line) => /^ *SAID +Done\. {2}1m ago$/.test(line)), short.join("\n"));
-  const wide = card(80, { selectedMessage: "word ".repeat(60), selectedWords: ages }, bare);
-  assert.ok(wide.some((line) => /^ *SAID +1m ago$/.test(line)), wide.join("\n"));
+  const answered = card(130, { selectedWords: { lastPromptAt: ages.lastPromptAt, previousMessage } }, { ...read, context: { ...read.context, updatedAt: NOW - 60_000 } });
+  newer(answered);
+  assert.match(answered.join("\n"), /AGENT +Shipped it\./);
+  assert.match(card(130, { selectedPrompt: undefined }, read).join("\n"), /AGENT +Shipped it\./);
 });
 
-test("SAID renders the selected session's latest message as markdown and caps it", () => {
+test("AGENT renders the selected session's latest message as markdown and caps it", () => {
   const card = cardText(render(missionFleet, { width: 130, height: 60, selectedId: "mission", selectedMessage: said }));
-  // The side pane rules the message off and starts it at the label column, with its emphasis kept.
-  const rule = card.findIndex((line) => /^ *── SAID ─+$/.test(line));
-  assert.ok(rule > 0, card.join("\n"));
-  assert.equal(card[rule + 1]!.trim(), "Roster rows are in. Each agent shows one status line.");
-  assert.equal(card[rule + 1]!.search(/\S/), card[rule]!.search(/\S/));
+  assert.ok(card.some((line) => /^ *AGENT {4}Roster rows are in\. Each agent shows one status line\.$/.test(line)), card.join("\n"));
   const rawSaid = render(missionFleet, { width: 130, height: 60, selectedId: "mission", selectedMessage: said }).lines.find((line) => stripAnsi(line).includes("Each agent shows"))!;
   assert.match(rawSaid, /\u001b\[1m(?:\u001b\[[0-9;]*m)*one status line/u);
   // Only the selected session's message: another selection shows none.
-  assert.ok(!cardText(render(missionFleet, { width: 130, height: 60, selectedId: "picked" })).some((line) => /SAID/.test(line)));
-  const long = cardText(render(missionFleet, { width: 130, height: 80, selectedId: "mission", selectedMessage: longSaid }));
-  const start = long.findIndex((line) => /^ *── SAID/.test(line)) + 1;
-  const end = long.findIndex((line) => /Open in Pi/.test(line));
-  const shown = long.slice(start, end);
-  assert.equal(shown.length, 15, shown.join("\n"));
-  assert.match(shown[0]!, /^ +Line 1 of the agent message\./);
-  assert.match(shown[13]!, /Line 14 of the agent message\./);
-  assert.match(shown[14]!, /… \d+ more lines · C Full message/);
+  assert.ok(!cardText(render(missionFleet, { width: 130, height: 60, selectedId: "picked" })).some((line) => /AGENT/.test(line)));
+  const resting = [{ ...mission, status: "idle" as const, activity: undefined }, ...panelFleet];
+  const long = cardText(render(resting, { width: 130, height: 80, selectedId: "mission", selectedMessage: longSaid }));
+  const start = long.findIndex((line) => /^ *AGENT /.test(line));
+  assert.match(long[start]!, /Line 1 of the agent message\./);
+  assert.match(long[start + 13]!, /Line 14 of the agent message\./);
+  assert.match(long[start + 14]!, /… \d+ more lines · C Full message/);
   assert.ok(!long.some((line) => line.includes("Line 15")));
 });
 
-test("with a reply panel open the pane keeps request, DOING and SAID, drops position, the list and activity, and keeps the panel whole", () => {
+test("with a reply panel open the pane keeps request, message and DOING, drops position, the list and activity, and keeps the panel whole", () => {
   const asking = { ...mission, status: "waiting" as const, context: { ...mission.context!, attention: { kind: "question" as const, requestId: "q", text: "Should the checklist window be seven rows?", recommendation: "Keep seven" } } };
   const running = { ...mission, workflow: panelWorkflow(1), context: { ...mission.context! } };
   for (const subject of [asking, running]) {
@@ -905,8 +901,8 @@ test("with a reply panel open the pane keeps request, DOING and SAID, drops posi
     for (const label of ["WHERE", "PLAN", "NOW", "LOG", "SUB"]) assert.ok(!tall.some((line) => new RegExp(`^ *${label}\\b`).test(line)), `${label}\n${tall.join("\n")}`);
     if (subject === asking) assert.ok(tall.some((line) => /^ *DOING {4}Render the detail pane/.test(line)), tall.join("\n"));
     else assert.ok(!tall.some((line) => /^ *DOING\b/.test(line)), tall.join("\n"));
-    assert.ok(tall.some((line) => /^ *── SAID ─/.test(line)) && tall.some((line) => /^ *Roster rows are in/.test(line)), tall.join("\n"));
-    if (subject === asking) assert.ok(tall.some((line) => /^ *ASK {6}Should the checklist/.test(line)), tall.join("\n"));
+    assert.ok(tall.some((line) => /^ *AGENT {4}Roster rows are in/.test(line)), tall.join("\n"));
+    if (subject === asking) assert.ok(tall.some((line) => /^ *ASKS {5}Should the checklist/.test(line)), tall.join("\n"));
     // At 24 rows context is cut from its end; the panel's input and keys stay.
     const short = render(sessions, { width: 130, height: 24, selectedId: "mission", selectedMessage: longSaid, cardPanel: replyPanel });
     assert.equal(short.lines.length, 24);
@@ -915,7 +911,7 @@ test("with a reply panel open the pane keeps request, DOING and SAID, drops posi
     const keys = pane.findIndex((line) => /Enter Send +Tab Steer +Esc Close/.test(line));
     assert.ok(input > 0 && keys > input, pane.join("\n"));
     assert.match(pane[0]!, /Mission control/);
-    if (subject === asking) assert.ok(pane.some((line) => /ASK {6}Should the checklist/.test(line)), pane.join("\n"));
+    if (subject === asking) assert.ok(pane.some((line) => /ASKS {5}Should the checklist/.test(line)), pane.join("\n"));
   }
 });
 
@@ -956,7 +952,8 @@ test("the side pane maps its card rows to the selected session and leaves its bl
 
 test("C shows the whole message in the card and folds it back; paragraph breaks do not shorten the fold", () => {
   const paragraphs = Array.from({ length: 20 }, (_, index) => `Paragraph ${index + 1}.`).join("\n\n");
-  const folded = cardText(render(missionFleet, { width: 130, height: 80, selectedId: "mission", selectedMessage: paragraphs }));
+  const resting = [{ ...mission, status: "idle" as const }, ...panelFleet];
+  const folded = cardText(render(resting, { width: 130, height: 80, selectedId: "mission", selectedMessage: paragraphs }));
   // Fourteen text lines show, whatever blank lines separate them.
   assert.ok(folded.some((line) => line.includes("Paragraph 14.")));
   assert.ok(!folded.some((line) => line.includes("Paragraph 15.")));
@@ -982,7 +979,7 @@ test("resting rows reserve last reports, tasks and progress for their cards", ()
     assert.equal(list.length, 1);
     assert.ok(list[0]!.includes(row.title));
   }
-  for (const [row, expected] of [[handoff, /SAID[\s\S]*Shipped the export job/], [ticketed, /Tidy the export queue/], [progress, /GOAL +Merge the queue cleanup/]] as const) {
+  for (const [row, expected] of [[handoff, /AGENT +Shipped the export job/], [ticketed, /Tidy the export queue/], [progress, /GOAL +Merge the queue cleanup/]] as const) {
     assert.match(cardText(render([row], { width: 130, selectedId: row.id })).join("\n"), expected);
   }
 });
@@ -1018,7 +1015,7 @@ test("a running agent between tool calls waits for the model and does not repeat
   const thinking = session("thinking", { title: "Thinker", status: "running", acknowledgedAt: 2, context: { version: 1, updatedAt: 1, attention: { kind: "ready", text: "Old handoff text." } } });
   const card = cardText(render([thinking, ...panelFleet], { width: 130, height: 40, selectedId: "thinking" }));
   assert.ok(card.some((line) => /^ *NOW {6}waiting for the model$/.test(line.trimEnd())), card.join("\n"));
-  assert.ok(!card.some((line) => /SAID|Old handoff/.test(line)), card.join("\n"));
+  assert.ok(!card.some((line) => /AGENT|Old handoff/.test(line)), card.join("\n"));
   // Its text since your message shows as soon as there is some.
   const speaking = cardText(render([thinking, ...panelFleet], { width: 130, height: 40, selectedId: "thinking", selectedMessage: "Checking the parser first." }));
   assert.ok(speaking.some((line) => line.includes("Checking the parser first.")));
@@ -1041,7 +1038,7 @@ test("orchestrator lenses render DOING, a rail-free WHERE with summary, and the 
     cardText(render([subject], { width, selectedId: subject.id })).find((line) => /^\W*WHERE /.test(line))?.replace(/^▌/u, " ").trim() ?? "";
   for (const width of [120, 160]) {
     const card = cardText(render([epic], { width, selectedId: "epic" }));
-    assert.ok(card.some((line) => /BLK +sfcity-014 parked · Which tile CDN\?/.test(line)), card.join("\n"));
+    assert.ok(card.some((line) => /BLOCKED +sfcity-014 parked · Which tile CDN\?/.test(line)), card.join("\n"));
     assert.ok(card.some((line) => /DOING +Running 2 tickets; next gate sfcity-013 review/.test(line)), card.join("\n"));
     // No rail and no fabricated step position.
     assert.ok(!card.some((line) => /PL[✓◉·]|step \d of/.test(line)), card.join("\n"));
@@ -1124,14 +1121,14 @@ test("twenty-four tickets fit the 50-cell row, and the card wraps every id", () 
   assert.ok(!cardText(layout).some((line) => /^ *RUN /.test(line)));
 });
 
-test("the card shows waiting messages after YOU in spare rows, two at most, plain words without color, and gives them up first", () => {
+test("the card shows waiting messages after NOW in spare rows, two at most, plain words without color, and gives them up first", () => {
   const goalMission = { ...mission, context: { version: 1 as const, updatedAt: NOW, progress: { goal: "Ship the pane", updatedAt: NOW } } };
   const selectedQueued = { messages: [{ text: "Use the new token", delivery: "steer" as const }, { text: "Then update the docs", delivery: "followUp" as const }, { text: "Third", delivery: "followUp" as const }], more: 1 };
   const card = (input: Partial<BuildRenderModelInput> = {}, row: RuntimeSession = goalMission) => cardText(render([row, critic, ...panelFleet], { width: 130, height: 60, selectedId: "mission", selectedPrompt: "Move the pane", selectedQueued, ...input }));
   const at = (lines: string[], label: string) => lines.findIndex((line) => new RegExp(`^ *${label}\\b`).test(line));
   const full = card();
   const text = full.join("\n");
-  assert.ok(at(full, "YOU") >= 0 && at(full, "QUEUED") === at(full, "YOU") + 1 && at(full, "NOW") > at(full, "QUEUED"), text);
+  assert.ok(at(full, "YOU") >= 0 && at(full, "NOW") > at(full, "YOU") && at(full, "QUEUED") > at(full, "NOW"), text);
   assert.match(text, /QUEUED +Use the new token {2}after this step\n +Then update the docs {2}when the agent finishes\n +2 more/);
   assert.ok(!text.includes("Third"));
   assert.match(card({ selectedPrompt: undefined, selectedQueued: { messages: [{ text: "Ship the pane.", delivery: "steer" }] } }).join("\n"), /QUEUED +1 waiting/, "never the same words twice");

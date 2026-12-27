@@ -103,7 +103,7 @@ Hub owns its actions and formats. Packages plug in by publishing to them. Hub al
 | Package | Role | What Hub shows | Install |
 | --- | --- | --- | --- |
 | [pi-tmux-subagents](https://github.com/masta-g3/pi-tmux-subagents) | Paired companion | Child agents under their parent, with their status, task and open question | `pi install npm:pi-tmux-subagents` |
-| [Rules](https://github.com/masta-g3/rules) | Default workflow | Tickets, requests (`ASK`, `RDY`, `BLK`), session goals, the workflow step, the plan checklist, and the `S` board | [Clone and run its sync script](docs/CONFIG.md#rules-workflow) |
+| [Rules](https://github.com/masta-g3/rules) | Default workflow | Tickets, requests (`ASKS`, `READY`, `BLOCKED`), session goals, the workflow step, the plan checklist, and the `S` board | [Clone and run its sync script](docs/CONFIG.md#rules-workflow) |
 | [pi-accounts](https://github.com/masta-g3/pi-accounts) | Default usage | Quota bars in the header and the `u` Usage view: cost, tokens, and limits | `pi install git:github.com/masta-g3/pi-accounts` |
 | [rpiv-ask-user-question](https://www.npmjs.com/package/@juicesharp/rpiv-ask-user-question) 2.15.0+ | Supported | An agent's question, answered on its card with `Tab` | `pi install npm:@juicesharp/rpiv-ask-user-question` |
 

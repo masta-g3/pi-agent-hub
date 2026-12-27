@@ -194,7 +194,7 @@ test("workflow steps that load after the suggested reply take its place; edited 
 test("a sent or cleared suggested reply does not return when the workflow steps go", async () => {
   for (const send of [true, false]) {
     const { view, controller } = await setup({ skills: true, ready: true });
-    view.handleInput("p"); view.handleInput(send ? "\r" : "\u0015"); await tick(); if (!send) view.handleInput("\u001b");
+    view.handleInput("p"); view.handleInput(send ? "\r" : "\u0015"); await tick(); text(view); if (!send) view.handleInput("\u001b");
     const row = controller.snapshot().sessions[0]!;
     row.workflow = structuredClone(WORKFLOW); view.handleInput("p"); assert.match(text(view, 120), /\[reflect\]/);
     row.workflow = undefined; assert.doesNotMatch(text(view, 120), /them\.█/);
@@ -222,12 +222,13 @@ test("idle to busy rejects without a send, keeps draft, and requires an explicit
   assert.equal(sent[0]?.delivery, "followUp");
 });
 
-for (const field of ["instanceId", "piSessionId"] as const) test(`${field} replacement invalidates the draft permanently`, async () => {
+for (const field of ["instanceId", "piSessionId"] as const) test(`${field} replacement keeps the draft on the card, never in the new editor`, async () => {
   const { view, controller, sent } = await setup(); view.handleInput("p"); type(view, "private draft"); view.handleInput("\u001b");
   const row = controller.snapshot().sessions[0]!;
   if (field === "instanceId") row.interaction = { version: 1, instanceId: "replacement" }; else row.piSessionId = "replacement";
   text(view); await view.refreshInteraction(); view.handleInput("p");
-  assert.doesNotMatch(text(view), /private draft/); assert.equal(sent.length, 0);
+  const shown = text(view);
+  assert.doesNotMatch(shown.slice(shown.indexOf("REPLY")), /private draft/, "never in the new editor"); assert.match(shown, /KEPT +Reply · private draft/); assert.equal(sent.length, 0);
 });
 
 test("drafts never move to another selected parent and restore only on the original target", async () => {
@@ -336,7 +337,7 @@ test("card replies reach the real guarded socket: idle expands, busy stays liter
     await assert.rejects(completed!, /Pi started working; choose Steer now or Queue for later/); await tick();
     assert.match(text(view, 120), /Rejected · Pi started working/);
     view.handleInput("\t"); view.handleInput("\u001b[C"); view.handleInput("\r"); await completed; await tick();
-    now += 2000; await view.refreshInteraction(); view.handleInput("p"); type(view, "/template steer"); view.handleInput("\r"); await completed; await tick();
+    text(view); now += 2000; await view.refreshInteraction(); view.handleInput("p"); type(view, "/template steer"); view.handleInput("\r"); await completed; await tick();
     assert.deepEqual(received, [
       { message: "/template idle", options: { deliverAs: "steer", expandPromptTemplates: true } },
       { message: "/template busy", options: { deliverAs: "followUp", expandPromptTemplates: false } },
@@ -356,7 +357,7 @@ test("/ in Reply lists the session's loaded skills; arrows choose, Tab completes
   view.handleInput("\u001b[B"); view.handleInput("\t");
   assert.match(text(view), /\/reflect █/);
   assert.doesNotMatch(text(view), /reflect skill/);
-  type(view, "only docs"); view.handleInput("\r"); await tick();
+  type(view, "only docs"); view.handleInput("\r"); await tick(); text(view);
   assert.equal(sent[0]?.message, "/skill:reflect only docs");
   // Enter on an open list completes rather than sending a half-typed name.
   view.handleInput("p"); type(view, "/com"); view.handleInput("\r");
@@ -375,7 +376,7 @@ test("long skill descriptions stay on one row each, cut to the panel width, belo
 
 test("a typed /name for a loaded skill steers as the skill; other slash text is unchanged", async () => {
   const { view, sent } = await setup({ skills: true, busy: true });
-  view.handleInput("p"); type(view, "/review now"); view.handleInput("\r"); await tick();
+  view.handleInput("p"); type(view, "/review now"); view.handleInput("\r"); await tick(); text(view);
   view.handleInput("p"); type(view, "/template x"); view.handleInput("\r"); await tick();
   assert.deepEqual(sent.map(item => [item.message, item.delivery]), [["/skill:review now", "steer"], ["/template x", "steer"]]);
 });
@@ -389,7 +390,7 @@ test("workflow steps show as chips with the next step picked; arrows move it and
   view.handleInput("\r"); await tick();
   assert.equal(sent[0]?.message, "/skill:review");
   // After a send, the pick returns to the workflow's next step.
-  view.handleInput("p"); assert.match(text(view, 120), /\[reflect\]/);
+  text(view); view.handleInput("p"); assert.match(text(view, 120), /\[reflect\]/);
   type(view, "x"); assert.doesNotMatch(text(view, 120), /\[reflect\]/);
   // With text typed, the arrows edit the input again.
   view.handleInput("\u001b[D"); assert.match(text(view, 120), /█x/);
@@ -566,7 +567,18 @@ test("a recalled message sends as shown and leaves the draft for the next reply;
   options.error = undefined;
   view.handleInput("\r"); await tick();
   assert.deepEqual(sent.map(item => item.message), ["Run it again", "Run it again"]);
-  view.handleInput("p"); assert.match(line(view), /█half$/);
+  text(view); view.handleInput("p"); assert.match(line(view), /█half$/);
+});
+
+test("the draft behind an unedited recalled message is what the card keeps when Pi reloads", async () => {
+  const { view, controller, sent, poll } = await setup({ history: new History([["Run it again"]]) });
+  view.handleInput("p"); type(view, "half"); view.handleInput(UP); view.handleInput(UP); await tick();
+  assert.match(line(view), /█Run it again$/);
+  controller.snapshot().sessions[0]!.interaction = { version: 1, instanceId: "reloaded" };
+  await poll(false);
+  assert.match(text(view), /KEPT +Reply · half/);
+  assert.doesNotMatch(text(view), /Run it again/);
+  assert.equal(sent.length, 0);
 });
 
 test("skill completion, step chips and delivery keep their arrows before earlier messages", async () => {

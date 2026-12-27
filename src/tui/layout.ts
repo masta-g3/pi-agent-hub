@@ -1,3 +1,4 @@
+import type { KeptText } from "./question-dialog.js";
 import { modelBadge, modelCardText } from "./model-badge.js";
 import { glyphs, icons, meterCell } from "./glyphs.js";
 import { quotaSegment, usageCost, usageTokens } from "./usage-view.js";
@@ -33,7 +34,7 @@ const WIDE_FLEET_MIN_WIDTH = 100;
 const LIST_WIDTH = 50;
 /** A card that cannot use columns (an open panel, Details, a subagent) keeps this reading width. */
 const CARD_MAX_WIDTH = 104;
-/** Card widths that earn a second and a third column: the work and the message, then the request on its own. */
+/** Card widths that earn a second and a third column: the conversation and the work, then the request on its own. */
 const TWO_COLUMN_MIN_WIDTH = 100;
 const THREE_COLUMN_MIN_WIDTH = 150;
 const CARD_COLUMN_MAX_WIDTH = 86;
@@ -226,7 +227,10 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
   const listStartX = 1;
   const decisionRows = model.pinMode && model.workspace?.panel && model.height
     ? Math.max(1, model.height - 1 - filterLines.length - 1)
-    : pinnedDecisionRows(model.height);
+    // Details of a pinned session's kept text show it whole, on up to half the window.
+    : model.workspace?.evidenceVisible && model.workspace.session.kept && model.height
+      ? Math.max(pinnedDecisionRows(model.height), Math.min(Math.floor(model.height / 2), pinnedDecisionRows(model.height) + model.workspace.session.kept.reduce((sum, text) => sum + keptWords(text, width - FIELD_INDENT.length, Infinity).length, 0)))
+      : pinnedDecisionRows(model.height);
   const decision: WorkspaceRendered = model.pinMode && model.workspace
     ? renderPinnedDecisionStrip(model.workspace, width, decisionRows, model.now, styles, width <= NARROW_LAYOUT_MAX_WIDTH)
     : model.pinMode && syntheticSelection
@@ -382,22 +386,66 @@ function dockRows(bodyRows: number | undefined, expanded: boolean): number {
   return bodyRows >= 3 ? bodyRows - 1 : 0;
 }
 
-/** What of yours the card has the rows for: your latest prompt, then also the messages waiting in Pi's queue. */
-type Yours = false | "prompt" | "queued";
-/** The card with your prompt, the waiting messages, then with as many finished calls, as `fits` allows on top of what it shows without them. */
-function fitSpareFields<Card>(session: RenderSession, without: Card, card: (recent: number, yours: Yours) => Card, fits: (card: Card) => boolean): Card {
-  if (!fits(without)) return without;
+/**
+ * What of yours the card has the rows for: your latest prompt, then also the messages waiting in Pi's queue. Your prompt
+ * under an older message always shows; `none` leaves out that one too.
+ */
+type Yours = "none" | false | "prompt" | "queued";
+/** The card's fields in columns, as `FieldLine`s; `said` is how many rows the agent's message takes, `alone` that the work stands in another column. */
+interface DrawnCard { cells: FieldLine[][]; talk: number; alone: boolean; live: boolean; said: number; recent: number }
+/** Rows a message keeps before your prompt may take one, and at rest before the work below it scrolls. */
+const MESSAGE_ROWS_KEPT = 4;
+const isBlank = ({ line }: FieldLine) => !stripAnsi(line).trim();
+
+/**
+ * Fits the card's fields to `rows`. The message takes what the other fields leave; while the agent works it gives way
+ * until NOW is in view, and an older one goes before your prompt. Your prompt, the waiting messages, then the finished
+ * calls take only rows that stay free after that. `open` draws the whole message, which then scrolls.
+ */
+function fitCard(session: RenderSession, rows: number, open: boolean, draw: (recent: number, yours: Yours, room: number, open?: boolean) => DrawnCard): DrawnCard {
+  /** The rows for the message: negative when NOW stays out of view even without it. */
+  const roomFor = (yours: Yours): number => {
+    if (rows === Infinity) return rows;
+    const { cells, talk, alone, live } = draw(0, yours, 1);
+    const lines = cells[talk] ?? [];
+    const now = lines.findIndex((field) => field.now);
+    const above = now < 0 ? lines : lines.slice(0, now + 1);
+    const least = now >= 0 || live && !alone ? 1 : MESSAGE_ROWS_KEPT;
+    const spare = rows - above.length + 1;
+    if (spare >= least) return spare;
+    // Blank rows give way before the message does.
+    return now < 0 ? least : Math.min(least, spare + above.filter(isBlank).length);
+  };
+  const fits = (card: DrawnCard) => card.cells.every((lines) => lines.length <= rows);
   let yours: Yours = false;
-  let fitted = without;
-  for (const more of [session.queued && "queued", session.lastPrompt && "prompt"] as const) {
-    const candidate = more && card(0, more);
-    if (candidate && fits(candidate)) { yours = more; fitted = candidate; break; }
+  let room = roomFor(yours);
+  if (room < 0) {
+    const without = roomFor("none");
+    if (without >= 0) { yours = "none"; room = without; }
   }
-  for (let recent = session.activity?.recent?.length ? RECENT_CALLS : 0; recent > 0; recent -= 1) {
-    const candidate = card(recent, yours);
-    if (fits(candidate)) return candidate;
+  const roomOf = (value: number) => value < 0 ? 1 : value;
+  let fitted = draw(0, yours, roomOf(room));
+  let recent = 0;
+  if (yours === false && fits(fitted)) {
+    for (const more of [session.lastPrompt && "prompt", session.queued && "queued"] as const) {
+      if (!more) continue;
+      const wanted = roomOf(roomFor(more));
+      const candidate = draw(0, more, wanted);
+      if (!fits(candidate) || candidate.said < (more === "prompt" ? Math.min(fitted.said, MESSAGE_ROWS_KEPT) : fitted.said)) break;
+      yours = more; room = wanted; fitted = candidate;
+    }
+    for (let count = session.activity?.recent?.length ? RECENT_CALLS : 0; count > 0; count -= 1) {
+      // With no NOW above them the calls would take the message's rows, so it keeps those it has.
+      const candidate = draw(count, yours, fitted.said || roomOf(room));
+      if (fits(candidate) && candidate.said >= fitted.said) { recent = count; fitted = candidate; break; }
+    }
   }
-  return fitted;
+  if (open) return draw(recent, yours, Infinity, true);
+  return { ...fitted, cells: fitted.cells.map((lines) => {
+    const kept = [...lines];
+    for (let index = kept.length - 1; index >= 0 && kept.length > rows; index -= 1) if (isBlank(kept[index]!)) kept.splice(index, 1);
+    return kept;
+  }) };
 }
 
 interface CardRow { line: string; commands?: KeyRow["hits"] }
@@ -407,9 +455,9 @@ interface SelectedCard { rows: CardRow[]; target: SessionListTarget; panelViewpo
  * The selected session's card; none for synthetic header selections. The list keeps the session's only
  * title target, so every card row is a mouse-only continuation of it. A parent's card is its identity row,
  * its fields, then its keys on the last rows; an open Answer or Reply panel takes the place of the keys.
- * `columns` sets the fields side by side when the card is wide enough (the work, the message, then the
- * request on its own); an open panel, Details and a subagent's card keep one reading column. `short` packs a
- * wide dock's few rows as a narrow window's are.
+ * `columns` sets the fields side by side when the card is wide enough (the conversation, then the work; a request
+ * leads on its own when there is room for three); an open panel, Details and a subagent's card keep one reading
+ * column. `short` packs a wide dock's few rows as a narrow window's are.
  */
 function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, rows: number | undefined, columns = false, short = false): SelectedCard | undefined {
   if (rows === 0) return undefined;
@@ -435,48 +483,34 @@ function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, r
   if (columns) {
     const bodyRows = rows === undefined ? undefined : Math.max(0, rows - top.length - keyRows.length);
     const gap = ` ${styles.dim(glyphs.vertical)} `;
-    const columnCount = width >= THREE_COLUMN_MIN_WIDTH ? 3 : 2;
-    const fields = (fieldWidth: number, recent: number, prompt: Yours = false) => detailFieldSections(session, fieldWidth, styles, { terminalWidth: model.width, now: model.now, recent, prompt, short, ...(bodyRows === undefined ? {} : { saidRows: bodyRows }) });
-    let columnWidth = Math.min(CARD_COLUMN_MAX_WIDTH, Math.floor((inner - (columnCount - 1) * 3) / columnCount));
-    const plain = fields(columnWidth, 0);
-    // A card with nothing said reads as one column at a full reading width.
-    const single = plain.saidStart === plain.lines.length;
-    if (single) columnWidth = Math.min(inner, CARD_MAX_WIDTH);
-    const trim = (lines: string[]) => {
-      const kept = [...lines];
-      while (kept.length && !stripAnsi(kept[0]!).trim()) kept.shift();
-      while (kept.length && !stripAnsi(kept.at(-1)!).trim()) kept.pop();
-      return kept;
+    // A request or fault earns a column of its own when there are three; otherwise it leads the conversation.
+    const three = width >= THREE_COLUMN_MIN_WIDTH && Boolean(session.attention || session.pendingQuestion || faultText(session));
+    const columnCount = three ? 3 : 2;
+    const columnWidth = Math.min(CARD_COLUMN_MAX_WIDTH, Math.floor((inner - (columnCount - 1) * 3) / columnCount));
+    const options = { terminalWidth: model.width, now: model.now, short };
+    // A card without a message, or without work, reads as one column at a full reading width.
+    const plain = detailFieldSections(session, columnWidth, styles, options);
+    const single = !plain.said || !plain.work.length;
+    const cellWidth = single ? Math.min(inner, CARD_MAX_WIDTH) : columnWidth;
+    const around = {
+      closure: workspaceClosureLine(session, styles).map((line) => ({ line: truncate(line, cellWidth), priority: 0 })),
+      // The ERROR field already states the error; guidance adds only what to do about it.
+      guidance: (workspace?.guidance ? wrapWords(workspace.guidance, Math.min(cellWidth, PROSE_MEASURE), Math.min(cellWidth, PROSE_MEASURE)) : []).map((line) => ({ line, priority: 0 })),
     };
-    const measure = Math.min(columnWidth, PROSE_MEASURE);
-    const stacked = (from: string[][]) => from.filter((lines) => lines.length).flatMap((lines, index) => index ? ["", ...lines] : lines);
-    // A request or fault earns its own column when there are three; otherwise it shares the first with the
-    // work. A column taller than the card scrolls by itself; the others stay put.
-    const lead = Boolean(session.attention || session.pendingQuestion || faultText(session));
-    const columnsFor = (recent: number, prompt: Yours, sections = fields(columnWidth, recent, prompt)) => {
-      const part = (from: number, to: number) => trim(sections.lines.slice(from, to).map((field) => field.line));
-      const request = [
-        ...workspaceClosureLine(session, styles).map((line) => truncate(line, columnWidth)),
-        ...part(0, sections.workStart),
-        // The ERR field already states the error; guidance adds only what to do about it.
-        ...(workspace?.guidance ? wrapWords(workspace.guidance, measure, measure) : []),
-      ];
-      const work = part(sections.workStart, sections.saidStart);
-      const said = part(sections.saidStart, sections.lines.length);
-      const shared = !(columnCount === 3 && lead && work.length) || single;
-      const cells = single ? [stacked([request, work])] : shared ? [stacked([request, work]), said] : [request, work, said];
-      return { cells, tallest: Math.max(0, ...cells.map((lines) => lines.length)) };
-    };
-    // YOU, then RECENT, take only rows their column has spare, so what the card shows without them, SAID included, keeps
-    // its place: with them no column may grow past the card.
-    const without = columnsFor(0, false, single ? undefined : plain);
-    const fitted = fitSpareFields(session, without, columnsFor, ({ tallest }) => bodyRows === undefined || tallest <= bodyRows);
+    const fitted = fitCard(session, bodyRows ?? Infinity, Boolean(session.messageExpanded), (recent, yours, room, open = false) => {
+      const sections = detailFieldSections(session, cellWidth, styles, { ...options, recent, yours, room, open, alone: !single });
+      const head = [...around.closure, ...sections.head, ...around.guidance];
+      const cells = single ? [stackBlocks([head, sections.talk, sections.work], short)]
+        : three && head.length ? [head, sections.talk, sections.work] : [stackBlocks([head, sections.talk], short), sections.work];
+      return { cells, talk: cells.length === 3 ? 1 : 0, alone: !single, live: sections.live, said: sections.said, recent: sections.recent };
+    });
     const cells = fitted.cells
+      .map((lines) => lines.map((field) => field.line))
       .filter((lines) => lines.length)
       .map((lines) => lines.slice(Math.min(model.cardScrollOffset ?? 0, Math.max(0, lines.length - (bodyRows ?? lines.length)))));
     const height = bodyRows ?? Math.max(0, ...cells.map((lines) => lines.length));
     const body = Array.from({ length: height }, (_, row) =>
-      `${indent}${cells.map((lines, index) => index === cells.length - 1 ? truncate(lines[row] ?? "", inner - index * (columnWidth + 3)) : pad(lines[row] ?? "", columnWidth)).join(gap)}`.trimEnd());
+      `${indent}${cells.map((lines, index) => index === cells.length - 1 ? truncate(lines[row] ?? "", inner - index * (cellWidth + 3)) : pad(lines[row] ?? "", cellWidth)).join(gap)}`.trimEnd());
     const cardRows = [...[...top, ...body].map((line): CardRow => ({ line })), ...keyRows].slice(0, rows);
     // Beside the list the card drops its stripe; docked, it keeps it on every row.
     return card(short ? cardRows.map((row) => ({ ...row, line: `${cardStripe(head!.tone)}${sliceByColumn(pad(row.line, width), 1, width)}` })) : cardRows);
@@ -486,34 +520,33 @@ function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, r
   const archived = !child && session.section === "archived";
   const fieldOptions = { terminalWidth: model.width, now: model.now, short, replying: Boolean(panel) };
   const fieldCard = (full || archived) && !model.compactRows;
-  const sections = (recent: number, prompt: Yours) => fieldCard
-    ? detailFieldSections(session, inner, plated, { ...fieldOptions, recent, prompt, hideQuestion: panel?.kind === "answer" })
+  const sections = (recent: number, yours: Yours, room: number, open: boolean) => fieldCard
+    ? detailFieldSections(session, inner, plated, { ...fieldOptions, recent, yours, room, open, hideQuestion: panel?.kind === "answer" })
     // A child's field card already holds its request and receipt.
-    : child ? detailFieldSections(session, inner, plated, { ...fieldOptions, recent }) : undefined;
-  // The card without YOU and RECENT, then with what fits: they take only rows the card has spare after the rest, so
-  // nothing else scrolls away for them. Details lists exactly the calls RECENT leaves out.
-  const cardContent = (recent: number, prompt: Yours, fieldRows = sections(recent, prompt)) => {
-    // The card's own FROM names the original, so Details does not repeat it.
-    const blocks = workspace ? actionWorkspaceBlocks({ ...workspace, session: { ...workspace.session, forkedFrom: undefined } }, inner, model.now, plated, false, fieldRows?.recent ?? 0) : [];
-    const block = (...blockKeys: WorkspaceBlock["key"][]) => blocks.flatMap((candidate) => blockKeys.includes(candidate.key) ? candidate.rows.map(({ line }) => line) : []);
-    const body = [...workspaceClosureLine(session, styles), ...(fieldRows?.lines.map((field) => field.line) ?? []), ...[
-      ...(full || child || archived ? [] : [...block("request", "receipt", "task"), ...(panel ? [] : forkedFromLine(session, inner, plated).map((field) => field.line))]),
-      // A parent's ERR field already states the error; guidance adds only what to do about it.
-      ...(full || archived ? (workspace?.guidance ? wrapWords(workspace.guidance, inner, inner) : []) : block("guidance")),
-    ].map((line) => truncate(line, inner))];
-    // Details: the card above already shows the stepper or run, the count and DOING, so of the workflow block only its step line is new.
-    const details = workspace?.evidenceVisible ? [
-      ...blocks.flatMap((candidate) => candidate.key === "identity" ? candidate.rows.slice(1, -1) : candidate.key === "workflow" ? candidate.rows.slice(0, candidate.stepLines ?? 0) : candidate.key === "lifecycle" ? candidate.rows : []).map(({ line }) => line),
-      ...block("evidence"),
-    ].map((line) => truncate(line, inner)) : [];
-    return { body, details };
-  };
-  const without = cardContent(0, false);
-  const shown = rows === undefined ? undefined : rows - 1 - (head?.metadata ? 1 : 0) - (head ? Math.max(1, keyRows.length) : keyRows.length);
-  // Fitted to the card body, so the fields above Details, SAID included, stay whole; the calls RECENT shows leave LOG.
-  // Measured, not counted: a resting card with a message sets RECENT apart with a blank row.
-  const fitted = fitSpareFields(session, without, cardContent, ({ body }) => shown === undefined || body.length <= shown);
-  const { body, details } = fitted;
+    : child ? detailFieldSections(session, inner, plated, { ...fieldOptions, recent, yours, room, open }) : undefined;
+  // The card's own FROM names the original, so Details does not repeat it.
+  const blocksWith = (recent: number) => workspace ? actionWorkspaceBlocks({ ...workspace, session: { ...workspace.session, forkedFrom: undefined } }, inner, model.now, plated, false, recent) : [];
+  const linesOf = (blocks: WorkspaceBlock[], ...blockKeys: WorkspaceBlock["key"][]) => blocks.flatMap((candidate) => blockKeys.includes(candidate.key) ? candidate.rows.map(({ line }) => line) : []);
+  const fixed = blocksWith(0);
+  const plainLines = (lines: string[]): FieldLine[] => lines.map((line) => ({ line: truncate(line, inner), priority: 0 }));
+  const closure = plainLines(workspaceClosureLine(session, styles));
+  // A parent's ERROR field already states the error; guidance adds only what to do about it.
+  const guidance = plainLines(full || archived ? (workspace?.guidance ? wrapWords(workspace.guidance, inner, inner) : []) : linesOf(fixed, "guidance"));
+  const other = plainLines(full || child || archived ? [] : [...linesOf(fixed, "request", "receipt", "kept", "task"), ...(panel ? [] : forkedFromLine(session, inner, plated).map((field) => field.line))]);
+  const shown = rows === undefined || panel ? Infinity : Math.max(1, rows - 1 - (head?.metadata ? 1 : 0) - (head ? Math.max(1, keyRows.length) : keyRows.length));
+  const fitted = fitCard(session, shown, Boolean(session.messageExpanded) && !panel, (recent, yours, room, open = false) => {
+    const fields = sections(recent, yours, room, open);
+    const lines = fields ? stackBlocks([[...closure, ...fields.head, ...(child ? [] : guidance)], fields.talk, [...fields.work, ...(child ? guidance : [])]], fields.compact) : [...closure, ...other, ...guidance];
+    return { cells: [lines], talk: 0, alone: false, live: fields?.live ?? false, said: fields?.said ?? 0, recent: fields?.recent ?? 0 };
+  });
+  const body = fitted.cells[0]!.map((field) => field.line);
+  // Details: the card above already shows the stepper or run, the count and DOING, so of the workflow block only its step line is new.
+  // The calls RECENT shows leave LOG.
+  const blocks = blocksWith(fitted.recent);
+  const details = workspace?.evidenceVisible ? [
+    ...blocks.flatMap((candidate) => candidate.key === "identity" ? candidate.rows.slice(1, -1) : candidate.key === "workflow" ? candidate.rows.slice(0, candidate.stepLines ?? 0) : candidate.key === "lifecycle" ? candidate.rows : []).map(({ line }) => line),
+    ...linesOf(blocks, "evidence"),
+  ].map((line) => truncate(line, inner)) : [];
 
   if (!head) {
     // A subagent's card is its micro row with its fields under it, without a plate; its keys stay in view as it scrolls.
@@ -542,7 +575,7 @@ function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, r
   }
   // A rule sets the question or reply apart from the context kept above it.
   if (panel && context.length) {
-    const ruleHead = panel.kind === "answer" ? `${plated.dim(glyphs.horizontal.repeat(2))} ${plated.warning("ASK")} ` : "";
+    const ruleHead = panel.kind === "answer" ? `${plated.dim(glyphs.horizontal.repeat(2))} ${plated.warning(requestLabel("question"))} ` : "";
     context.push(`${ruleHead}${plated.dim(glyphs.horizontal.repeat(Math.max(0, inner - displayWidth(ruleHead))))}`);
   }
   const content = panel
@@ -1358,8 +1391,7 @@ function doneCheck(session: RenderSession, styles: LayoutStyles): string {
 function boardEvidence(session: RenderSession, styles: LayoutStyles): { label: string; glyph: string; text: string } | undefined {
   const { attention } = session;
   if (attention && !turnFailed(session)) {
-    const word = attention.kind === "ready" ? "READY" : attention.kind === "question" ? "ASKS" : "BLOCKED";
-    return { label: styles.warning(word), glyph: attentionGlyph(attention.kind, styles), text: plainAttentionText(outcomeHeadline(attention)) };
+    return { label: styles.warning(requestLabel(attention.kind)), glyph: attentionGlyph(attention.kind, styles), text: plainAttentionText(outcomeHeadline(attention)) };
   }
   return isFault(session)
     ? { label: styles.error("ERROR"), glyph: stateMark(session, styles), text: faultText(session) } : undefined;
@@ -1713,7 +1745,7 @@ interface WorkspaceRendered {
 }
 
 interface WorkspaceBlock extends WorkspaceRendered {
-  key: "identity" | "closure" | "request" | "receipt" | "task" | "workflow" | "guidance" | "lifecycle" | "actions" | "evidence";
+  key: "identity" | "closure" | "request" | "receipt" | "kept" | "task" | "workflow" | "guidance" | "lifecycle" | "actions" | "evidence";
   /** How many of the workflow block's leading lines Details adds; the card above shows the rest. */
   stepLines?: number;
 }
@@ -1799,6 +1831,8 @@ function actionWorkspaceBlocks(workspace: RenderWorkspace, width: number, now: n
     ...(attention.artifact ? [styles.muted(`${glyphs.artifact} ${truncateValue(attention.artifact, Math.max(1, width - 2), "start")}`)] : []),
   ] : []);
   const receipt = block("receipt", session.deliveryResult ? [receiptLine(session, width, styles)] : []);
+  const kept = block("kept", (session.kept ?? []).flatMap((text) => keptWords(text, width - FIELD_INDENT.length, pinned && workspace.evidenceVisible ? Infinity : 1))
+    .map((line, index) => `${index ? FIELD_INDENT : fieldLabel("KEPT", styles.muted)}${styles.text(line)}`));
   const taskText = workspaceTaskText(workspace);
   const task = block("task", taskText ? wrapWords(taskText, width, width).slice(0, width >= 40 ? 3 : 2) : []);
   // A child names its own workflow step when it runs one, else its owner's.
@@ -1820,10 +1854,10 @@ function actionWorkspaceBlocks(workspace: RenderWorkspace, width: number, now: n
   }) ?? [];
   const guidance = block("guidance", guidanceText ? wrapWords(guidanceText, width, width) : []);
   const lifecycle = block("lifecycle", lifecycleLines);
-  const hasBody = [closure, request, receipt, task, workflow, guidance, lifecycle].some((candidate) => candidate.rows.length > 0);
+  const hasBody = [closure, request, receipt, kept, task, workflow, guidance, lifecycle].some((candidate) => candidate.rows.length > 0);
   const actions = workspaceActionBlock(workspace, width, styles, block, hasBody);
   const evidence = block("evidence", workspaceEvidenceLines(workspace, width, now, styles, shownRecent));
-  return [identity, closure, request, receipt, task, workflow, guidance, lifecycle, actions, evidence];
+  return [identity, closure, request, receipt, kept, task, workflow, guidance, lifecycle, actions, evidence];
 }
 
 function renderActionWorkspace(workspace: RenderWorkspace, width: number, maxRows: number | undefined, now: number, styles: LayoutStyles, pinned = false): WorkspaceRendered {
@@ -1836,6 +1870,25 @@ function renderActionWorkspace(workspace: RenderWorkspace, width: number, maxRow
   const rowCount = blocks.reduce((sum, candidate) => sum + candidate.rows.length, 0);
   if (maxRows !== undefined && rowCount > maxRows) return compactActionWorkspace(workspace, blocks, maxRows, width, pinned);
   return { rows: blocks.flatMap((candidate) => candidate.rows) };
+}
+
+/** One kept text on at most `rows` rows, cut on the last. */
+function keptWords({ label, text }: KeptText, width: number, rows: number): string[] {
+  const words = wrapWords(`${label} ${glyphs.pendingStep} ${plainAttentionText(text)}`, width, width);
+  return words.length > rows ? [...words.slice(0, rows - 1), truncate(words.slice(rows - 1).join(" "), width)] : words;
+}
+
+/** KEPT: folded with the message, and what can be done with it. */
+function keptLines(session: RenderSession, width: number, styles: LayoutStyles, options: DetailFieldOptions, compact: boolean): FieldLine[] {
+  if (!session.kept) return [];
+  const all = session.kept.flatMap((text) => keptWords(text, Math.min(width, PROSE_MEASURE), Infinity));
+  const cap = options.open ? all.length : compact ? 1 : KEPT_LINES;
+  const left = all.length > cap + (compact ? 0 : 1) ? all.length - cap : 0;
+  const shown = left ? all.slice(0, cap) : all;
+  if (left && compact) shown[0] = truncate(all.slice(0, 2).join(" "), Math.min(width, PROSE_MEASURE));
+  // The panel owns the keys while it is open.
+  const hint = options.replying || compact && !options.open ? [] : [styles.muted([left && `${glyphs.ellipsis} ${left} more ${left === 1 ? "line" : "lines"} ${glyphs.pendingStep} C`, ": Put in reply or clear"].filter(Boolean).join(` ${glyphs.pendingStep} `))];
+  return fieldLines("KEPT", styles.muted, [...shown.map(styles.text), ...hint], [1]);
 }
 
 function prefixedWorkspaceText(prefix: string, value: string, width: number): string[] {
@@ -1923,7 +1976,7 @@ function compactActionWorkspace(workspace: RenderWorkspace, blocks: WorkspaceBlo
   const reserveEvidence = evidenceFacts.length && maxRows >= 3 ? 1 : 0;
   let budget = Math.max(0, maxRows - 1 - closure.length - reservePrimary - reserveEvidence);
   const identityDetails = identity.slice(1, -1);
-  const bodyDetails = blocks.filter((candidate) => ["request", "receipt", "task", "workflow", "guidance", "lifecycle"].includes(candidate.key))
+  const bodyDetails = blocks.filter((candidate) => ["request", "receipt", "kept", "task", "workflow", "guidance", "lifecycle"].includes(candidate.key))
     .flatMap((candidate) => candidate.rows);
   const optionalContent = pinned ? [...identityDetails, ...bodyDetails] : [...bodyDetails, ...identityDetails];
   const content = optionalContent.slice(0, budget);
@@ -2395,10 +2448,11 @@ function fieldIcon(label: string): string {
 }
 const TASK_METER_CELLS = 8;
 
-type FieldLine = { line: string; priority: number; runLine?: true };
+/** `now`: the live call's first row. */
+type FieldLine = { line: string; priority: number; runLine?: true; now?: true };
 
 function requestLabel(kind: NonNullable<RenderSession["attention"]>["kind"]): string {
-  return kind === "ready" ? "RDY" : kind === "question" ? "ASK" : "BLK";
+  return kind === "ready" ? "READY" : kind === "question" ? "ASKS" : "BLOCKED";
 }
 
 /** Producer labels can be wider than the column; they keep one space before the value instead of throwing. */
@@ -2602,7 +2656,6 @@ function actionRow(action: SessionAction, now: number, width: number, styles: La
 const ACTION_TOOL_WIDTH = 8;
 const ACTION_AGE_WIDTH = 3;
 const PROSE_MEASURE = 76;
-const SAID_LINES_REPLYING = 4;
 
 /** Single-line subagents keep the step short beside their name. */
 function subagentStep(session: RenderSession, styles: LayoutStyles): string {
@@ -2681,7 +2734,7 @@ function runCardLines(session: RenderSession, width: number, styles: LayoutStyle
   const position: FieldLine[] = [{ line: `${fieldLabel("RUN", styles.muted)}${truncate(tail, room)}`, priority: 1 }];
   const blocked = run.tickets.filter((ticket) => ticket.blocker);
   // The blocker is the point: a long id gives way from its start first.
-  const tickets: FieldLine[] = blocked.map((ticket, index) => ({ line: `${index ? FIELD_INDENT : fieldLabel("BLOCKED", styles.warning)}${truncate(`${styles.warning(truncateValue(ticket.short, Math.max(4, Math.floor(room / 3)), "start"))} ${styles.text(plainAttentionText(ticket.blocker!))}`, room)}`, priority: 0 }));
+  const tickets: FieldLine[] = blocked.map((ticket, index) => ({ line: `${index ? FIELD_INDENT : fieldLabel("STUCK", styles.warning)}${truncate(`${styles.warning(truncateValue(ticket.short, Math.max(4, Math.floor(room / 3)), "start"))} ${styles.text(plainAttentionText(ticket.blocker!))}`, room)}`, priority: 0 }));
   const stepLabel = (ticket: RunTicketView) => ticket.kind === "done" ? "Done" : ticket.kind === "queued" ? "Queued"
     : ticket.kind === "parked" ? "Parked" : ticket.kind === "failed" ? "Failed" : ticket.step ?? "Running";
   // Reserve the mark, id, state and elapsed time before fitting titles. Runner activity uses spare room.
@@ -2832,10 +2885,14 @@ interface DetailFieldOptions {
   hideQuestion?: boolean;
   /** An Answer or Reply panel is open: keep what the agent asked and said, drop position and activity. */
   replying?: boolean;
-  /** Rows the message may take, in place of its fixed fold: a column with rows to spare shows more of it. */
-  saidRows?: number;
-  /** Show your latest prompt as YOU, then the waiting messages; the card asks for them only when it has the rows. */
-  prompt?: Yours;
+  /** Rows the message may take, its age and fold rows included; none at 0, no limit when absent. */
+  room?: number;
+  /** The message has a column of its own, or shares it with the request only: its rows are the only limit. */
+  alone?: boolean;
+  /** `C` opened the message: all of it shows. */
+  open?: boolean;
+  /** Your latest prompt as YOU, and the waiting messages; the card asks for them only when it has the rows. */
+  yours?: Yours;
   /** Finished calls RECENT may show under NOW, 0 to `RECENT_CALLS`; the card picks how many fit. */
   recent?: number;
 }
@@ -2846,7 +2903,10 @@ const PROMPT_LINES = 2;
 /** Finished calls the card shows under NOW at most; Details lists the rest. */
 const RECENT_CALLS = 3;
 
-const SAID_LINES = 14;
+/** Text lines a message shows in the work's column: at rest, and while the agent works or a panel is open. */
+const MESSAGE_LINES = 14;
+const MESSAGE_LINES_WORKING = 4;
+const KEPT_LINES = 4;
 
 const HELPER_TASK_LINES = 4;
 const HELPER_ENDS = { finished: "Finished", failed: "Failed", stopped: "Stopped" } as const;
@@ -2865,23 +2925,79 @@ function helperFields(session: RenderSession, width: number, styles: LayoutStyle
     return text ? fieldLines(label, styles.muted, [truncate(plainAttentionText(text), width)], [priority]) : [];
   };
   return { task: fieldLines("TASK", styles.muted, shown.map(styles.text), [1]), run: field("RUN", run, 1),
-    facts: [...field("FOR", [parent], 2), ...field("AGENT", who, 2), ...field("USED", used, 3), ...field("IN", [repoName, session.worktreeBranch], 3)] };
+    facts: [...field("FOR", [parent], 2), ...field("WHO", who, 2), ...field("USED", used, 3), ...field("IN", [repoName, session.worktreeBranch], 3)] };
 }
 
 function forkedFromLine(session: RenderSession, width: number, styles: LayoutStyles): FieldLine[] {
   return session.forkedFrom ? fieldLines("FROM", styles.muted, [styles.muted(truncate(plainAttentionText(session.forkedFrom), Math.max(1, width - FIELD_INDENT.length)))], [3]) : [];
 }
 
+/** Blocks under each other, set apart by a blank row where the card has room for them. */
+function stackBlocks(blocks: FieldLine[][], compact: boolean): FieldLine[] {
+  return blocks.filter((block) => block.length).flatMap((block, index) => index && !compact ? [{ line: "", priority: 4 }, ...block] : block);
+}
+
+/** Markdown whose first line is no plain sentence, so nothing may stand before it. */
+const BLOCK_START = /^\s*(?:#{1,6}\s|[-*+]\s|\d+[.)]\s|>|\||```|~~~)|^ {4}|^[^\n]*\n\s*(?:=+|-+|[\s|:-]*\|[\s|:-]*)\s*(?:\n|$)/u;
+
+/** The agent's message as AGENT: its age leads the first line, or takes its own over a heading, list, quote, table or code. */
+function messageLines(session: RenderSession, { text, at }: { text: string; at?: number }, width: number, styles: LayoutStyles, options: DetailFieldOptions, cap: number): FieldLine[] {
+  const room = options.open ? Infinity : options.room ?? Infinity;
+  if (room < 1) return [];
+  const age = at === undefined ? "" : agoLabel(options.now - at);
+  const lead = `${age} ${glyphs.pendingStep} `;
+  const measure = Math.min(width, PROSE_MEASURE);
+  const drawn = (source: string) => renderMarkdown(source, measure, styles.theme, true)
+    .filter((line, index, all) => stripAnsi(line).trim() || stripAnsi(all[index - 1] ?? "").trim())
+    // Markdown pads its lines to the full width.
+    .map((line) => line.replace(/ +((?:\x1b\[[\d;]*m)*)$/u, "$1"));
+  const led = age && !BLOCK_START.test(text) ? drawn(lead + text.trimStart()) : undefined;
+  const inline = led !== undefined && stripAnsi(led[0]!).startsWith(lead);
+  const said = inline ? [`${styles.muted(lead)}${sliceByColumn(led![0]!, displayWidth(lead), measure)}`, ...led!.slice(1)] : drawn(text);
+  while (said.length && !stripAnsi(said.at(-1)!).trim()) said.pop();
+  // The start of a Markdown block draws no row yet.
+  if (!said.length) return [];
+  const ageRow = age && !inline && room > 1 ? [styles.muted(age)] : [];
+  const rows = room - ageRow.length;
+  const isText = (line: string) => Boolean(stripAnsi(line).trim());
+  // Paragraph breaks do not count towards the fold, and one line more than it is shown rather than counted.
+  const total = said.filter(isText).length;
+  const all = options.open || said.length <= rows && (total <= cap || total === cap + 1 && cap > 1);
+  let shown = said;
+  if (!all && (rows < 2 || cap === 1)) {
+    const first = said[0]!;
+    shown = [`${displayWidth(first) < measure ? first : sliceByColumn(first, 0, measure - 1)}${styles.muted(glyphs.ellipsis)}`];
+  } else if (!all) {
+    let texts = 0;
+    const past = said.findIndex((line) => isText(line) && ++texts > cap);
+    shown = said.slice(0, Math.min(past < 0 ? said.length : past, rows - 1));
+    while (shown.length && !isText(shown.at(-1)!)) shown.pop();
+    // The panel owns the keys while it is open, so the fold names no key there.
+    const left = said.slice(shown.length).filter(isText).length;
+    shown.push(styles.muted(`${glyphs.ellipsis} ${left} more ${left === 1 ? "line" : "lines"}${options.replying ? "" : ` ${glyphs.pendingStep} ${session.helper ? "c Read all" : "C Full message"}`}`));
+  } else {
+    // Still being written: a quiet cursor after the last word, where the row has a cell for it.
+    if (session.writing && displayWidth(said.at(-1)!) < measure) shown = [...said.slice(0, -1), `${said.at(-1)}${styles.muted(glyphs.cursor)}`];
+    if (options.open) shown = [...shown, styles.muted(`C Fold ${glyphs.pendingStep} c Conversation`)];
+  }
+  return fieldLines("AGENT", styles.muted, [...ageRow, ...shown], [3]);
+}
+
 /**
- * The selected session's fields in fixed order: the request (ASK/RDY/BLK) or ERR, GOAL without ticket copy, YOU,
- * WHERE, FROM on a fork, the stepper named after the workflow step, the lens DOING,
- * the lens list, the live NOW tool call, SUB, then SAID, the agent's latest message
- * (EARLIER when you wrote after it). Below the roster a
- * card with a stepper shows WHERE after NOW, and a run's card FROM after its tickets. A label appears only with a value. Returns the fields with where the
- * work (from WHERE) and the message (SAID) start, so a wide card can set each in its own column.
+ * `head`: the request (READY/ASKS/BLOCKED), the receipt, ERROR or TURN, the ticket line or GOAL. `talk`: YOU and the
+ * agent's latest message as AGENT, which stands above YOU when you wrote after it. `work`: where it stands and what it does.
+ * `said` is how many rows the message takes, `live` that the agent works.
  */
-function detailFieldSections(session: RenderSession, width: number, styles: LayoutStyles, options: DetailFieldOptions): { lines: FieldLine[]; workStart: number; saidStart: number; recent: number } {
+interface CardBlocks { head: FieldLine[]; talk: FieldLine[]; work: FieldLine[]; said: number; live: boolean; compact: boolean; recent: number }
+
+/**
+ * The selected session's fields. A label appears only with a value. The work is WHERE, FROM on a fork, the stepper named
+ * after the workflow step, the lens DOING, the lens list, the live NOW tool call, RECENT, SUB and QUEUED. Below the roster a
+ * card with a stepper shows WHERE after NOW, and a run's card FROM after its tickets.
+ */
+function detailFieldSections(session: RenderSession, width: number, styles: LayoutStyles, options: DetailFieldOptions): CardBlocks {
   const lines: FieldLine[] = [];
+  const compact = Boolean(options.short) || options.terminalWidth < WIDE_FLEET_MIN_WIDTH;
   const valueWidth = Math.max(4, width - FIELD_INDENT.length);
   // Sentences wrap at a reading measure; a wide pane does not stretch them edge to edge.
   const proseWidth = Math.min(valueWidth, PROSE_MEASURE);
@@ -2905,47 +3021,34 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   const lastOutcome = previousReady && (session.lastMessage || latest!.text !== previousReady.text || previousReady.title) ? plainAttentionText(outcomeHeadline(previousReady)) : undefined;
   if (lastOutcome) lines.push(...fieldLines("LAST", styles.muted, wrapWords(lastOutcome, proseWidth, proseWidth).map(styles.text), [0]));
   if (session.deliveryResult) lines.push({ line: receiptLine(session, width, styles), priority: 0 });
+  lines.push(...keptLines(session, valueWidth, styles, options, compact));
   const helper = session.helper;
   const error = faultText(session) || (helper?.ended === "failed" ? plainAttentionText(session.error ?? "") : "");
-  if (error) lines.push(...fieldLines("ERR", styles.error, wrapWords(error, proseWidth, proseWidth).map(styles.text), [0]));
+  if (error) lines.push(...fieldLines("ERROR", styles.error, wrapWords(error, proseWidth, proseWidth).map(styles.text), [0]));
   else if (session.turnEnd) lines.push(...fieldLines("TURN", styles.muted, wrapWords(turnEndLine(session.turnEnd), proseWidth, proseWidth).map(styles.text), [0]));
   const summary = session.kind === "subagent" ? undefined : session.ticketSubtitle ?? session.ticketDescription;
   if (summary) lines.push(...wrapWords(plainAttentionText(summary), Math.min(width, PROSE_MEASURE), Math.min(width, PROSE_MEASURE)).map((line) => ({ line: styles.muted(line), priority: 2 })));
-  const compact = options.short || options.terminalWidth < WIDE_FLEET_MIN_WIDTH;
-  // The side pane has rows to spare: a blank row separates request, position, activity, progress and message.
-  const group = () => { if (!compact && lines.length && lines.at(-1)!.line !== "") lines.push({ line: "", priority: 4 }); };
-  group();
   const goal = session.progress?.goal;
-  if (!options.replying && !session.ticketSubtitle && !session.ticketDescription && goal) {
-    lines.push(...fieldLines("GOAL", styles.muted, wrapWords(plainAttentionText(goal), proseWidth, proseWidth).map(styles.text), [2]));
-  }
-  const own = helper && helperFields(session, proseWidth, styles);
-  // The short dock shows its first rows only: there a working subagent leads with what it does.
-  const helperLast = compact && session.displayStatus === "running";
-  if (own && compact && !helperLast) lines.push(...own.task, ...own.run, ...own.facts);
-  const beforePrompt = lines.length;
-  const prompt = options.prompt && !options.replying ? session.lastPrompt : undefined;
+  const goalLines = !options.replying && !session.ticketSubtitle && !session.ticketDescription && goal
+    ? fieldLines("GOAL", styles.muted, wrapWords(plainAttentionText(goal), proseWidth, proseWidth).map(styles.text), [2]) : [];
+  const head = stackBlocks([lines.splice(0), goalLines], compact);
+  const live = session.displayStatus === "running";
+  const message = latest?.text !== lastOutcome && latest?.text !== request?.text ? latest : undefined;
+  const cap = options.replying ? MESSAGE_LINES_WORKING : options.alone ? Infinity : live ? compact ? 1 : MESSAGE_LINES_WORKING : MESSAGE_LINES;
+  const said = message ? messageLines(session, message, valueWidth, styles, options, cap) : [];
   const beside = [session.title, goal, session.ticketSubtitle, session.ticketDescription, request?.text, attention?.title, attention?.recommendation, question?.question, lastOutcome, lensOf(session)?.doing];
-  if (prompt && !repeatsText(prompt, beside)) {
+  const prompt = session.lastPrompt;
+  const you: FieldLine[] = [];
+  // Under an older message your prompt always shows: the order says who wrote last.
+  if (prompt && options.yours !== "none" && (message?.earlier || options.yours && !options.replying && !repeatsText(prompt, beside))) {
     const age = session.lastPromptAt === undefined ? "" : `${agoLabel(options.now - session.lastPromptAt)} ${glyphs.pendingStep} `;
     const words = wrapWords(plainAttentionText(prompt), Math.max(1, proseWidth - displayWidth(age)), proseWidth);
     const shown = words.length > PROMPT_LINES ? [...words.slice(0, PROMPT_LINES - 1), truncate(words.slice(PROMPT_LINES - 1).join(" "), proseWidth)] : words;
-    lines.push(...fieldLines("YOU", styles.muted, shown.map((line, index) => `${index ? "" : styles.muted(age)}${styles.text(line)}`), [3]));
+    you.push(...fieldLines("YOU", styles.muted, shown.map((line, index) => `${index ? "" : styles.muted(age)}${styles.text(line)}`), [3]));
   }
-  if (options.prompt === "queued" && !options.replying) {
-    const { lines: waiting, rest } = queuedLines(session.queued, [...beside, prompt]);
-    const count = queuedRest(waiting.length, rest);
-    const rows = waiting.map((message) => {
-      const when = `  ${QUEUED_WHEN[message.delivery]}`;
-      const room = proseWidth - displayWidth(when);
-      const text = plainAttentionText(message.text);
-      return room >= Math.min(TITLE_MIN, displayWidth(text)) ? `${styles.text(truncate(text, room))}${styles.muted(when)}` : styles.text(truncate(text, proseWidth));
-    });
-    if (count) rows.push(styles.muted(count));
-    if (rows.length) lines.push(...fieldLines("QUEUED", styles.muted, rows, [3]));
-  }
-  const workStart = lines.length;
-  const promptRows = workStart - beforePrompt;
+  const talk = message?.earlier ? [...said, ...you] : [...you, ...said];
+  // A blank row separates position, list and activity where the card has rows to spare.
+  const group = () => { if (!compact && lines.length && lines.at(-1)!.line !== "") lines.push({ line: "", priority: 4 }); };
   // Position first: the workflow rail, then the nodes inside the current step. The short dock shows its
   // first rows only, and the stepper already names the step, so there the rail follows the live call.
   const runCard = session.run && !options.replying ? runCardLines(session, width, styles) : undefined;
@@ -2970,20 +3073,14 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   const current = session.displayStatus === "running" && !runCard && !compacting ? session.activity?.current : undefined;
   const waiting = options.replying || runCard || question ? undefined : session.waiting;
   const now = waiting ? [styles.text(`Waiting for ${plainAttentionText(waitedFor(waiting))}`)] : options.replying || !current ? [] : [actionRow(current, options.now, valueWidth, styles, styles.text)];
-  const live = session.displayStatus === "running";
   // Between tool calls a running agent waits for the model; the card says so instead of looking idle.
   const waitingForModel = !options.replying && !runCard && !now.length && session.displayStatus === "running" && session.kind !== "subagent";
   if (compacting && !options.replying) now.push(styles.text(`Compacting${glyphs.ellipsis}`));
   else if (waitingForModel) now.push(styles.text(session.writing ? `Writing${glyphs.ellipsis}` : "waiting for the model"));
-  if (now.length) lines.push(...fieldLines("NOW", waiting ? styles.muted : styles.live, now, [2]));
-  if (own && helperLast) lines.push(...own.task, ...own.run, ...own.facts);
-  // The newest finished calls, muted and aged, never in the live tone. A request or a run keeps them in Details, as the web does.
-  const recent = options.replying || runCard || attention || question ? [] : (session.activity?.recent ?? []).slice(0, options.recent ?? 0);
-  const recentLines = recent.length ? fieldLines("RECENT", styles.muted, recent.map((action) => actionRow(action, options.now, valueWidth, styles, styles.muted)), [3]) : [];
-  const message = latest?.text !== lastOutcome && latest?.text !== request?.text ? latest?.text : undefined;
-  // At rest the message is the turn's answer: the calls that led to it follow it, never sit above it.
-  const recentAfterSaid = !live && Boolean(message) && !helper;
-  if (!recentAfterSaid) lines.push(...recentLines);
+  lines.push(...fieldLines("NOW", waiting ? styles.muted : styles.live, now, [2]).map((field, index) => index ? field : { ...field, now: true as const }));
+  // The newest finished calls, muted and aged, never in the live tone. A question, a blocker or a run keeps them in Details.
+  const recent = options.replying || runCard || question || attention && attention.kind !== "ready" ? [] : (session.activity?.recent ?? []).slice(0, options.recent ?? 0);
+  if (recent.length) lines.push(...fieldLines("RECENT", styles.muted, recent.map((action) => actionRow(action, options.now, valueWidth, styles, styles.muted)), [3]));
   if (where && railLast) lines.push({ line: where, priority: 3 });
   if (fromLast) lines.push(...from);
   // A collapsed tree is doing whatever its running subagents are doing; an expanded tree lists them.
@@ -2995,63 +3092,46 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
       .filter(Boolean).join(styles.muted(` ${glyphs.pendingStep} `)), valueWidth)] : [];
   if (session.helperSplit && !options.replying) subs.push(styles.text(truncate(session.helperSplit, valueWidth)));
   if (subs.length) lines.push(...fieldLines("SUB", styles.muted, subs, [3]));
-  group();
-  const saidStart = lines.length;
-  if (message) {
-    // The side pane sets the message apart under its own rule, from the label column, with its emphasis kept.
-    const ruled = !compact;
-    const label = latest!.earlier ? "EARLIER" : "SAID";
-    const age = latest!.at === undefined ? "" : agoLabel(options.now - latest!.at);
-    const said = renderMarkdown(message, ruled ? Math.min(width, PROSE_MEASURE + FIELD_INDENT.length) : valueWidth, styles.theme, true).filter((line, index, all) => stripAnsi(line).trim() || stripAnsi(all[index - 1] ?? "").trim());
-    // Collapsed, the cap counts text lines only, so paragraph breaks do not halve it.
-    let textLines = 0;
-    // Beside an open question or reply the message is context: a few lines, so the editor leads.
-    const cap = options.replying ? SAID_LINES_REPLYING : SAID_LINES;
-    const cut = session.messageExpanded && !options.replying ? said.length
-      // A row budget counts every line and keeps one row for the fold.
-      : options.saidRows !== undefined ? (said.length + 1 > options.saidRows ? Math.max(1, options.saidRows - 2) : -1)
-      : said.findIndex((line) => stripAnsi(line).trim() && ++textLines > cap);
-    const shown = cut < 0 ? said : said.slice(0, cut);
-    while (shown.length && !stripAnsi(shown.at(-1)!).trim()) shown.pop();
-    // Still being written: a quiet cursor after the last word, where the row has a cell for it.
-    if (session.writing && shown.length && shown.length === said.length) {
-      // Markdown pads its lines to the full width.
-      const end = shown.at(-1)!.replace(/ +((?:\x1b\[[\d;]*m)*)$/u, "$1");
-      if (displayWidth(end) < valueWidth) shown[shown.length - 1] = `${end}${styles.muted(glyphs.cursor)}`;
-    }
-    // The panel owns the keys while it is open, so the fold names no key there.
-    if (shown.length < said.length) shown.push(styles.muted(`${glyphs.ellipsis} ${said.length - shown.length} more lines${options.replying ? "" : ` ${glyphs.pendingStep} ${helper ? "c Read all" : "C Full message"}`}`));
-    else if (session.messageExpanded) shown.push(styles.muted(`C Fold ${glyphs.pendingStep} c Conversation`));
-    if (ruled) {
-      const head = `${styles.dim(glyphs.horizontal.repeat(2))} ${styles.muted(`${fieldIcon(label)}${label}${age && ` ${glyphs.pendingStep} ${age}`}`)} `;
-      lines.push({ line: `${head}${styles.dim(glyphs.horizontal.repeat(Math.max(0, width - displayWidth(head))))}`, priority: 3 }, ...shown.map((line) => ({ line, priority: 3 })));
-    } else {
-      // At the end of the first line, else on a line of its own.
-      const first = (shown[0] ?? "").replace(/ +((?:\x1b\[[\d;]*m)*)$/u, "$1");
-      const room = age && displayWidth(first) + 2 + displayWidth(age) <= valueWidth;
-      lines.push(...fieldLines(label, styles.muted, !age ? shown : room ? [`${first}  ${styles.muted(age)}`, ...shown.slice(1)] : [styles.muted(age), ...shown], [3]));
-    }
+  if (options.yours === "queued" && !options.replying) {
+    const { lines: queued, rest } = queuedLines(session.queued, [...beside, prompt]);
+    const count = queuedRest(queued.length, rest);
+    const rows = queued.map((message) => {
+      const when = `  ${QUEUED_WHEN[message.delivery]}`;
+      const room = proseWidth - displayWidth(when);
+      const text = plainAttentionText(message.text);
+      return room >= Math.min(TITLE_MIN, displayWidth(text)) ? `${styles.text(truncate(text, room))}${styles.muted(when)}` : styles.text(truncate(text, proseWidth));
+    });
+    if (count) rows.push(styles.muted(count));
+    lines.push(...fieldLines("QUEUED", styles.muted, rows, [3]));
   }
-  if (recentAfterSaid && recentLines.length) lines.push(...(compact ? [] : [{ line: "", priority: 4 }]), ...recentLines);
   while (lines.at(-1)?.line === "") lines.pop();
-  if (own && !compact) {
+  const blocks = { talk, said: said.length, live, compact, recent: recent.length };
+  if (helper) {
+    const own = helperFields(session, proseWidth, styles);
     // The helper page's order: what it was asked, its latest words, what it does now, its facts. One that ended leads with
-    // its answer, or first with how it ended when that was not by finishing.
-    const broken = helper!.ended === "failed" || helper!.ended === "stopped";
-    const [head, work, said] = [lines.slice(0, workStart), lines.slice(workStart, saidStart), lines.slice(saidStart)];
-    const facts = broken ? own.facts : [...own.run, ...own.facts];
-    const blocks = helper!.ended ? [[...head.filter(({ line }) => line), ...(broken ? own.run : [])], said, own.task, work, facts] : [head, own.task, said, work, facts];
-    const ordered = blocks.map((block) => block.filter(({ line }, index) => line || index && index < block.length - 1)).filter((block) => block.length)
-      .flatMap((block, index) => index ? [{ line: "", priority: 4 }, ...block] : block);
-    return { lines: ordered, workStart: ordered.length, saidStart: ordered.length, recent: recent.length };
+    // its answer, or first with how it ended when that was not by finishing. The short dock shows its first rows only:
+    // there a working one leads with what it says and does.
+    if (helper.ended) {
+      const broken = helper.ended === "failed" || helper.ended === "stopped";
+      return { ...blocks, head: broken ? [...head, ...own.run] : head, work: stackBlocks([own.task, lines, broken ? own.facts : [...own.run, ...own.facts]], compact) };
+    }
+    const facts = [...own.run, ...own.facts];
+    return compact && live ? { ...blocks, head, work: [...lines, ...own.task, ...facts] }
+      : { ...blocks, head: stackBlocks([head, own.task], compact), work: stackBlocks([lines, facts], compact) };
   }
   // A card with nothing to report says so, with how long the session has been quiet; where it came from is no report.
-  if (!session.closure && lines.length === from.length + promptRows && !options.replying && session.kind !== "subagent") {
+  if (!session.closure && !head.length && !message && !lines.some((field) => !from.includes(field)) && !options.replying && session.kind !== "subagent") {
+    if (session.start && !from.length && session.displayStatus !== "stopped") {
+      const { folders, branch } = session.start;
+      const field = (label: string, values: string[], mode?: "start") => fieldLines(label, styles.muted, values.map((value) => styles.text(truncateValue(plainAttentionText(value), valueWidth, mode))), [2]);
+      return { ...blocks, work: [], head: [{ line: styles.strong("Ready for its first message"), priority: 1 },
+        ...field(folders.length > 1 ? "FOLDERS" : "FOLDER", folders, "start"), ...(branch ? field("BRANCH", [branch]) : []),
+        ...(session.model ? field("MODEL", [[modelBadge(session.model), session.model.thinking].filter(Boolean).join(" ")]) : [])] };
+    }
     const quiet = `${session.displayStatus === "stopped" ? "Stopped" : "Idle"}${session.activityAge && session.activityAge !== "now" ? ` ${session.activityAge}` : ""}`;
-    lines.unshift({ line: styles.muted(`${quiet} ${glyphs.pendingStep} nothing reported yet`), priority: 3 });
-    return { lines, workStart: lines.length, saidStart: lines.length, recent: 0 };
+    return { ...blocks, head: [{ line: styles.muted(`${quiet} ${glyphs.pendingStep} nothing reported yet`), priority: 3 }], work: lines };
   }
-  return { lines, workStart: Math.min(workStart, lines.length), saidStart: Math.min(saidStart, lines.length), recent: recent.length };
+  return { ...blocks, head, work: lines };
 }
 
 function renderSessionRow(session: RenderSession, width: number, styles: LayoutStyles, options: SessionRowOptions): string {
