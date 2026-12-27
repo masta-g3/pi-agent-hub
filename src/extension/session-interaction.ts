@@ -8,7 +8,7 @@ import { queuedLabel, QUEUED_MAX, type QueuedMessages } from "../core/prompt.js"
 import { isErrno, isObject } from "../core/atomic-json.js";
 import { effectiveDashboardShortcuts } from "../core/config.js";
 import { supportsHistoricalFork, forkPublisher, type ForkSdk, type Source } from "./historical-fork.js";
-import { conversationPicture, conversationText, conversationToken, cutText, firstTask, ITEM_BYTES, lastAssistantText, liveText, lastPrompt, questionCallArguments, readConversation, toolDetail, type ConversationRead } from "../core/conversation.js";
+import { conversationPicture, conversationText, conversationToken, cutText, firstTask, ITEM_BYTES, lastAssistantText, liveText, lastPrompt, questionCallArguments, readConversation, toolDetail, type ConversationRead, type ToolSoFar } from "../core/conversation.js";
 import { conversationNotice } from "../core/turn.js";
 import type { TurnEnd } from "../core/types.js";
 import { captionError, HELD_IDLE, LAST_MESSAGE_CHARS, RETURNED_BYTES_MAX, RETURNED_CHANGED, RETURNED_MOVED, RETURNED_UNKNOWN, SKILL_DESCRIPTION_CHARS, SKILL_LIST_MAX, SKILL_NAME, OPTION_PREVIEW_BYTE_CAP, INTERACTION_BYTE_CAP, INTERACTION_TIMEOUT_MS, DELIVERY_UNCONFIRMED, IMAGE_FRAME_CAP, IMAGE_FRAME_PREFIX, IMAGES_UNAVAILABLE, interactionSocketPath, probeSocket, isWriteRequest, parseInteractionRequest, parsePendingQuestions, responseCap, sameInteractionTarget, sessionModels, thinkingLevels, type ForkDelivery, type InteractionRequest, type InteractionResponse, type InteractionResult, type InteractionTarget, type MessageDelivery, type ReplyImage, type PendingQuestion, type PiModelInfo, type SessionInteractionState, type SessionSkill, type ReturnedOffer, type StopResult, type ThinkingLevelName } from "../core/session-interaction.js";
@@ -36,6 +36,8 @@ export interface InteractionAdapter {
   writing?(): unknown;
   /** How long a tool call ran, by Pi's call id, when this extension saw it run. */
   toolMs?(toolCallId: string): number | undefined;
+  /** A call of the current step, by Pi's call id: its start while it runs, then its time until Pi records the step's results. */
+  toolSoFar?(toolCallId: string): ToolSoFar | undefined;
   /** Messages waiting in Pi's queue, in the order Pi takes them; a parent's bridge only. */
   queued?(): readonly WaitingMessage[];
   /** Messages sent from Hub that Pi has not taken yet; a parent's bridge only. */
@@ -282,7 +284,7 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       if (request.branchId !== undefined && request.branchId !== branchId) throw new Error("Conversation branch changed");
       const branch = [...adapter.getBranch()];
       checkRequest();
-      const page = readConversation(branch, { forks, notice: adapter.readOnly ? undefined : conversationNotice(adapter.turnEnd?.()), branchId: generation, before: request.before, limit: request.limit, ...(request.tools ? { tools: true, cwd: adapter.cwd, toolMs: adapter.toolMs } : {}), ...(request.live ? { live: true } : {}) });
+      const page = readConversation(branch, { forks, notice: adapter.readOnly ? undefined : conversationNotice(adapter.turnEnd?.()), branchId: generation, before: request.before, limit: request.limit, ...(request.tools ? { tools: true, cwd: adapter.cwd, toolMs: adapter.toolMs, toolSoFar: adapter.toolSoFar } : {}), ...(request.live ? { live: true } : {}) });
       // The reader already holds this newest page: answer without the items, so nothing large is serialised.
       const result: ConversationRead = request.since === conversationToken(page) ? { branchId: page.branchId, revision: page.revision, unchanged: true } : page;
       const live = request.live && request.before === undefined ? liveText(branch, adapter.writing?.()) : undefined;

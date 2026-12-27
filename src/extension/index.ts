@@ -135,6 +135,8 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   let eventAt: number | undefined;
   /** How long each recent call ran, by Pi's call id, for the conversation's tool lines. */
   const toolMs = new Map<string, number>();
+  /** The same for the step's own calls, until its end: Pi records the results of calls that ran together when the last one ends, and an id can repeat later. */
+  const ended = new Map<string, number>();
   /** The assistant message Pi writes, or wrote last: a reference only, for the bridge's live text. Never in the heartbeat or on disk. */
   let writing: unknown;
   /** Messages waiting in Pi's queue, for the bridge. Never in the heartbeat or on disk. */
@@ -365,7 +367,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
           ? await runningForkSdk(ctx.sessionManager).catch(() => undefined) : undefined;
         if (!active()) return;
         const start = (dependencies.startInteraction ?? startSessionInteraction)({
-          managedId, piSessionId, events: pi.events, readOnly: child, cwd: piCtx.cwd, toolMs: (id) => toolMs.get(id), writing: () => writing, held,
+          managedId, piSessionId, events: pi.events, readOnly: child, cwd: piCtx.cwd, toolMs: (id) => toolMs.get(id), toolSoFar: (id) => { const at = running.get(id)?.at, ms = ended.get(id); return at !== undefined ? { at } : ms !== undefined ? { ms } : undefined; }, writing: () => writing, held,
           queued: () => {
             const all = [...queue.list(), ...held.list().map(({ id, text, delivery, images }) => ({ id, text, delivery, images: images.length }))];
             return [...all.filter((entry) => entry.delivery === "steer"), ...all.filter((entry) => entry.delivery === "followUp")];
@@ -522,6 +524,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   });
   pi.on("context", (_event, ctx) => { held.requested(ctx.signal); });
   pi.on("turn_end", async (event, ctx) => {
+    ended.clear();
     failure = event.outcome === "error" && !ctx.signal?.aborted
       ? { entryId: event.messageEntryId, reason: failureReason((event.message as { errorMessage?: unknown }).errorMessage) } : undefined;
     queue.turnEnded(); await held.turnEnded(event.outcome, event.toolResults.map((result) => result.toolCallId));
@@ -621,7 +624,9 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     if (!action) { publishActivity(ctx as PiContext); return; }
     running.delete(event.toolCallId);
     callTexts.delete(event.toolCallId);
-    toolMs.set(event.toolCallId, Date.now() - action.at);
+    const ms = Date.now() - action.at;
+    toolMs.set(event.toolCallId, ms);
+    ended.set(event.toolCallId, ms);
     if (toolMs.size > TOOL_TIMES_MAX) toolMs.delete(toolMs.keys().next().value!);
     recentActions = [action, ...recentActions].slice(0, ACTIVITY_RECENT_MAX);
     publishActivity(ctx as PiContext);

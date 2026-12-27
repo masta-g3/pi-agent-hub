@@ -77,15 +77,20 @@ export interface ToolLine {
    * hundreds of characters, and some repeat. Absent from extensions that cannot open a call.
    */
   call?: string;
-  /** No result is recorded: the call still runs, or its turn was stopped. */
+  /** No result is recorded: the call still runs, ended before the calls beside it (then it has `ms`), or its turn was stopped. */
   pending?: true;
   failed?: true;
+  /** When it started, only while it runs and only when the extension saw it start. */
+  at?: number;
   /** How long it ran, in milliseconds, only when known for this very call. */
   ms?: number;
   /** Lines an edit added and removed, from the diff Pi stored with its result. */
   added?: number;
   removed?: number;
 }
+
+/** What is known of a call without a recorded result. */
+export type ToolSoFar = { at: number } | { ms: number };
 
 /** Tool lines one item carries; the calls after them go on in an item of their own. */
 export const TOOL_LINES_MAX = 30;
@@ -531,11 +536,12 @@ const toolCalls = (message: RecordValue | undefined): RecordValue[] => message?.
  * messages change in place. `revision` names this page (its items, cursor and notice), not the rest of the branch.
  * It never reads or mutates Pi session files. With `tools`, items also carry
  * the agent's tool lines (name, one short argument and small facts, never output); without it the page is the notes-only
- * projection. `toolMs` gives the time a call took by Pi's call id, when the extension saw it run.
+ * projection. `toolMs` gives the time a call took by Pi's call id, when the extension saw it run,
+ * and `toolSoFar` the start of a call that still runs, or the time of one that ended while Pi waits for the calls beside it.
  */
 export function readConversation(
   branch: readonly unknown[],
-  options: { branchId: string; before?: string; limit?: number; tools?: boolean; live?: boolean; forks?: boolean; notice?: ConversationNotice; cwd?: string; toolMs?: (toolCallId: string) => number | undefined },
+  options: { branchId: string; before?: string; limit?: number; tools?: boolean; live?: boolean; forks?: boolean; notice?: ConversationNotice; cwd?: string; toolMs?: (toolCallId: string) => number | undefined; toolSoFar?: (toolCallId: string) => ToolSoFar | undefined },
 ): ConversationPage {
   const limit = Math.min(20, Math.max(1, Math.floor(options.limit ?? 20)));
   // An item's id starts with its entry's.
@@ -651,6 +657,8 @@ export function readConversation(
       pending.delete(message.toolCallId);
     }
   }
+
+  for (const [id, { line }] of waiting) Object.assign(line, options.toolSoFar?.(id as string));
 
   let end = items.length;
   if (options.before !== undefined) {

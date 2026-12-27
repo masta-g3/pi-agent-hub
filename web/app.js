@@ -1,5 +1,5 @@
 // Web app for pi-agent-hub. Producer text only ever reaches the page through text nodes.
-import { acceptPage, callParts, callResult, clearTranscript, newTranscript, runSummary, shownItems, sizeLabel, toolCount, hunkLabel, otherChanges, groupSummary, partsSummary, runParts } from "/transcript.js";
+import { acceptPage, callParts, callResult, clearTranscript, newTranscript, runSummary, shownItems, sizeLabel, toolCount, hunkLabel, otherChanges, groupSummary, partsSummary, runParts, runningLabel } from "/transcript.js";
 import { editRefusal, settleSent, settleWaiting, storedEdit, waitingTurns } from "/chat.js";
 import { editablePrompt, promptHistory, promptLabel, readBack, QUEUED_SENT, queuedLabel, queuedLines, queuedRest, repeatsText, splitPrompt } from "/prompt.js";
 import { closeOpenMarks, diffNodes, renderMarkdown } from "/markdown.js";
@@ -3340,13 +3340,14 @@ function drawCall(row) {
   const { chat, key, line, live, read } = row.hubCall;
   const open = chat.openCalls.has(key);
   const head = row.firstChild;
-  const { state: result, text } = callResult(line, live);
+  const { state: result, text } = callResult(line, live, Date.now());
   row.classList.toggle("open", open);
   if (line.call) head.setAttribute("aria-expanded", String(open));
   sync(head, [
     ["name", line.tool, () => h("span", { class: "tool-name", title: line.tool }, line.tool)],
     ["detail", line.detail ?? "", () => h("span", { class: "tool-detail", title: line.detail }, line.detail)],
-    ["result", `${result} ${text}`, () => h("span", { class: `call-result${result ? ` ${result}` : ""}` }, CALL_SIGNS[result] && h("span", { class: "call-sign", "aria-hidden": "true" }, CALL_SIGNS[result]()), text)],
+    // While it runs, the page's clock moves its time in place.
+    ["result", `${result} ${result === "running" ? line.at : text}`, () => h("span", { class: `call-result${result ? ` ${result}` : ""}`, "data-at": result === "running" && line.at !== undefined && String(line.at) }, CALL_SIGNS[result] && h("span", { class: "call-sign", "aria-hidden": "true" }, CALL_SIGNS[result]()), text)],
     ["chev", String(open), line.call && (() => h("span", { class: "turn-chev", "aria-hidden": "true" }, icon(open ? "down" : "right")))],
   ]);
   // The body stays while its call's result is on the way again, and is replaced only by another one.
@@ -8176,6 +8177,7 @@ setInterval(() => {
   for (const el of document.querySelectorAll(".activity-time")) el.textContent = runTime(Number(el.dataset.since));
   for (const el of document.querySelectorAll(".ago")) el.textContent = agoText(Number(el.dataset.at));
   for (const el of document.querySelectorAll(".log-age")) el.textContent = ageShort(Number(el.dataset.at));
+  for (const el of document.querySelectorAll(".call-result.running[data-at]")) el.textContent = runningLabel(Number(el.dataset.at), Date.now());
   for (const el of document.querySelectorAll(".usage-age")) el.textContent = ageSince(Number(el.dataset.at));
 }, 1_000);
 window.addEventListener("scroll", () => {

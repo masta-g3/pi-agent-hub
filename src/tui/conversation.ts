@@ -2,7 +2,7 @@ import { glyphs, unicode } from "./glyphs.js";
 import { conversationDashboardFooter } from "./dashboard-commands.js";
 import { Markdown, truncateToWidth, visibleWidth, wrapTextWithAnsi, type MarkdownTheme } from "@earendil-works/pi-tui";
 import { conversationText as cleanMarkdown, type ConversationItem, type ConversationPage, type Exchange, type ToolDetail, type ToolLine } from "../core/conversation.js";
-import { acceptPage, callParts, callResult, clearTranscript, groupSummary, partsSummary, runParts, runSummary, shownItems, type RunPart, type SummaryPart, type Transcript } from "../core/transcript.js";
+import { acceptPage, callParts, callResult, clearTranscript, groupSummary, partsSummary, runParts, RUNNING_CELLS, runSummary, shownItems, type RunPart, type SummaryPart, type Transcript } from "../core/transcript.js";
 import type { ConversationNotice } from "../core/turn.js";
 import { sameInteractionTarget, type InteractionTarget, type SessionInteractionState } from "../core/session-interaction.js";
 import { styleToken, type SessionsTheme, type ThemeToken } from "./theme.js";
@@ -109,6 +109,8 @@ export interface LiveNow { text: string; running?: true; age?: string }
 /** Notes shown of a working turn that is already long when it first shows; one row above stands for the earlier ones. */
 const LATEST_NOTES = 5;
 export class ConversationReader implements Transcript {
+  /** `clock` times the running calls at each redraw. */
+  constructor(private readonly clock: () => number = Date.now) {}
   items: ConversationItem[] = [];
   branchId?: string;
   revision?: string;
@@ -336,12 +338,14 @@ export class ConversationReader implements Transcript {
     const paint = (token: ThemeToken, text: string) => theme ? styleToken(theme, token, text) : text;
     const rail = `${lead}${paint("border", glyphs.vertical)} `;
     if ("more" in line) return [{ id: line.key, offset: 0, item, plain: true, text: rail + paint("muted", `and ${line.more} more tool ${line.more === 1 ? "call" : "calls"}`) }];
-    const { state, text } = callResult(line.tool, live);
+    const { state, text } = callResult(line.tool, live, this.clock());
     const result = inGlyphs(`${state === "failed" ? `${glyphs.error} ` : state === "done" ? `${glyphs.ready} ` : ""}${text}`).trim();
     const open = line.tool.call ? this.openCalls.get(line.tool.call) : undefined;
     const width = Math.max(1, room - 2);
-    const name = truncateToWidth(line.tool.tool, 12).padEnd(6);
-    const said = truncateToWidth(line.tool.detail ?? "", Math.max(1, width - visibleWidth(name) - 1 - (result ? visibleWidth(result) + 2 : 0)));
+    const tail = result ? Math.max(visibleWidth(result), state === "running" && line.tool.at !== undefined ? RUNNING_CELLS : 0) + 2 : 0;
+    // On a narrow pane a long name gives way before the result does.
+    const name = truncateToWidth(line.tool.tool, Math.max(6, Math.min(12, width - tail - 2))).padEnd(6);
+    const said = truncateToWidth(line.tool.detail ?? "", Math.max(1, width - visibleWidth(name) - 1 - tail));
     const rows: TranscriptLine[] = [{ id: line.key, offset: 0, item, ...(line.tool.call ? { target: line.key } : {}),
       text: `${rail}${paint("muted", name)} ${paint(open ? "accent" : "text", said)}${result ? " ".repeat(Math.max(2, width - visibleWidth(name) - 1 - visibleWidth(said) - visibleWidth(result))) + paint(state === "failed" ? "error" : state === "running" ? "success" : "muted", result) : ""}` }];
     if (open) { open.line = line.tool; this.callRows(open, live, Math.max(1, width - 2), theme).forEach((text, at) => rows.push({ id: line.key, offset: at + 1, item, text: `${rail}  ${text}` })); }

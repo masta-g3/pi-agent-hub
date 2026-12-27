@@ -3592,7 +3592,7 @@
   plan_file: agent-work/history/20261226_feedback-004_model_search.md
   completed_at: '2026-12-26'
 - id: feedback-005
-  status: pending
+  status: in_progress
   title: Running call time
   subtitle: Show how long a call runs
   description: User sees the elapsed time of each running tool call in the web and
