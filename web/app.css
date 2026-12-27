@@ -405,6 +405,9 @@ kbd {
 /* The server fitted the nodes to the row: a long step name gives way first. */
 .row-value.step-line > .step-name { flex: 0 1000 auto; min-width: 3ch; font-size: var(--t-sm); }
 .row-value.step-line > .step-nodes { flex: 0 1 auto; }
+/* ORCH is four letters: the text after it gives way. */
+.row-value.step-line > .run-name { flex-shrink: 0; }
+.row-count { flex: none; white-space: nowrap; color: var(--text); }
 .step-nodes { display: flex; column-gap: 1ch; min-width: 0; overflow: hidden; font: var(--t-xs)/var(--lh) var(--mono); font-variant-numeric: tabular-nums; }
 .step-nodes.full, .step-nodes.wrap { flex-wrap: wrap; row-gap: 2px; }
 .step-nodes.full { column-gap: 2ch; }

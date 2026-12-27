@@ -510,9 +510,9 @@ test("hidden child requests lead right-aligned parent signals and tier totals", 
     const target = collapsedLayout.rowTargets[index];
     return (target?.kind === "session" || target?.kind === "session-continuation") && target.id === "parent";
   });
-  // The hidden request stays beside the age. The workflow names the running child's status line.
+  // The hidden request stays beside the age. The wait takes the workflow's status line.
   assert.match(collapsedModule[0] ?? "", /app · Parent ↳1\s+\?1\s+8m$/, collapsedModule.join("\n"));
-  assert.match(collapsedModule[1] ?? "", /EXECUTE\s+Waiting for Worker/);
+  assert.match(collapsedModule[1] ?? "", /WAITING\s+for Worker/);
   // The card pane repeats the hidden request on its metadata line and carries the WHERE rail.
   assert.match(cardRowsOf(collapsedLayout).join("\n"), /app · Parent ↳1\s+8m\n[^\n]*\?1\s*\n[\s\S]*WHERE {4}PL✓ EX◉ RV· RF· CM·/);
 
