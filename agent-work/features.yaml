@@ -3721,7 +3721,7 @@
   plan_file: agent-work/history/20261227_connectors-003_subagent_questions.md
   completed_at: '2026-12-27'
 - id: connectors-004
-  status: pending
+  status: done
   title: Connector docs
   subtitle: Explain package roles and replacements
   description: User can see which package fills which role in Hub and what it takes
@@ -3731,6 +3731,8 @@
   depends_on:
   - connectors-002
   - connectors-003
+  plan_file: agent-work/history/20261227_connectors-004_connector_docs.md
+  completed_at: '2026-12-27'
 - id: nested-subagents-002
   status: pending
   title: Question everywhere

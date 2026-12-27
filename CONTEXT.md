@@ -52,6 +52,21 @@ The project is successful when:
 - Compatibility with Pi concepts matters more than abstract portability to other agent systems.
 - Small, clear implementation should win over broad framework/platform design unless the maintainer's workflow clearly needs more structure.
 
+## Packages around Hub
+
+Hub owns its actions and formats. Workflow and usage packages plug in by publishing to those formats, and Hub does not depend on them.
+
+| Role | Package | Owns |
+| --- | --- | --- |
+| Paired companion | `pi-tmux-subagents` | Child agents. It is the one separate package that may write Hub's session list, so a change to that format is made in both packages together. |
+| Default workflow | Rules | Steps, tickets, requests and plan progress. |
+| Default usage | `pi-accounts` | Account limits, token history and prices. |
+| Supported | `rpiv-ask-user-question` | The question form in Pi. Hub answers it through its events. |
+
+Hub owns the actions that fork a session and compact it. The workflow package clears its own ticket and workflow state in the fork; Hub only checks that it did.
+
+The README lists [what each package adds and what can replace it](README.md#integrations). The formats are in [Your own integrations](docs/CONFIG.md#your-own-integrations).
+
 ## Out of scope
 
 `pi-agent-hub` should not be framed or built as:
@@ -77,7 +92,7 @@ Use these terms consistently:
 - **Heartbeat**: live state reported from the Pi extension into Hub state.
 - **Group**: a simple session label used for dashboard organization.
 - **Bucket**: an optional dashboard lifecycle section such as Active, Backlog, or Archived.
-- **Subagent row**: optional compatibility display for child agent work reported by subagent tooling.
+- **Subagent row**: a child agent shown under its parent, reported by `pi-tmux-subagents`.
 - **Project Skills / MCP**: Pi project-local capability configuration attached to the selected session's primary repo.
 - **Multi-repo workspace**: a symlink workspace that exposes multiple repos to one session without moving or owning them.
 - **Hub-owned worktree**: an explicit worktree created under Hub state for an isolated session branch.
