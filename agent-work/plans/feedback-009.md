@@ -38,16 +38,29 @@
 
 ## Approach
 
-- Removal is controller memory, like the ended list itself: ids with the time they ended. A refresh keeps them out; a later run of the same id, or an ending after that time, clears the mark. The limit per parent counts what is left.
-- The controller returns what it took, and undo gives exactly that back. The dashboard's undo is a registry change today: let it hold either kind without a second undo key or slot.
-- The fold line joins the existing synthetic targets, so guards, hit map and selection repair are shared. No new projection.
-- Web routes take the parent and exact child ids shown, never "all" by name, so a subagent that ended meanwhile is not taken. Undo uses the same token store and expiry. Writes to a running subagent stay refused as today.
-- Label it `Remove`, not Delete, wherever an ended subagent is selected.
+**Memory**
+- A removed subagent stays in the controller's `ended` list with a hidden mark; every projection for display, counts and folds leaves it out. So a refresh cannot bring it back, a removed subagent that is itself a parent still links its own subagents to their owner, and undo only clears the mark. Only named rows are hidden, never their descendants.
+- The per-parent limit trims hidden rows first. Pruning with the parent stays as it is, so marks need no store of their own.
+- A new registry row with the same id replaces the ended entry, as today, and its next ending shows. Bind removal and undo to the exact ending, not the id alone, and make the mark survive an `endedHelper()` read already on its way.
+- Undo restores the endings it took that are still in the list, and reports how many it could not.
+
+**Dashboard**
+- The fold line already has a mouse hit (`ended-fold`). Give it its own selection beside the synthetic headers, placed from the same visible tree order as the renderer, in Status, Repo and board. A click selects it and toggles, Enter toggles, `d` removes. No session action, card or evidence applies to it.
+- The fleet and board windows keep the selected fold line in view, as they do a selected row. When it goes, the selection moves to a visible neighbour, else the owner.
+- `z` keeps one slot: a tagged entry that is either the registry change of today or a removal. Only a successful undoable action replaces it.
+
+**Web**
+- The fold's payload names its exact members and their endings, bounded by the per-parent limit; the list still draws at most eight. The server checks that same set against its own controller, so one that ended meanwhile is not taken.
+- One parent route takes remove for the named endings, behind the existing Origin and JSON guards; Undo uses the token store as it is. They are buttons on the row and page, not palette actions: `WEB_ACTIONS` and the subagent read routes do not change.
+- After a removal an open page of that subagent goes to its parent, and the receipt with Undo sits on the parent or the list, not on the line that went away.
+- `AGENTS.md` gets the exception in one sentence: the web may hide and restore ended subagents in its own memory; it touches no bridge, registry or file. feedback-011 changes the same rule later.
+
+Label it `Remove`, not Delete, wherever an ended subagent is selected.
 
 ## Implementation Phases
 
 ### Phase 1: Memory
-- [ ] Test and add remove and restore of ended subagents to the controller
+- [ ] Test and add remove and restore to the controller: refresh, race with a read, removed parent of a live subagent, run again, limit
 
 ### Phase 2: Dashboard
 - [ ] Test and add the fold line as a target, `d` on it and on a row, and `z`
