@@ -34,7 +34,7 @@ test("the launch binds one submission; a prior identical message or pre-append e
   assert.equal(await f.send(), "saved-not-sent");
   for (const event of ["session_before_switch", "session_before_tree", "session_before_fork"]) assert.deepEqual(f.emit(event), { cancel: true });
   assert.ok(f.delivery.cancelCompaction("threshold"));
-  f.emit("before_agent_start", { prompt: text });
+  f.emit("before_agent_start", { messageType: "user", prompt: text });
   f.emit("message_end", { message: { role: "user", content: text } });
   await new Promise(resolve => setTimeout(resolve, 60));
   assert.equal(finished, false);
@@ -63,7 +63,7 @@ test("an earlier input hook can rewrite the first send but cannot enable pre-sen
   const f = launch("transformed");
   const result = f.send();
   assert.equal(f.delivery.cancelCompaction("threshold"), true);
-  f.emit("before_agent_start", { prompt: "transformed" });
+  f.emit("before_agent_start", { messageType: "user", prompt: "transformed" });
   assert.equal(await result, "unconfirmed");
   assert.equal(f.delivery.cancelCompaction("threshold"), false);
 });
@@ -72,7 +72,7 @@ test("a transformed, competing or interrupted send never confirms another entry"
   for (const event of ["session_tree", "session_shutdown", "input", "transformed", "prefix", "extra"]) {
     const f = launch();
     const result = f.send();
-    f.emit("before_agent_start", { prompt: text });
+    f.emit("before_agent_start", { messageType: "user", prompt: text });
     if (event === "prefix") f.entries[0] = user("changed");
     else if (event === "extra") f.entries.push(user("another turn"));
     else if (event !== "transformed") f.emit(event, { source: "interactive", text });

@@ -118,7 +118,7 @@ test("one delivery receipt covers concurrent writes; a lost reply never triggers
       assert.deepEqual(await f.request(body), { delivery: "saved-not-sent" });
       Object.assign(f.adapter, previous);
     }
-    f.adapter.forkVersion = "0.99.2";
+    f.adapter.forkVersion = "1.10.0";
     assert.equal(await deliverHistoricalFork(savedFork(), body.token, body.text, async () => {}), "unsupported");
     f.adapter.forkVersion = "1.11.0";
     prompt(f);
@@ -132,7 +132,6 @@ test("one delivery receipt covers concurrent writes; a lost reply never triggers
 
 test("the source bridge requires a live reservation and unchanged prefix right up to publication", async t => {
   const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(process.env.PI_HUB_TEST_SDK ?? "@earendil-works/pi-coding-agent");
-  if (sdk.VERSION === "0.99.2") return t.skip("Run the publication proof with PI_HUB_TEST_SDK pointing at Pi 1.11+");
   const dir = await mkdtemp("/tmp/hist.");
   const source = sdk.SessionManager.create(dir, dir);
   const append = (content: string) => source.appendMessage({ role: "user", content, timestamp: Date.now() });
@@ -196,7 +195,7 @@ test("historical picks survive appends, not mutations, tree moves, reload or rea
     f.server.branchChanged();
     await assert.rejects(f.request(pick), /branch/i);
     for (const subagent of [true, false]) {
-      const old = await fixture({ subagent, forkVersion: subagent ? "1.11.0" : "0.99.2", getBranch: () => branch });
+      const old = await fixture({ subagent, forkVersion: subagent ? "1.11.0" : "1.10.0", getBranch: () => branch });
       try {
         const page = await old.request({ kind: "read" }) as import("../src/core/conversation.js").ConversationPage;
         assert.equal(page.items[0]!.forkToken, undefined);

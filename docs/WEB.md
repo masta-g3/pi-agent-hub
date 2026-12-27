@@ -94,7 +94,7 @@ A preview answers three questions: what the session wants, what the agent last s
 
 ### Fork from message
 
-1. Open **Conversation** on a live, saved parent session. Tap one of your messages, then its pencil (**Edit in new session**), or search **All actions → Fork from message…**. **Earlier prompts** loads more. This needs Pi 1.11.0 or later and a session started or reloaded with this Hub extension. Only complete text prompts up to 64 KiB qualify, not commands, skills, images or expanded files.
+1. Open **Conversation** on a live, saved parent session. Tap one of your messages, then its pencil (**Edit in new session**), or search **All actions → Fork from message…**. **Earlier prompts** loads more. This needs a session started or reloaded with this Hub extension. Only complete text prompts up to 64 KiB qualify, not commands, skills, images or expanded files.
 2. Edit in the reply box. The copy keeps the history above **Copied up to here**, replaces the chosen prompt and leaves out later messages. It starts without the original's task tracking. **Both sessions can change the same files.** The original can keep working; no files are rewound.
 3. `Enter` adds a line. **Send in new session** (`Ctrl+Enter` or `⌘Enter`) creates the fork, even with unchanged text. It sends the text literally, including `@file`. An accepted fork opens only if you stayed on the original edit.
 

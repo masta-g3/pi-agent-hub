@@ -149,7 +149,7 @@ export function initialForkDelivery(pi: ExtensionAPI, marker: string | undefined
     // Pi checks automatic compaction immediately before this event. A later
     // response may compact normally, even before the socket receives its reply.
     preflight = false;
-    if (!inputSeen || started || event.prompt !== expected) invalidate();
+    if (!inputSeen || started || event.messageType !== "user" || event.prompt !== expected) invalidate();
     else started = true;
   });
   return {

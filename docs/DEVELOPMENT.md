@@ -2,7 +2,7 @@
 
 This page covers local setup, test commands, package checks, and smoke testing.
 
-Requirements: Node.js 22.19+, Pi 0.99.x (0.99.2 minimum) for the checkout, and tmux 3.1+. [Historical forks](STRUCTURE.md#historical-forks) require a Pi 1.11.0+ host because earlier versions can move pending input to another branch during navigation.
+Requirements: Node.js 22.19+, Pi 1.11.0+, and tmux 3.1+. Earlier Pi versions can move pending input to another branch during navigation, so [historical forks](STRUCTURE.md#historical-forks) refuse them.
 
 ## Local setup
 
@@ -39,7 +39,7 @@ Do not run these concurrently: both rebuild `dist`. If the linked Hub is in use,
 
 For an isolated full-suite run, use a temporary copy of the approved source, including new feature files and its `package.json` and lockfile. Install matching dependencies there with `npm ci --ignore-scripts`. Run `npm test` from that source root inside a [private tmux server](#smoke-test-with-temp-state) with a temporary home and Pi and Hub directories. Some attach tests depend on the shell's `TMUX` setting. The existing build creates `dist/cli.js`; CLI tests need that launcher and the real package name/version metadata. This keeps the live checkout's `dist` unchanged. Remove the temporary copy afterward.
 
-The SDK in `node_modules` can differ from the Pi running the extension. With the locked SDK, the historical fork tests check refusal and skip the publication proof. To exercise export and publication too, run `PI_HUB_TEST_SDK=/absolute/path/to/pi-coding-agent/dist/index.js npm test` with the public entry point of a supported Pi installation. This selects the test SDK, not the `pi` executable.
+The SDK in `node_modules` can differ from the Pi running the extension. The historical fork tests use the locked SDK. To run them against another supported Pi, such as the installed one, run `PI_HUB_TEST_SDK=/absolute/path/to/pi-coding-agent/dist/index.js npm test` with its public entry point. This selects the test SDK, not the `pi` executable.
 
 To check terminal fork delivery through real Pi, build, then run `node agent-work/tickets/branching-003/terminal-fork.mjs <pi package root> <rules checkout>`. It sends keys to a disposable dashboard with a local provider. Start Pi in such scripts through the `bin` entry of its `package.json`, as these do: Pi ships a bundled and a modular build with separate classes, so passing on `dist/cli.js` does not prove the installed `pi` works.
 

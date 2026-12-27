@@ -83,7 +83,7 @@ Use this section while developing. Move entries into a versioned section before 
 - Use distinct initial session/fork names and preserve linked ticket titles.
 - Keep the dashboard responsive while compact forks prepare; expose retry and cancellation for failed preparation.
 - Send configured commands through Pi's guarded input pipeline instead of simulated keystrokes.
-- Require Pi 0.99.x (0.99.2 minimum); the dashboard uses pi-tui `TuiMainScreen`.
+- Require Pi 1.11.0 or later; the dashboard uses pi-tui `TuiMainScreen`.
 - Remove `K`/`J` and `Shift+↑`/`Shift+↓` manual row reordering; rows sort by priority and activity alone. These keys are no longer reserved, so configured dashboard shortcuts may use them.
 - Rank `:` palette results by name: a name that starts with the search, then a name word, then other matches, so `stop` finds **Stop turn** and `comp` finds **Compact** first.
 - The palette's **Status:** and **Group:** filters apply exact `status:` and `group:` tokens (quote a group with spaces: `group:"my api"`), which combine with text and `lifecycle:` and are saved with the filter.

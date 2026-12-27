@@ -35,7 +35,7 @@ Some features need a companion Pi package. See [Integrations](#integrations).
 
 ## Quick start
 
-Requirements: Pi 0.99.x (0.99.2 minimum), Node.js 22.19+, and tmux 3.1+.
+Requirements: Pi 1.11.0+, Node.js 22.19+, and tmux 3.1+.
 
 ```bash
 npm install -g pi-agent-hub
