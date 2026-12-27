@@ -25,6 +25,19 @@ export function visibleAttention(session: AttentionFields & Pick<RuntimeSession,
   return session.deferred ? undefined : outstandingAttention(session);
 }
 
+/**
+ * The question a subagent waits on while its run goes on, for its own row and its parent's count of hidden requests. It is
+ * no request of the user's own: Mark read, placement, Next request and notifications never see it. Only a heartbeat that
+ * says it runs now counts, so a silent, interrupted or ended subagent asks nothing.
+ */
+export function runningQuestion(session: Pick<RuntimeSession, "kind" | "status" | "ended" | "context" | "statusEvidence">): SessionAttention | undefined {
+  const evidence = session.statusEvidence;
+  if (session.kind !== "subagent" || session.ended || session.status !== "running"
+    || evidence?.reason !== "heartbeat-active" || evidence.heartbeat.state !== "running") return undefined;
+  const attention = session.context?.attention;
+  return attention?.kind === "question" ? attention : undefined;
+}
+
 /** Whether Mark read has anything to do: an outstanding request, or a turn that ended since the user last looked. */
 export function isUnread(session: AttentionFields): boolean {
   return outstandingAttention(session) !== undefined || session.status === "waiting";

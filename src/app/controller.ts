@@ -188,7 +188,9 @@ export class SessionsController {
       if (appliedObservationIds.has(id)) {
         // Labelled with the conversation the heartbeat came from, so a rejected or mismatched Pi's metadata never outlives a tick.
         if (latest) this.metadataSources.set(id, { tmuxSession: latest.tmuxSession, piSessionId: observation.heartbeat?.piSessionId ?? latest.piSessionId });
-        const context = observation.heartbeat?.context;
+        // A silent subagent's row can still say waiting from before it ran, and its question would then pass for a request.
+        const silentRun = latest && isSubagentSession(latest) && observation.heartbeat?.state === "running" && !isFreshHeartbeat(observation.heartbeat, now);
+        const context = silentRun ? withoutQuestion(observation.heartbeat?.context) : observation.heartbeat?.context;
         if (context) this.sessionContexts.set(id, context);
         else this.sessionContexts.delete(id);
         const interaction = observation.presence === "present" && isFreshHeartbeat(observation.heartbeat, now) ? observation.heartbeat.interaction : undefined;
@@ -722,6 +724,10 @@ export class SessionsController {
   }
 }
 
+function withoutQuestion(context: PiAgentHubContextV1 | undefined): PiAgentHubContextV1 | undefined {
+  return context?.attention?.kind === "question" ? { ...context, attention: undefined } : context;
+}
+
 /**
  * How a helper that is gone ended. Its producer closes it within milliseconds of its answer, so the last status seen is
  * often still `running`: an answer saved in that run says it finished.
@@ -734,10 +740,12 @@ async function endedHelper(session: RuntimeSession, now: number): Promise<Runtim
   const answered = saved !== undefined && (run ? saved >= run.since : rested);
   const how = session.status === "error" ? "failed" as const : answered || (!run && rested) ? "finished" as const : "stopped" as const;
   const at = run?.until ?? (answered ? saved : run ? now : session.lastActivityAt ?? now);
-  const { interaction: _, statusEvidence: __, error, task, activity, ...row } = session;
+  const { interaction: _, statusEvidence: __, error, task, activity, context, ...row } = session;
+  // Nobody waits for an answer any more.
+  const kept = withoutQuestion(context);
   // The call it was in when Hub last looked is over too.
   const recent = [...(activity?.current ? [activity.current] : []), ...(activity?.recent ?? [])];
-  return { ...row, ...(task ? { task } : {}), ...(recent.length ? { activity: { recent } } : {}), status: "stopped", ...(how === "failed" && error ? { error } : {}), ...(run ? { lastRun: { ...run, until: at } } : {}), ended: { how, at } };
+  return { ...row, ...(kept ? { context: kept } : {}), ...(task ? { task } : {}), ...(recent.length ? { activity: { recent } } : {}), status: "stopped", ...(how === "failed" && error ? { error } : {}), ...(run ? { lastRun: { ...run, until: at } } : {}), ended: { how, at } };
 }
 
 function applyObservedWorktreeLifecycle(

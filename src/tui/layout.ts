@@ -9,7 +9,7 @@ import { evidenceAction, isCompacting, lastEventAt, leadTakesCount, outcomeHeadl
 import { QUEUED_WHEN, queuedLines, queuedRest, repeatsText } from "../core/prompt.js";
 import { activityLabel, fitRun, fitStepper, runParts, workflowStepper, type StepperPart } from "../core/stepper.js";
 import { gaugeOrder, inStepLabel, type RunTicketView, type RunView } from "../core/run-view.js";
-import type { SessionAction, WorkflowLens, WorkflowLensRun, WorkflowLensState, WorkflowModeDisplay, WorkflowRuntimeSnapshot } from "../core/types.js";
+import type { SessionAction, WorkflowLens, WorkflowLensRun, WorkflowLensState, WorkflowModeDisplay, WorkflowRuntimeSnapshot, SessionAttention } from "../core/types.js";
 import { boardDockRows, boardShape, BOARD_GAP, columnWidth, pairedCards, splitBoardRows, windowCards } from "./board-geometry.js";
 import { callWords } from "../core/tool-action.js";
 import { alwaysExpanded, COCKPIT_ROW_LABELS, type CockpitTier, type RenderModel, type RenderSection, type RenderSession, type RenderWorkspace } from "./render-model.js";
@@ -3058,6 +3058,7 @@ function renderSessionRow(session: RenderSession, width: number, styles: LayoutS
   const selection = session.selected ? selectionMarker(styles.accent(glyphs.selected)) : " ";
   const ended = session.helper?.ended;
   const state = session.attention && !turnFailed(session) ? attentionGlyph(session.attention.kind, styles)
+    : session.question ? attentionGlyph(session.question.kind, styles)
     : ended ? ended === "failed" ? styles.error(glyphs.error) : ended === "finished" ? styles.text(glyphs.ready) : styles.muted(glyphs.stopped)
     : session.section === "active" ? stateMark(session, styles)
     : styles.muted(session.symbol);
@@ -3067,6 +3068,9 @@ function renderSessionRow(session: RenderSession, width: number, styles: LayoutS
     const branch = session.depth > 1 ? `${glyphs.vertical}${glyphs.treeEnd}` : options.childLast ? `${glyphs.treeEnd}${glyphs.horizontal}` : `${glyphs.treeBranch}${glyphs.horizontal}`;
     // A board column gives the branch one cell.
     const prefix = width < BOARD_WIDE_CARD ? `${selection}${styles.dim(branch[0]!)}${state} ` : `${selection} ${styles.dim(branch)} ${state} ${sidePaneMarker}`;
+    // A run's ticket runner is named by its ticket, kept whole: ids that differ only in their number must stay apart.
+    const identity = session.orchestratedTicket ? `${glyphs.orchestration} ${session.orchestratedTicket}` : session.agentName ?? "subagent";
+    if (session.question) return truncate(`${prefix}${subagentQuestion(session, session.question, identity, width - displayWidth(prefix), styles)}`, width);
     // A child running a workflow names its step and what it is doing in place of its launch task.
     const step = subagentStep(session, styles);
     // One that ended is known by its task; a running one without a DOING by its live call.
@@ -3076,8 +3080,6 @@ function renderSessionRow(session: RenderSession, width: number, styles: LayoutS
     const time = session.helper?.runAge && (ended || session.displayStatus === "running") && width >= 40 ? styles.muted(session.helper.runAge) : "";
     const room = Math.max(0, width - displayWidth(prefix) - (step ? displayWidth(step) + 2 : 0) - (time ? displayWidth(time) + 1 : 0));
     const badge = rowModel(session, styles);
-    // A run's ticket runner is named by its ticket, kept whole: ids that differ only in their number must stay apart.
-    const identity = session.orchestratedTicket ? `${glyphs.orchestration} ${session.orchestratedTicket}` : session.agentName ?? "subagent";
     const identityCap = session.orchestratedTicket ? displayWidth(identity) : 20;
     // The model is spare-room metadata: it shows only beside a readable agent name.
     // A runner's model repeats on every sibling; its step and DOING say more.
@@ -3147,6 +3149,23 @@ function renderSessionRow(session: RenderSession, width: number, styles: LayoutS
   const title = styles.strong(truncate(session.title, titleSpace - displayWidth(newMarker)));
   const left = `${prefix}${fittedBadge}${title}${worktree}${newMarker}${fittedCount}`;
   return right ? twoColumn(left, right, width) : truncate(left, width);
+}
+
+/** The cells a subagent's question keeps before its own name. */
+const QUESTION_MIN = 12;
+
+/**
+ * A subagent's name and the question it waits on, in place of its task. The step shows only beside the whole question; the
+ * model and the run time never do. In a narrow column the name gives way too, a ticket from its start, so its number stays.
+ */
+function subagentQuestion(session: RenderSession, request: SessionAttention, identity: string, room: number, styles: LayoutStyles): string {
+  const question = plainAttentionText(outcomeHeadline(request));
+  const nameRoom = Math.max(0, Math.min(session.orchestratedTicket ? displayWidth(identity) : 20, room - 1 - Math.min(QUESTION_MIN, displayWidth(question))));
+  const name = truncateValue(identity, nameRoom, session.orchestratedTicket ? "start" : "end");
+  const step = subagentStep(session, styles);
+  const left = room - displayWidth(name) - 1;
+  const shownStep = step && left - displayWidth(step) - 2 >= displayWidth(question) ? `  ${step}` : "";
+  return `${styles.muted(name)}${shownStep} ${styles.text(truncate(question, left - displayWidth(shownStep)))}`;
 }
 
 const NEW_BADGE = " new";
