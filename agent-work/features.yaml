@@ -3602,7 +3602,7 @@
   depends_on:
   - feedback-001
 - id: feedback-006
-  status: in_progress
+  status: done
   title: Overview order
   subtitle: Show messages and work by time
   description: User can tell from the overview what was said first, what came after
@@ -3612,7 +3612,8 @@
   depends_on:
   - feedback-001
   - feedback-002
-  plan_file: agent-work/plans/feedback-006.md
+  plan_file: agent-work/history/20261226_feedback-006_overview_order.md
+  completed_at: '2026-12-26'
 - id: feedback-007
   status: pending
   title: Question design
@@ -3669,10 +3670,12 @@
   - feedback-002
   - feedback-007
 - id: phone-tap-001
-  status: pending
+  status: done
   title: First tap
   subtitle: Request buttons act on first tap
   description: User can press a request button in the phone conversation once while
     the reply box has focus.
   priority: 4
   created_at: '2026-12-26'
+  completed_at: '2026-12-26'
+  plan_file: agent-work/history/20261226_feedback-006_overview_order.md
