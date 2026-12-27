@@ -5,7 +5,7 @@ import { glyphs, worktreeGlyph } from "./glyphs.js";
 import { basename, dirname, parse, resolve, sep } from "node:path";
 import { sessionClosure, type SessionSection } from "../core/session-bucket.js";
 import { parseDashboardFilter } from "../core/dashboard-filter.js";
-import { declaredRun, foldedWord, foldsAway, handoffEvidence, isCompacting, waitingForHelpers, type HandoffEvidence, type HelperWait } from "../core/row-lead.js";
+import { declaredRun, foldedWord, foldsAway, handoffEvidence, helperSplit, isCompacting, orchestrates, runCount, waitingForHelpers, type HandoffEvidence, type HelperWait } from "../core/row-lead.js";
 import { effectiveSnooze, visibleAttention } from "../core/unread.js";
 import { wakeTime } from "../core/snooze.js";
 import { failedTurn, turnEndOf } from "../core/turn.js";
@@ -18,6 +18,7 @@ import { effectiveWorktreeLifecycle, worktreeMarker } from "../core/worktree-lif
 import type { HelperEnd, PiAgentHubContextV1, RuntimeSession, HeartbeatModel, SessionActivity, SessionAttention, SessionProgress, SessionSpend, SessionClosure, SessionStatus, TurnEnd, WorkflowLens, WorkflowRuntimeSnapshot, WorkflowSnapshot, WorktreeLifecycleSnapshot } from "../core/types.js";
 import { archiveSectionRows, effectiveSessionLifecycle } from "./archive-section.js";
 import { ageLabel } from "./age.js";
+import type { LastWords } from "../core/conversation.js";
 import type { CollapsibleSection } from "./dialog.js";
 import type { TextInputState } from "./text-input.js";
 import type { QueuedMessages } from "../core/prompt.js";
@@ -80,9 +81,13 @@ export interface RenderSession {
   /** The selected session's latest message to the user, read live from its Pi branch; never persisted. */
   lastMessage?: string;
   /** `lastMessage` is the text so far of a message the agent is still writing. */
-  writing?: boolean;
+  writing?: true;
   /** Your latest prompt in that conversation as one bounded line; shown only on rows the card has spare. */
   lastPrompt?: string;
+  lastPromptAt?: number;
+  lastMessageAt?: number;
+  /** When you wrote last, what the agent said before that. */
+  previousMessage?: LastWords["previousMessage"];
   /** Messages waiting in that conversation's Pi queue; shown like `lastPrompt`. */
   queued?: QueuedMessages;
   /** That conversation's last event as its live bridge gives it; see `lastEventAt()`. */
@@ -108,6 +113,8 @@ export interface RenderSession {
   runningSubagent?: { agentName: string; taskPreview?: string };
   /** The helpers it waits for; see `waitingForHelpers()`. */
   waiting?: HelperWait;
+  /** Running direct and nested subagents, when both exist; see `helperSplit()`. */
+  helperSplit?: string;
   hiddenChildRequestCount?: number;
   workflow?: WorkflowRuntimeSnapshot;
   /** A producer lens without a workflow position, such as an orchestrator's run. */
@@ -119,6 +126,10 @@ export interface RenderSession {
   orchestrator?: true;
   /** The orchestrator's run as the dashboard shows it, overlaid with its runners' live facts. */
   run?: RunView;
+  /** Its committed tickets in the list row's words; see `runCount()`. */
+  runCount?: string;
+  /** What the whole run is for, as its producer published it. */
+  runGoal?: string;
   /** Descendant subagents in error: a count only, it never promotes the owner. */
   failedSubagentCount?: number;
   /** The run ticket this subagent works, when its direct parent orchestrates that ticket. */
@@ -640,6 +651,8 @@ export interface BuildRenderModelInput {
   selectedMessage?: string;
   selectedWriting?: boolean;
   selectedPrompt?: string;
+  /** The times of both, and the agent's message from before yours; only from a parent's current bridge. */
+  selectedWords?: Pick<LastWords, "lastPromptAt" | "lastMessageAt" | "previousMessage">;
   /** Messages waiting in the selected session's Pi queue. */
   selectedQueued?: QueuedMessages;
   selectedEventAt?: number;
@@ -730,8 +743,9 @@ export function buildRenderModel(input: BuildRenderModelInput): RenderModel {
       session.forkedFrom = session.kind === "subagent" ? undefined : historicalForkSource({ sessions: input.sessions }, session.id)?.title;
       session.pendingQuestion = input.selectedQuestion;
       session.lastMessage = input.selectedMessage;
-      session.writing = Boolean(input.selectedMessage && input.selectedWriting);
+      session.writing = input.selectedMessage && input.selectedWriting ? true : undefined;
       session.lastPrompt = session.kind === "subagent" ? undefined : input.selectedPrompt;
+      if (session.kind !== "subagent") ({ lastPromptAt: session.lastPromptAt, lastMessageAt: session.lastMessageAt, previousMessage: session.previousMessage } = input.selectedWords ?? {});
       session.queued = session.kind === "subagent" ? undefined : input.selectedQueued;
       session.eventAt = session.kind === "subagent" ? undefined : input.selectedEventAt;
       session.messageExpanded = input.selectedMessageExpanded;
@@ -1101,6 +1115,8 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
   const evidence = handoffEvidence(session);
   const waiting = subagentStats?.running ? waitingForHelpers(session, tree.descendants(session.id)) : undefined;
   const closure = sessionClosure(session);
+  const split = subagentStats?.running ? helperSplit(session.id, tree.descendants(session.id)) : undefined;
+  const count = runCount(session);
   return {
     id: session.id,
     cockpitTier,
@@ -1148,6 +1164,7 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
       ...(session.id === cockpitOwnerId && hiddenChildRequestCount ? { hiddenChildRequestCount } : {}),
     } : {}),
     ...(waiting ? { waiting } : {}),
+    ...(split ? { helperSplit: split } : {}),
     ...(attention ? { attention } : {}),
     ...(evidence ? { evidence } : {}),
     workflow: session.workflow,
@@ -1155,8 +1172,10 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
     worktreeBranch: worktree?.branch ?? session.worktreeBranch,
     worktreeLifecycle: effectiveWorktreeLifecycle(session),
     worktreeMarker: worktreeGlyph(worktreeMarker(session)),
-    ...(session.orchestration?.ticketIds.length ? { orchestrator: true } : {}),
+    ...(orchestrates(session) ? { orchestrator: true } : {}),
     ...(run ? { run } : {}),
+    ...(count ? { runCount: count } : {}),
+    ...(orchestrates(session) && session.orchestration!.goal ? { runGoal: session.orchestration!.goal } : {}),
     ...orchestratedTicket(session, tree),
     ...(pinned ? { pinned: true } : {}),
     ...(pinSlot !== undefined ? { pinSlot } : {}),

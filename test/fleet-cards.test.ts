@@ -506,7 +506,7 @@ test("an idle parent with running subagents says it waits for them", () => {
     session(id, { kind: "subagent", parentId: "parent", agentName, taskPreview, status });
   const rendered = render([session("selected"), parent, child("c1", "code-critic", "Review the pixel map diff"), child("c2", "scout", "Find tile loaders"), child("c3", "worker", "Done earlier", "stopped")]);
   assert.match(titleLine(rendered, "parent"), /Tile review ↳2/);
-  assert.deepEqual(cardLines(rendered, "parent").map((line) => line.trim()), ["WAITING  2 subagents"]);
+  assert.deepEqual(cardLines(rendered, "parent").map((line) => line.trim()), ["WAITING  for 2 subagents"]);
   // The card names the count of other running subagents too.
   const selected = cardLines(render([parent, child("c1", "code-critic", "Review the pixel map diff"), child("c2", "scout", "Find tile loaders")]), "parent");
   assert.ok(selected.some((line) => line.trim() === "SUB      code-critic · Review the pixel map diff · +1 more"), selected.join("\n"));

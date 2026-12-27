@@ -683,17 +683,20 @@ function loadPaneDetail(row, refresh = false) {
   const cached = state.paneDetail?.binding === binding ? state.paneDetail : undefined;
   if ((cached && !refresh) || state.paneDetail?.loading === binding) return;
   const token = paneDetailToken += 1;
-  state.paneDetail = { ...cached, loading: binding };
+  // A session that stays while its request comes or goes keeps its text until the fresh read, as `syncPreview()` allows.
+  const kept = state.paneDetail?.data?.session.id === row.id ? { data: state.paneDetail.data } : undefined;
+  state.paneDetail = { ...(cached ?? kept), loading: binding };
   const seq = readCount += 1;
   getJson(`/api/sessions/${row.id}?conversation=0`).then((data) => {
     settleRetired(data, seq);
-    if (token !== paneDetailToken || paneRequest()?.id !== row.id) return;
-    if (paneBinding(data.session) !== binding) { state.paneDetail = undefined; return; }
+    if (token !== paneDetailToken) return;
+    // Hidden meanwhile, or of another request: the next draw reads again.
+    if (paneRequest()?.id !== row.id || paneBinding(data.session) !== binding) { state.paneDetail = kept; return; }
     state.paneDetail = { binding, data };
     render(false);
   }).catch((error) => {
-    if (token !== paneDetailToken || paneRequest()?.id !== row.id) return;
-    state.paneDetail = { binding, data: cached?.data, error: `Could not load · ${error.message}` };
+    if (token !== paneDetailToken) return;
+    state.paneDetail = { binding, data: (cached ?? kept)?.data, error: `Could not load · ${error.message}` };
     render(false);
   });
 }
@@ -938,6 +941,8 @@ async function write(session, action, body, what, { onAccepted, onRejected, time
   else if (awaited) { awaited.accepted = true; settleAwaits(); }
   // An answered or marked-read request is spent here until the snapshot drops it, so nothing advances back to it.
   if (receipt.kind === "accepted" && spend) state.spent.add(`${session.id}:${spend}`);
+  // Answered or marked read, the pane moves on, also from a session a reply kept there.
+  if (advance && receipt.kind === "accepted" && state.paneHeld?.stay && state.paneHeld.id === session.id) state.paneHeld = undefined;
   if (origin && receipt.kind === "accepted" && spend) advancePane(origin);
   render();
   // Work started from a long answer's first line, by a key or a command, is followed from the end.
@@ -949,7 +954,7 @@ async function write(session, action, body, what, { onAccepted, onRejected, time
   // After the caller's own work on the accepted answer (a cleared draft or form), which runs before this timer.
   if (origin && receipt.kind === "accepted") setTimeout(() => {
     if (route()) advanceAfter(origin);
-    // A reply leaves its request open, so only now does the pane move on.
+    // A request without an id stays open until its snapshot, so only now does the pane move on.
     else if (!spend) { advancePane(origin); render(); }
   });
   return receipt.kind;
@@ -1108,7 +1113,7 @@ function withQueue(entry, queue) {
   const { queue: _, ...rest } = entry ?? {};
   return queue ? { ...rest, queue: true } : rest;
 }
-/** A write to a session with a visible request reached through the queue advances; the next requests are read in Next request order now. */
+/** An answer or Mark read on a visible request reached through the queue advances; the next requests are read in Next request order now. */
 function advanceFrom(id) {
   const row = rows().find((session) => session.id === id);
   if (!row?.attention || spentRequest(row) || !queued()) return undefined;
@@ -1119,6 +1124,15 @@ function advanceFrom(id) {
 
 /** A sheet or panel the reader has open: a late answer never closes it, and the page's keys do not act behind it. */
 const inHand = () => settings.open || Boolean(state.models || state.subs || state.waitMenu);
+
+/**
+ * A reply never moves the reader: from before it is sent, the right pane holds this session itself, so it stays also when
+ * its request clears before the receipt. The receipt carried here is of the action before.
+ */
+function stayAfterReply(session) {
+  state.carried = undefined;
+  if (!route()) holdPane(session, true);
+}
 
 /**
  * The same in the right pane. It moves on by itself as soon as the request is spent, so an answer or Mark read calls
@@ -1291,9 +1305,9 @@ const worktreeGlyph = (kind) => h("span", { class: `wt-mark${kind === "check" ? 
  * `hidden` counts child requests the reader cannot see: a request on a shown micro row is not counted again.
  */
 function rowFacts(session, withStep = true, hidden = session.hiddenChildRequests, compact = false) {
-  // A stepper line names the step, so the title does not repeat it; a mode it does not name stays, as on the dashboard.
+  // A stepper line names the step, so the title does not repeat it, and an orchestrator's line stands for its own; a mode it does not name stays, as on the dashboard.
   const closure = withStep && session.closure && CLOSURE_LABELS[session.closure];
-  const step = withStep && !closure && (compact || !(session.stepper || session.line?.kind === "waiting") || session.mode) && stepWord(session);
+  const step = withStep && !closure && (compact || !(session.stepper || session.orchestrator) || session.mode) && stepWord(session);
   // The state word says what the row is about; the dot says only that the agent works, or that a turn waits unread. A
   // request is always unread, and its word already says so. A board card's glyph says it instead.
   const dot = !withStep ? undefined : isLive(session) ? ["live", session.wait?.word ?? "Working"] : session.unread && !session.attention ? ["unread", "Unread"] : undefined;
@@ -1371,15 +1385,19 @@ const searchFolds = new Map();
 const rowTasks = (session, unit) => session.progress && !isFault(session) && h("span", { class: "row-tasks", role: "img", "aria-label": `${session.progress.completed} of ${session.progress.total} ${unit ?? "done"}` },
   meter(session.progress.completed, session.progress.total), h("span", { class: "count", "aria-hidden": "true" }, countParts(session.progress, unit)));
 
-/** What a working or resting row says after its name: a state worded alone, a wait, or the lead's word and its value. */
-function leadValue(line, name) {
-  const named = name && h("span", { class: "step-name inline" }, name);
+/**
+ * What a working or resting row says after its name: a state worded alone, a wait, which needs no name, or the lead's
+ * word and its value. An orchestrator's `count` ends it and is never cut.
+ */
+function leadValue(line, name, count, thinking = true) {
+  const counted = count && h("span", { class: "row-count" }, `· ${count}`);
+  const named = name && line?.kind !== "waiting" && h("span", { class: "step-name inline run-name" }, name);
   // Thinking is a state of its own, worded alone, as the chat's activity line says it.
-  if (!line) return h("span", { class: `row-value ${name ? "text step-line" : "thinking"}` }, named, h("span", { class: "one-line" }, "Thinking"));
+  if (!line) return h("span", { class: `row-value ${name ? "text step-line" : "thinking"}` }, named, thinking && h("span", { class: "one-line" }, "Thinking"), counted);
   const [word, tone] = LINE_WORDS[line.kind];
   // The value reads as text after its word; a tool call stays muted in the code face.
   return h("span", { class: `row-value${line.kind === "now" || line.kind === "last" ? " tool" : " text"}${line.kind === "waiting" || name ? " step-line" : ""}` }, named,
-    h("span", { class: "one-line" }, lineWord(name && line.kind === "waiting" ? "Waiting for" : word, tone), line.kind === "failed" || line.kind === "interrupted" ? " · " : " ", h("span", { class: "line-text" }, line.text)));
+    h("span", { class: "one-line" }, !(name && (line.kind === "doing" || line.kind === "task")) && [lineWord(word, tone), line.kind === "failed" || line.kind === "interrupted" ? " · " : " "], h("span", { class: "line-text" }, line.text)), counted);
 }
 
 /**
@@ -1387,19 +1405,19 @@ function leadValue(line, name) {
  * fits. A request leads the row itself (`rowParts()`).
  */
 function statusRow(session, childrenShown = false) {
-  const progress = rowTasks(session, session.progress && taskUnit(session.progress, session));
-  // A declared run reads ORCH in every state, as on the dashboard, also while its agent plans.
+  // An orchestrator's line says its count in words.
+  const progress = !session.runCount && rowTasks(session, session.progress && taskUnit(session.progress, session));
+  // A declared run reads ORCH unless it waits, as on the dashboard, also while its agent plans.
   const orchestrates = session.orchestrator ? "ORCH" : undefined;
   // The step's nodes take the whole line and carry their own counts.
   if (session.stepper) return h("div", { class: "status-line" },
-    h("span", { class: "row-value text step-line" }, h("span", { class: "step-name inline" }, orchestrates ?? session.stepper.label), stepperNodes(session.stepper, "compact")));
+    h("span", { class: "row-value text step-line" }, h("span", { class: "step-name inline" }, session.stepper.label), stepperNodes(session.stepper, "compact")));
   const line = childrenShown && session.line?.kind === "sub" ? undefined : session.line;
   // A working agent with nothing else to say is thinking, as the chat's activity line says.
   const thinking = !line && Boolean(session.work);
-  if (!line && !thinking && !progress) return undefined;
-  // A wait takes the place of the step's nodes, never of its name.
-  const name = line?.tone === "fault" ? undefined : orchestrates ?? (line?.kind === "waiting" ? session.step ?? session.stepShort : undefined);
-  return h("div", { class: "status-line" }, line || thinking ? leadValue(line, name) : h("span", { class: "row-value" }), progress);
+  if (!line && !thinking && !progress && !session.runCount) return undefined;
+  const name = line?.tone === "fault" ? undefined : orchestrates;
+  return h("div", { class: "status-line" }, line || thinking || session.runCount ? leadValue(line, name, session.runCount, thinking) : h("span", { class: "row-value" }), progress);
 }
 
 /** What a request or fault leads its board card with, as an Inbox request row does. */
@@ -1417,7 +1435,7 @@ function cardEvidence(session) {
  * Other active.
  */
 function cardStatus(session, foreign) {
-  const { line } = session;
+  const line = session.boardLine ?? session.line;
   const next = session.steps?.[session.stepAt];
   const done = () => h("div", { class: "status-line" }, h("span", { class: "row-value step-done one-line" }, `Done · ${next ? `next ${titleCase(next.label ?? next.short)}` : "last step"}`));
   // Work that goes on past the finished step keeps its line; the check beside the title says the step is done.
@@ -2792,7 +2810,8 @@ function composer(session, interaction, blocked, keys) {
       state.chat.following = true;
     }
     let message;
-    const result = await write(session, "reply", { ...target(session), text: wire, delivery }, DELIVERY_RECEIPTS[delivery], { advance: true, onAccepted: (data) => { message = data.message; } });
+    stayAfterReply(session);
+    const result = await write(session, "reply", { ...target(session), text: wire, delivery }, DELIVERY_RECEIPTS[delivery], { onAccepted: (data) => { message = data.message; } });
     if (reply) {
       state.sent = result === "accepted" || result === "unknown"
         ? state.sent.map((entry) => entry.localId === reply.localId ? { ...entry, status: result, message } : entry)
@@ -2832,7 +2851,8 @@ function composer(session, interaction, blocked, keys) {
       tiles: items.map(({ mimeType, bytes, width, height }, index) => pictureTile({ bytes: bytes.length, width, height }, `Picture ${index + 1} of ${count}`, async () => new Blob([bytes], { type: mimeType }))) };
     if (state.chat?.id === session.id) { state.sent = [...state.sent, reply]; state.chat.following = true; }
     let message;
-    const result = await write(session, "reply", { ...target(session), text, delivery, images }, what, { onAccepted: (data) => { message = data.message; }, advance: true, type: IMAGE_REPLY_TYPE, timeout: IMAGE_WRITE_TIMEOUT_MS });
+    stayAfterReply(session);
+    const result = await write(session, "reply", { ...target(session), text, delivery, images }, what, { onAccepted: (data) => { message = data.message; }, type: IMAGE_REPLY_TYPE, timeout: IMAGE_WRITE_TIMEOUT_MS });
     state.sent = result === "accepted" || result === "unknown"
       ? state.sent.map((entry) => entry.localId === reply.localId ? { ...entry, status: result, message } : entry)
       : state.sent.filter((entry) => entry.localId !== reply.localId);
@@ -2996,6 +3016,22 @@ function syncDockBar(dock, body, session, open, preview) {
 function keepDockFocus(event) {
   if (event.target.closest?.("button")) event.preventDefault();
 }
+/**
+ * On a phone the status line hides while you type, so a press on a key above the box, such as Mark read after a reply,
+ * would move that key away before release too. The key takes the focus once the press has landed, as it would have done.
+ */
+let pressedKey;
+app.addEventListener("pointerdown", (event) => {
+  pressedKey = undefined;
+  // A key that already prevented this keeps the box's focus on purpose.
+  if (pad.matches || event.defaultPrevented || !document.activeElement?.matches(".dock textarea")) return;
+  keepDockFocus(event);
+  if (event.defaultPrevented) pressedKey = event.target.closest("button");
+});
+app.addEventListener("click", (event) => {
+  if (pressedKey?.contains(event.target)) pressedKey.focus({ preventScroll: true });
+  pressedKey = undefined;
+}, true);
 
 // ---- transcript ----
 
@@ -5037,7 +5073,7 @@ function syncHelper(root, session, data, chat) {
     data.details && cardField("Status", detailsLine(data.details)),
   ].filter(Boolean);
   const facts = [
-    ["running", JSON.stringify(running), running && (() => runningField(running, running.detail, memo))],
+    ["running", JSON.stringify(running), running && (() => cardField("Running", runningCall(running, running.detail, memo)))],
     ["wait", JSON.stringify(session.wait), session.wait && (() => cardField("Now", waitFact(session.wait)))],
     ["now", now, now && (() => cardField("Now", now))],
     ["doing", card.doing, live && card.doing && (() => cardField("Doing", card.doing))],
@@ -5356,10 +5392,11 @@ function helpersField(card, showSubs) {
   const value = running.length ? running.slice(0, 3).map((child) => [h("span", { class: "live" }, `${nerd.running} `), child.name, child.step && h("span", { class: "mono muted" }, ` ${child.step}`)]).flatMap((part, index) => index ? [" · ", part] : [part])
     // Not running: counted by their own state word, as the list and the panel say it.
     : [...new Set(card.subagents.map(rowWord))].map((word) => `${card.subagents.filter((child) => rowWord(child) === word).length} ${word.toLowerCase()}`).join(" · ");
+  const split = card.helperSplit && h("div", { class: "muted" }, card.helperSplit);
   return showSubs
     ? h("div", { class: "card-field" }, h("button", { class: "card-label sub-key", type: "button", "aria-label": `Subagents, ${card.subagents.length}`, onclick: showSubs }, "Subagents ›"),
-        h("div", { class: "card-value" }, h("span", {}, value)))
-    : cardField("Subagents", h("span", {}, value));
+        h("div", { class: "card-value" }, h("span", {}, value), split))
+    : cardField("Subagents", h("span", {}, value), split);
 }
 
 const stepperField = (stepper) => h("div", { class: "card-field" }, h("span", { class: "card-label step-name" }, stepper.label), h("div", { class: "card-value" }, stepperNodes(stepper, "full")));
@@ -5828,7 +5865,7 @@ function paletteItems(entry) {
       write({ id: shown.id }, "later", { piSessionId: shown.piSessionId, requestId: shown.requestId, revision: shown.revision, preset }, undefined,
         { onAccepted: (data) => {
           // The reader chose to defer it: the pane moves on to the next request.
-          if (hold && state.paneHeld === hold && hold.id === shown.id && hold.piSessionId === shown.piSessionId && hold.requestId === shown.requestId) state.paneHeld = undefined;
+          if (hold && state.paneHeld === hold && hold.id === shown.id && hold.piSessionId === shown.piSessionId && (hold.stay || hold.requestId === shown.requestId)) state.paneHeld = undefined;
           return { kind: "accepted", text: `Later · ${laterTime(data.until)}` };
         } });
     } }));
@@ -6360,14 +6397,22 @@ function paneRequest() {
   // The held request stays while it is outstanding, also once another surface defers it: a draft or note on it stays.
   const hold = state.paneHeld;
   const same = (row) => row.id === hold.id && row.piSessionId === hold.piSessionId;
-  const held = hold && (open.find((row) => same(row) && row.attention.requestId === hold.requestId)
+  const held = hold && (hold.stay ? state.snapshot?.tiers.flatMap((tier) => tier.sessions).find(same) : open.find((row) => same(row) && row.attention.requestId === hold.requestId)
     ?? (hold.requestId ? rows().find((row) => same(row) && row.snooze?.deferred && row.snooze.requestId === hold.requestId) : undefined));
-  // A hold ends with its request: handled here or gone, it never comes back to displace the first request.
+  // A hold ends with its request, or after a reply with its conversation, once that is parked, archived or gone: it never comes back to displace the first request.
   if (state.paneHeld && !held) state.paneHeld = undefined;
   return held ?? open[0];
 }
-/** The reader engaged the pane's request: it stays until they send, leave the list's `#/`, or the request goes. */
-const holdPane = (row) => { state.paneHeld = { id: row.id, piSessionId: row.piSessionId, requestId: shownRequestId(row) }; };
+/**
+ * The reader engaged the pane's request: it stays until they answer it, leave the list's `#/`, or the request goes. `stay`,
+ * from a reply on, holds the session without its request, until an answer, Mark read, a pick or Next request.
+ */
+const holdPane = (row, stay = Boolean(state.paneHeld?.stay && state.paneHeld.id === row.id && state.paneHeld.piSessionId === row.piSessionId)) => {
+  const requestId = shownRequestId(row);
+  const hold = state.paneHeld;
+  // The same hold keeps its identity: Later lets go of the one it was chosen on.
+  if (hold?.id !== row.id || hold.piSessionId !== row.piSessionId || hold.requestId !== requestId || hold.stay !== stay) state.paneHeld = { id: row.id, piSessionId: row.piSessionId, requestId, stay };
+};
 
 /** One selected Inbox workspace. It uses the bounded detail read and never reads conversation history. */
 /** Finished calls shown under Now, as on the dashboard card; older ones fold under their own key. */
@@ -6512,7 +6557,7 @@ const PREVIEW_WORDS = { question: "Asks you", ready: "Ready", blocked: "Blocked"
 const PREVIEW_HELPERS = 2;
 
 /** The call in flight: its words, its age, and a key that opens its whole text in place. `memo.run` names the call left open. */
-function runningField(call, full, memo) {
+function runningCall(call, full, memo, lead) {
   const open = memo.run === call.at;
   const text = full && h("pre", { class: "run-text", hidden: !open, tabIndex: 0, "aria-label": "The whole call" }, full);
   const key = full && h("button", { class: "run-key", type: "button", "aria-label": "Show the whole call", "aria-expanded": String(open), onclick: () => {
@@ -6520,14 +6565,14 @@ function runningField(call, full, memo) {
     memo.run = text.hidden ? undefined : call.at;
     key.setAttribute("aria-expanded", String(!text.hidden));
   } }, icon("right"));
-  return cardField("Running", h("div", { class: "run-line" }, h("span", { class: "run-words" }, h("span", { class: "live" }, call.text), " ", h("span", { class: "log-age", "data-at": String(call.at) }, ageShort(call.at))), key), text);
+  return h("div", {}, h("div", { class: "run-line" }, h("span", { class: "run-words" }, lead, h("span", { class: "live" }, call.text), " ", h("span", { class: "log-age", "data-at": String(call.at) }, ageShort(call.at))), key), text);
 }
 
 /** The agent's message as Markdown. While it works, about four lines and a key for the rest; `memo.said` keeps it open. */
-function saidSection(memo) {
+function saidSection(memo, label = "Latest message") {
   const text = h("div", { class: "preview-copy md" });
   const key = h("button", { class: "link-btn said-key", type: "button", hidden: true, onclick: () => { memo.said = !memo.said; root.hubFit(); } });
-  const root = h("section", { class: "preview-said", "aria-label": "Latest message" }, text, key);
+  const root = h("section", { class: "preview-said", "aria-label": label }, text, key);
   root.hubText = text;
   root.hubFit = () => {
     const cut = root.hubCut && !memo.said;
@@ -6548,15 +6593,116 @@ function showSaid(root, message, writing, cut) {
   root.hubFit();
 }
 
+const agoSpan = (at) => h("span", { class: "ago", "data-at": String(at) }, agoText(at));
+
+/**
+ * The agent's messages of this turn before its latest one, as far as they are read: the conversation's own items after
+ * your message, by id. A message still being written has none yet; once recorded it is known by its own time.
+ */
+function earlierMessages({ chat, turn }, { writing, lastMessageAt, turn: { latest } }) {
+  const from = chat.items.slice(chat.items.findIndex((item) => item.id === turn.user) + 1);
+  // A page can already hold your next message: what follows it is another turn's.
+  const next = from.findIndex((item) => item.role === "user");
+  const said = (next < 0 ? from : from.slice(0, next)).filter((item) => item.role === "assistant" && item.text.trim());
+  const end = said.findIndex((item) => writing ? item.started === lastMessageAt : item.id === latest);
+  return end < 0 ? said : said.slice(0, end);
+}
+const earlierLeft = ({ chat, turn }) => chat.before !== undefined && !chat.items.some((item) => item.id === turn.user);
+
+/**
+ * Read them through the conversation's own pages: the newest page, or one more older page with `older`. Kept only with
+ * this preview's body (`memo`); an answer that comes after the turn changed finds `memo.earlier` replaced and is dropped.
+ */
+async function readEarlier(session, memo, words, older = false) {
+  const { earlier } = memo;
+  if (earlier.loading) return;
+  const { chat, turn } = earlier;
+  Object.assign(earlier, { loading: true, error: undefined, older, seen: words.turn.messages });
+  render(false);
+  const expected = `expectedPi=${encodeURIComponent(session.piSessionId)}`;
+  try {
+    if (!older) {
+      const { session: row, conversation, unavailable } = await getJson(`/api/sessions/${session.id}?${expected}${chat.revision === undefined ? "" : `&since=${encodeURIComponent(`${chat.branchId}:${chat.revision}`)}`}`);
+      if (memo.earlier !== earlier) return;
+      if (!conversation) throw new Error(unavailable ?? "Session is not running");
+      if (row.instanceId !== session.instanceId || conversation.branchId !== turn.branchId) throw new Error("The conversation changed");
+      if (!conversation.unchanged) acceptPage(chat, conversation);
+    }
+    // A page can hold tool calls alone, or only a newer turn: read on until this turn's latest is there and a message came
+    // before it, or your own is reached.
+    const { latest } = words.turn;
+    for (const had = older ? earlierMessages(earlier, words).length : 0; earlierLeft(earlier) && (earlierMessages(earlier, words).length <= had || latest && !chat.items.some((item) => item.id === latest));) {
+      const page = await getJson(`/api/sessions/${session.id}/conversation?before=${encodeURIComponent(chat.before)}&branch=${encodeURIComponent(turn.branchId)}&${expected}`);
+      if (memo.earlier !== earlier) return;
+      acceptPage(chat, page, true);
+    }
+  } catch (error) { earlier.error = `Could not load · ${error.message}`; }
+  finally {
+    earlier.loading = false;
+    if (memo.earlier === earlier) render(false);
+  }
+}
+
+/** Open or fold them. The key moves from under the message to above the list, and takes keyboard focus with it. */
+function toggleEarlier(session, memo, words) {
+  const focused = document.activeElement?.matches(".earlier-key");
+  const { branchId, user } = words.turn;
+  const earlier = memo.earlier ??= { chat: newTranscript(), turn: { branchId, user }, said: new Map() };
+  earlier.open = !earlier.open;
+  if (earlier.open) void readEarlier(session, memo, words); else render(false);
+  if (focused) document.querySelector(".preview-body .earlier-key")?.focus();
+}
+
+/** Agent: when it spoke, its latest message, and how many it wrote since yours, which open above it, oldest first. */
+function syncAgent(root, session, memo, words, cut) {
+  const count = words.turn ? words.turn.messages - 1 : 0;
+  const earlier = count > 0 && memo.earlier?.open ? memo.earlier : undefined;
+  const key = () => h("button", { class: "fold-key earlier-key", type: "button", "aria-expanded": String(Boolean(earlier)), onpointerdown: (event) => event.preventDefault(),
+    onclick: () => toggleEarlier(session, memo, root.hubWords) });
+  // The keys outlive a poll: they act on the words shown when they are pressed.
+  root.hubWords = words;
+  sync(root, [
+    ["fewer", true, earlier && key],
+    ["earlier", true, earlier && (() => h("ul", { class: "earlier-said", "aria-label": "Earlier messages" }))],
+    ["meta", [words.lastMessageAt, count], (words.lastMessageAt !== undefined || count > 0) && (() => h("p", { class: "said-meta" }, words.lastMessageAt !== undefined && agoSpan(words.lastMessageAt),
+      count > 0 && `${words.lastMessageAt === undefined ? "" : " · "}latest of ${count + 1}`))],
+    ["said", true, () => saidSection(memo)],
+    ["more", true, count > 0 && !earlier && key],
+  ]);
+  const toggle = root.querySelector(":scope > .earlier-key");
+  const label = `${count} earlier${earlier ? " · Show fewer" : ""}`;
+  if (toggle && toggle.textContent !== label) toggle.textContent = label;
+  showSaid(root.hubParts.get("said").el, words.lastMessage, Boolean(words.writing), cut);
+  if (!earlier) return;
+  const { loading, error, older } = earlier;
+  const items = earlierMessages(earlier, words);
+  const list = root.hubParts.get("earlier").el;
+  const read = (more) => () => void readEarlier(session, memo, root.hubWords, more);
+  sync(list, [
+    ["older", loading, items.length > 0 && earlierLeft(earlier) && (() => h("li", {}, h("button", { class: "link-btn", type: "button", disabled: loading, onclick: read(true) }, loading && older ? "Loading…" : "Show older")))],
+    ...items.map((item) => [`m:${item.id}`, true, () => {
+      if (!earlier.said.has(item.id)) earlier.said.set(item.id, {});
+      return h("li", {}, item.at !== undefined && h("p", { class: "said-meta" }, agoSpan(item.at)), saidSection(earlier.said.get(item.id), "Earlier message"));
+    }]),
+    ["state", error ?? "", error ? () => h("li", { class: "muted" }, error, " ", h("button", { class: "link-btn", type: "button", onclick: read(older) }, "Retry"))
+      : loading && !items.length && (() => h("li", { class: "muted" }, "Loading…"))],
+  ]);
+  for (const item of items) showSaid(list.hubParts.get(`m:${item.id}`).el.lastChild, item.text, false, true);
+  // The message that was the latest joins the list.
+  if (!loading && !error && earlier.seen !== words.turn.messages) queueMicrotask(() => { if (memo.earlier === earlier) void readEarlier(session, memo, words); });
+}
+
 /** What the reader is at: the control in focus, else the first part below the header once they scrolled. */
 function previewPlace(body, header) {
   const pane = body.closest(".board-pane");
   const focus = document.activeElement;
   const box = focus?.getBoundingClientRect();
-  // Not the message's own key, which its growing text pushes down, nor a control scrolled out of view.
-  const held = body.contains(focus) && focus !== body && !focus.matches(".said-key") && box.bottom > header.getBoundingClientRect().bottom && box.top < innerHeight;
+  // Not a key under a message, which its growing text pushes down, nor a control scrolled out of view.
+  const held = body.contains(focus) && focus !== body && !focus.matches(".said-key, .earlier-key[aria-expanded=false]") && box.bottom > header.getBoundingClientRect().bottom && box.top < innerHeight;
+  // The smallest part: of the agent's words its message, and of the earlier ones the one being read.
+  const parts = (el) => el.matches(".preview-facts, .agent-said, .earlier-said") ? [...el.children].flatMap(parts) : el.querySelector(":scope > .card-value > .agent-said") ? parts(el.querySelector(".agent-said")) : [el];
   const at = held ? focus
-    : (pane ? pane.scrollTop : window.scrollY) > 0 ? [...body.children].flatMap((el) => el.matches(".preview-facts") ? [...el.children] : [el]).find((el) => el.getBoundingClientRect().bottom > header.getBoundingClientRect().bottom) : undefined;
+    : (pane ? pane.scrollTop : window.scrollY) > 0 ? [...body.children].flatMap(parts).find((el) => el.getBoundingClientRect().bottom > header.getBoundingClientRect().bottom) : undefined;
   const top = at?.getBoundingClientRect().top;
   return () => { if (at?.isConnected) { const moved = at.getBoundingClientRect().top - top; if (moved) (pane ?? window).scrollBy(0, moved); } };
 }
@@ -6635,20 +6781,24 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const question = asking || attention?.kind === "question";
   const working = !copy && !question && !fault && (isLive(session) || Boolean(interaction?.writing));
   const next = paneOpen() && attention?.kind === "ready" && open && !interaction.pending.length ? interaction.nextSkill : undefined;
+  // The agent works or rests, and nothing asks, failed or was cut off: the page reads in the order things happened.
+  const ordinary = !copy && !question && !fault && !session.turnEnd;
   const goal = session.subtitle ?? card?.goal;
-  const headline = asking ? undefined : copy?.title ?? copy?.text ?? (resting && !working ? card?.lastOutcome : undefined);
+  const outcome = !copy && resting && !working ? card?.lastOutcome : undefined;
+  const headline = asking || ordinary ? undefined : copy?.title ?? copy?.text ?? outcome;
   const factsBefore = body.hubParts?.get("facts")?.el.hubParts;
   const patch = deferred && body.hubHandoff && (factsBefore?.get("evidence")?.el.hubOutput ?? body.hubParts?.get("held-patch")?.el);
   // A failed poll must not collapse the page under the reader. The body belongs to this exact
   // session, bridge and request. Keep only its displayed text, never stale interaction controls.
   const lost = data?.unavailable && session.canInteract;
-  const message = lost ? body.hubMessage : interaction?.lastMessage;
-  body.hubMessage = message;
+  const words = lost ? body.hubWords ?? {} : (({ lastPrompt, lastPromptAt, lastMessage, lastMessageAt, writing, turn, previousMessage }) => ({ lastPrompt, lastPromptAt, lastMessage, lastMessageAt, writing, turn, previousMessage }))(interaction ?? {});
+  body.hubWords = words;
+  const message = words.lastMessage;
+  const previous = message ? undefined : words.previousMessage;
   const showMessage = message && ![headline, copy?.text, copy?.recommendation].includes(message);
-  // Your latest prompt, unless it only repeats text this page already shows. Kept like the message through a failed poll.
-  const prompt = lost ? body.hubPrompt : interaction?.lastPrompt;
-  body.hubPrompt = prompt;
-  const beside = [session.title, goal, card?.doing, headline, copy?.text, copy?.recommendation, ...(interaction?.pending ?? []).flatMap((request) => request.questions.map((item) => item.ask))];
+  // Your latest prompt, unless it only repeats text this page already shows.
+  const prompt = words.lastPrompt;
+  const beside = [session.title, goal, card?.doing, headline ?? outcome, copy?.text, copy?.recommendation, ...(interaction?.pending ?? []).flatMap((request) => request.questions.map((item) => item.ask))];
   const showPrompt = prompt && !repeatsText(prompt, beside);
   // Never kept through a failed read: a message that no longer waits must not stay.
   const { edits, gone: goneEdits } = waitEditsOf(session, interaction?.queued?.messages);
@@ -6676,7 +6826,8 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const queuedPart = ["queued", true, waitingLines.some(([, , build]) => build) && (() => cardField("Queued", h("ul", { class: "preview-queued", "aria-label": "Waiting messages" })))];
   const list = !card?.run && card?.list;
   const progress = !card?.run && (list?.progress ?? session.progress);
-  const item = list && list.items[openItem(list.items)]?.text;
+  // A run's one ticket shows also once it is committed.
+  const item = list && (list.items[openItem(list.items)] ?? (session.orchestrator && list.items.length === 1 ? list.items[0] : undefined))?.text;
   const doing = !card?.run && !session.stepDone && card?.doing && !(item && repeatsText(card.doing, [item])) ? card.doing : undefined;
   const helpers = card?.subagents.filter(isLive) ?? [];
   const moreHelpers = Math.max(session.runningSubagents, helpers.length) - Math.min(helpers.length, PREVIEW_HELPERS);
@@ -6687,22 +6838,49 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const now = !working || call ? undefined : silent || (session.work?.compacting ? "Compacting…" : interaction?.writing ? "Writing…"
     // Without a live bridge the page cannot tell writing from waiting.
     : session.status === "running" && interaction ? "Waiting for the model" : undefined);
+  // A parent whose turn ended waits for its subagents: the work goes on.
+  const active = working || Boolean(session.wait);
+  const step = card?.step && `${card.step.at} of ${card.step.of}: ${card.step.label}${card.step.done ? ", complete" : ""}`;
+  const nowLines = [
+    ["running", JSON.stringify([call, callText]), working && call && (() => runningCall(call, callText, memo, "Running "))],
+    ["words", JSON.stringify([session.wait, now]), (session.wait || now) && (() => h("span", {}, session.wait ? waitFact(session.wait) : now))],
+    ["step", step, step && (() => h("span", { class: "muted" }, `Step ${step}`))],
+  ].filter(([, , build]) => active && build);
   const childWords = (child) => child.compacting ? "Compacting…" : child.doing ?? child.task ?? child.last;
+  const progressFacts = [
+    ["tasks", JSON.stringify([progress, item, session.steps?.length]), progress && (() => cardField("Tasks", h("span", { class: "list-head" }, meter(progress.completed, progress.total), h("span", { class: "count" }, taskCount(progress, session))), item && h("span", {}, item)))],
+    // A run of one ticket sends its list without a count. A session with steps of its own lists those, not a ticket.
+    ["ticket", item, !progress && session.orchestrator && !session.steps && item && (() => cardField("Ticket", item))],
+    ["doing", doing, doing && (active || !ordinary) && (() => cardField("Doing", doing))],
+    ["helper", JSON.stringify([helpers.slice(0, PREVIEW_HELPERS).map((child) => [child.name, childWords(child)]), moreHelpers, card?.helperSplit]), helpers.length > 0 && (() => cardField(helpers.length > 1 ? "Subagents" : "Subagent",
+      helpers.slice(0, PREVIEW_HELPERS).map((child) => h("span", { class: "fact-helper" }, h("span", {}, child.name), " ", childWords(child) && h("span", { class: "muted" }, childWords(child)))),
+      moreHelpers > 0 && h("span", { class: "muted" }, `${moreHelpers} more`), card?.helperSplit && h("span", { class: "muted" }, card.helperSplit)))],
+  ];
   const work = () => [
-    ["running", JSON.stringify([call, callText]), working && call && (() => runningField(call, callText, memo))],
+    ["running", JSON.stringify([call, callText]), working && call && (() => cardField("Running", runningCall(call, callText, memo)))],
     ["wait", JSON.stringify(session.wait), session.wait && (() => cardField("Now", waitFact(session.wait)))],
     ["now", now, now && (() => cardField("Now", now))],
-    ["tasks", JSON.stringify([progress, item, session.steps?.length]), progress && (() => cardField("Tasks", h("span", { class: "list-head" }, meter(progress.completed, progress.total), h("span", { class: "count" }, taskCount(progress, session))), item && h("span", {}, item)))],
-    ["doing", doing, doing && (() => cardField("Doing", doing))],
-    ["helper", JSON.stringify([helpers.slice(0, PREVIEW_HELPERS).map((child) => [child.name, childWords(child)]), moreHelpers]), helpers.length > 0 && (() => cardField(helpers.length > 1 ? "Subagents" : "Subagent",
-      helpers.slice(0, PREVIEW_HELPERS).map((child) => h("span", { class: "fact-helper" }, h("span", {}, child.name), " ", childWords(child) && h("span", { class: "muted" }, childWords(child)))),
-      moreHelpers > 0 && h("span", { class: "muted" }, `${moreHelpers} more`)))],
-    ["step", JSON.stringify(card?.step), card?.step && (() => cardField("Step", `${card.step.at} of ${card.step.of}: ${card.step.label}${card.step.done ? ", complete" : ""}`))],
+    ...progressFacts,
+    ["step", step, step && (() => cardField("Step", step))],
+  ];
+  // One published before your message stands above it too.
+  const outcomeBefore = !message && (words.lastPromptAt === undefined ? Boolean(previous) : card?.lastOutcomeAt <= words.lastPromptAt);
+  const outcomePart = ["outcome", outcome, outcome && ![message, previous?.text].some((text) => text && repeatsText(outcome, [text])) && (() => cardField("Outcome", outcome))];
+  // You and the agent, oldest first. What the agent said before your message stands above it, so it never reads as the answer.
+  const timeline = () => [
+    ["goal", goal, goal && (() => cardField("Goal", h("span", { class: "preview-goal" }, goal)))],
+    ["before", true, previous && (() => cardField("Agent", h("div", { class: "agent-said" })))],
+    ...(outcomeBefore ? [outcomePart] : []),
+    ["you", [showPrompt ? prompt : "", words.lastPromptAt], showPrompt && (() => cardField("You", words.lastPromptAt !== undefined && h("p", { class: "said-meta" }, agoSpan(words.lastPromptAt)), h("span", { class: "prompt-text", title: prompt }, prompt)))],
+    ["agent", true, message && (() => cardField("Agent", h("div", { class: "agent-said" })))],
+    ...(outcomeBefore ? [] : [outcomePart]),
+    ["now", true, nowLines.length > 0 && (() => cardField("Now"))],
+    ...progressFacts, queuedPart,
   ];
   const goalFact = ["goal", goal, goal && (() => cardField("Goal", goal))];
   const artifact = attention?.artifact;
   const proof = session.evidence && !spentRequest(session) ? session.evidence : undefined;
-  const facts = (question ? [queuedPart] : session.status === "error" ? [] : copy ? [
+  const facts = (ordinary ? timeline() : question ? [queuedPart] : session.status === "error" ? [] : copy ? [
     ["evidence", [artifact, proof?.token], artifact && (() => evidenceFact(session, proof))], goalFact, you, queuedPart,
   ] : [...(headline ? [goalFact] : []), ...work(), you, queuedPart]).filter(([, , build]) => build);
 
@@ -6716,7 +6894,8 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const extra = !card ? [] : [
     session.contextUse && cardField("Context", contextText(session.contextUse)),
     card.stepper && !card.run && stepperField(card.stepper),
-    card.run && card.doing && cardField("Doing", card.doing),
+    ordinary && !active && step && cardField("Step", step),
+    card.run ? card.doing && cardField("Doing", card.doing) : ordinary && !active && doing && cardField("Doing", doing),
     place.node,
     // A preview has no bound conversation to leave from, so a fork's original is only named.
     card.forkOf && cardField("From", card.forkOf.title),
@@ -6736,14 +6915,14 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   } });
   const opened = (name) => memo.folds.has(name) && folds.some((fold) => fold[0] === name);
   const fold = (name) => [`fold-${name}`, true, opened(name) && (() => h("div", { class: `preview-${name} fold-body`, id: `fold-${name}` }))];
-  const quiet = card && !session.turnEnd && !working && !copy && !question && !fault && !goal && !headline && !message && !showPrompt && !session.closure && !facts.length;
+  const quiet = card && !session.turnEnd && !working && !copy && !question && !fault && !goal && !headline && !message && !previous && !showPrompt && !session.closure && !facts.length;
   const lifecycle = card && lifecycleText(session, card);
   const faultText = card?.error ?? (session.line?.tone === "fault" ? session.line.text : undefined) ?? "Session reported an error";
   sync(body, [
     ["conversation", session.id, !pad.matches && (() => h("div", { class: "preview-open" }, way()))],
     ["lifecycle", lifecycle, lifecycle && (() => h("p", { class: "card-lifecycle muted" }, lifecycle))],
     ["asked", true, question && showPrompt && (() => h("div", { class: "preview-asked" }))],
-    ["goal", goal ?? "", !copy && !question && !headline && goal && (() => h("p", { class: "preview-copy preview-goal" }, goal))],
+    ["goal", goal ?? "", !ordinary && !copy && !question && !headline && goal && (() => h("p", { class: "preview-copy preview-goal" }, goal))],
     // Before an older request: the failure is what brought the session up.
     ["fault", faultText, fault && (turnFailed(session) || !copy && !question) && (() => h("p", { class: "pre preview-copy preview-fault" }, faultText))],
     // A question has its form's look from the start, so nothing changes size when the form arrives.
@@ -6753,7 +6932,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ["request-text", copy?.text ?? "", !asking && copy?.text && copy.text !== headline && (() => h("p", { class: "pre preview-copy" }, copy.text))],
     ["recommendation", copy?.recommendation ?? "", copy?.recommendation && (() => h("p", { class: "pre preview-copy preview-next" }, copy.recommendation))],
     ["resume", blocked, session.status === "error" && !question && !reloading(session) && (() => h("div", {}, resumeKey(session, blocked, "btn")))],
-    ["said", true, showMessage && !folded && session.status !== "error" && (() => saidSection(memo))],
+    ["said", true, !ordinary && showMessage && !folded && session.status !== "error" && (() => saidSection(memo))],
     ["held-patch", true, patch?.hubComplete && (() => patch)],
     ["request", request?.tone, (request?.parts.length || next) && (() => h("section", { class: `block ${request?.tone ?? "request"}` }))],
     ["quiet", true, quiet && (() => h("p", { class: "card-quiet" }))],
@@ -6768,8 +6947,16 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   if (part("said")) showSaid(part("said"), message, Boolean(interaction?.writing), working);
   if (part("request")) sync(part("request"), [["next", [next, blocked], next && (() => nextSkillButton(session, next, blocked, true))], ...(request?.parts ?? [])]);
   if (part("quiet")) { const text = quietLine(session); if (part("quiet").textContent !== text) part("quiet").textContent = text; }
+  // Another turn, branch or bridge never shows the messages read for this one.
+  if (memo.earlier && !(ordinary && message && words.turn?.branchId === memo.earlier.turn.branchId && words.turn.user === memo.earlier.turn.user)) memo.earlier = undefined;
   if (part("facts")) {
+    part("facts").classList.toggle("timeline", ordinary);
     sync(part("facts"), facts);
+    const fact = (name) => ordinary && part("facts").hubParts.get(name)?.el.querySelector(".card-value");
+    if (fact("now")) sync(fact("now"), nowLines);
+    // From before your message: no count, and cut, so it never pushes the rest away.
+    if (fact("before")) syncAgent(fact("before").firstChild, session, memo.before ??= {}, { lastMessage: previous.text, lastMessageAt: previous.at }, true);
+    if (fact("agent")) syncAgent(fact("agent").firstChild, session, memo, words, active);
     if (card?.run) syncTickets(part("facts").hubParts.get("run").el, session, card.run);
     const list = part("facts").querySelector(".preview-queued");
     if (list) {
@@ -6794,7 +6981,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   if (part("fold-message")) { sync(part("fold-message"), [["said", true, () => saidSection(memo)]]); showSaid(part("fold-message").firstElementChild, message, Boolean(interaction?.writing), false); }
   if (part("fold-tasks")) sync(part("fold-tasks"), [["list", JSON.stringify(list), () => h("div", {}, list.head && h("p", { class: "muted" }, list.head), checklist(list, memo, true, false))]]);
   if (part("fold-commands")) sync(part("fold-commands"), [["log", JSON.stringify(card.log), () => cardLog(card.log)]]);
-  if (part("fold-details")) sync(part("fold-details"), [["fields", JSON.stringify([card, session.contextUse, session.steps, session.orchestrator, data.details]), () => h("div", { class: "card-fields" }, extra)]]);
+  if (part("fold-details")) sync(part("fold-details"), [["fields", JSON.stringify([card, session.contextUse, session.steps, session.orchestrator, data.details, ordinary, active]), () => h("div", { class: "card-fields" }, extra)]]);
   returnPlace();
   const dock = root.hubParts.get("dock").el;
   dock.hubHold = hold;
@@ -6823,7 +7010,7 @@ function syncPane(root) {
   const binding = paneBinding(row);
   const cached = state.paneDetail?.binding === binding ? state.paneDetail : undefined;
   if (!cached && state.paneDetail?.loading !== binding) queueMicrotask(() => loadPaneDetail(row));
-  syncPreview(root, row, cached?.data, { passive: true, error: cached?.error });
+  syncPreview(root, row, state.paneDetail?.data, { passive: true, error: cached?.error });
 }
 
 /** The chosen session's preview, on the page or beside the board. */

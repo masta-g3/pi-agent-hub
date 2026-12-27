@@ -15,7 +15,7 @@ import { interactionTarget } from "../app/session-interaction.js";
 import { SESSION_CHANGED, type HistoricalForkInput, type HistoricalForkResult, type SessionInput } from "../app/session-lifecycle.js";
 import { isObject } from "../core/atomic-json.js";
 import { FolderError, type FolderListing } from "../core/folders.js";
-import { BRANCH_GONE, validForkText, validToolCall, type ConversationRead, type Exchange, type Picture, type ToolDetail } from "../core/conversation.js";
+import { BRANCH_GONE, validForkText, validToolCall, type ConversationRead, type Exchange, type LastWords, type Picture, type ToolDetail } from "../core/conversation.js";
 import { claimRefused, heldRefused, DELIVERY_UNCONFIRMED, FORK_VERSION_ERROR, forkPromptChanged, INTERACTION_BYTE_CAP, isForkUuid, validForkSelection, type ForkSelection, IMAGE_FRAME_CAP, IMAGE_REPLY_TYPE, IMAGES_UNAVAILABLE, imageDimensions, imageReplyError, validPictureRef, parseInteractionRequest, returnedText, sameInteractionTarget, type AnswerInput, type InteractionIdentity, type InteractionTarget, type MessageDelivery, type MessageSent, type QueuedChange, type QueuedChanged, type ReplyImage, type SessionInteractionState, type SessionModels, type StopResult, type TakenBack, type ThinkingLevelName } from "../core/session-interaction.js";
 import type { SessionFavorite } from "../core/session-favorites.js";
 import { nextSkill, workflowSkillSteps } from "../core/skill-reply.js";
@@ -1100,8 +1100,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         card,
         ...details,
         interaction: {
-          ...(!withConversation && state.lastMessage ? { lastMessage: state.lastMessage, ...(state.writing ? { writing: true } : {}) } : {}),
-          ...(!withConversation && state.lastPrompt ? { lastPrompt: state.lastPrompt } : {}),
+          ...(withConversation ? {} : lastWordsOf(state)),
           ...(state.queued ? { queued: state.queued } : {}),
           ...(!withConversation && state.call ? { call: state.call } : {}),
           ...(!withConversation && state.eventAt !== undefined ? { eventAt: state.eventAt } : {}),
@@ -1165,6 +1164,11 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       await new Promise<void>((done) => { server.close(() => done()); server.closeAllConnections(); });
     },
   };
+}
+
+/** What the preview shows of the last exchange; an older bridge sends no times, count or earlier message. */
+function lastWordsOf({ lastPrompt, lastPromptAt, lastMessage, lastMessageAt, writing, turn, previousMessage }: SessionInteractionState): LastWords {
+  return { lastPrompt, lastPromptAt, lastMessage, lastMessageAt, writing, turn, previousMessage };
 }
 
 /** The dashboard's `>`: the next step's skill, only while Pi is idle with no question pending. */
