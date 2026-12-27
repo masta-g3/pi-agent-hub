@@ -1,5 +1,5 @@
 import { nextUpdatedAt } from "./session-version.js";
-import type { ManagedSession } from "./types.js";
+import type { HelperEnding, ManagedSession } from "./types.js";
 
 /** Rows read and written by one locked registry mutation. */
 export interface RegistryChange {
@@ -25,6 +25,22 @@ export interface SessionUndo {
   label: string;
   /** `piSessionId` guards against a replaced conversation and is never restored. */
   changes: { id: string; piSessionId?: string; before: UndoValues; after: UndoValues }[];
+}
+
+/** Ended helpers the user took off a list. It lives beside the registry undos and touches no registry row. */
+export interface RemovedHelpers {
+  /** The parent they belong to. */
+  sessionId: string;
+  label: string;
+  removed: readonly HelperEnding[];
+}
+
+/** What Undo could not bring back, in words; nothing when all are back. */
+export function missedRestore(taken: number, restored: number, parentListed: boolean): string | undefined {
+  return restored === taken ? undefined
+    : restored ? `Restored ${restored} of ${taken}; the others run again or are gone`
+    : !parentListed ? `Not restored · ${taken === 1 ? "its" : "their"} parent is gone`
+    : `Not restored · ${taken === 1 ? "it runs" : "they run"} again or ${taken === 1 ? "is" : "are"} gone`;
 }
 
 export function sessionUndo(kind: UndoKind, change: RegistryChange | undefined, sessionId: string, title: string, label: string): SessionUndo | undefined {

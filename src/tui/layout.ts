@@ -209,7 +209,7 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
     for (let i = 0; i < announcement.targets.length; i += 1) layout.announcementRowTargets[1 + filterLines.length + i] = announcement.targets[i];
     return { ...layout, ...headerHits(summary, layout.lines) };
   }
-  const syntheticSelection = model.sections.some((section) => section.selected || section.archiveDisclosure?.selected);
+  const syntheticSelection = model.sections.some((section) => section.selected || section.archiveDisclosure?.selected || section.groups.some((group) => group.sessions.some((session) => session.endedFold?.selected)));
   const board = model.grouping === "stage" && !model.noMatches;
   // Pins leave the dashboard a sidebar, where lanes stack.
   const shape = board ? boardShape(width, model.pinMode ? 0 : model.sections.filter((section) => section.step !== undefined).length) : undefined;
@@ -925,12 +925,13 @@ function lastChild(session: RenderSession, siblings: RenderSession[]): boolean {
 }
 
 /** The line under a tree's last row that stands for its ended subagents. */
-function endedFoldLine(session: RenderSession, siblings: RenderSession[], width: number, styles: LayoutStyles): { id: string; line: string } | undefined {
-  const owner = siblings.find((candidate) => candidate.id === session.cockpitOwnerId);
-  if (!owner?.endedFold || siblings.slice(siblings.indexOf(session) + 1).some((candidate) => candidate.cockpitOwnerId === owner.id)) return undefined;
-  const { text, open } = owner.endedFold;
-  return { id: owner.id, line: truncate(`${width < BOARD_WIDE_CARD ? " " : "  "}${styles.accent(open ? glyphs.expanded : glyphs.collapsed)} ${styles.muted(text)}`, width) };
+function endedFoldLine({ endedFold: fold }: RenderSession, width: number, styles: LayoutStyles): string | undefined {
+  if (!fold) return undefined;
+  const line = `${width < BOARD_WIDE_CARD ? " " : "  "}${styles.accent(fold.open ? glyphs.expanded : glyphs.collapsed)} ${styles.muted(fold.text)}`;
+  // It has no card, so the selected line names its own key.
+  return fold.selected ? `${cardStripe(styles.accent)}${sliceByColumn(twoColumn(line, `${styles.accent("d")} ${styles.muted("Remove")}`, width), 1, width)}` : truncate(line, width);
 }
+const endedFoldTarget = (session: RenderSession): SessionListTarget => ({ kind: "ended-fold", id: session.cockpitOwnerId });
 
 interface SessionLineMeta {
   ownerId?: string;
@@ -1073,10 +1074,12 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
       for (let index = rowStart; index < rows.length; index++) rows[index]!.line = `${stripe}${sliceByColumn(rows[index]!.line, 1, width)}`;
     }
     if (session.selected) selectedEndIndex = rows.length - 1;
-    const fold = endedFoldLine(session, siblings, width, rowStyles);
-    if (fold) {
-      pushLine(fold.line, { kind: "ended-fold", id: fold.id }, session).priority = 3;
-      detailCount += 1;
+    const fold = endedFoldLine(session, width, rowStyles);
+    if (fold !== undefined) {
+      const row = pushLine(fold, endedFoldTarget(session), session);
+      // Selected, it windows like a title of its own.
+      if (session.endedFold!.selected) { row.context = context; selectedIndex = selectedEndIndex = rows.length - 1; }
+      else { row.priority = 3; detailCount += 1; }
     }
   };
   const releaseCue = model.guidance.releaseCue;
@@ -1466,7 +1469,7 @@ function laneSignals(section: RenderSection, room: number, styles: LayoutStyles)
 }
 
 /** A session's rows on the board, painted for their width; the rows of the selected owner's tree are plated. */
-interface BoardBlock { session: RenderSession; lines: string[]; /** The parent whose ended subagents the last line stands for. */ foldId?: string }
+interface BoardBlock { session: RenderSession; lines: string[]; }
 /** What a lane scrolls by: a card or subagent row, two cards side by side with their trees, or the empty-lane note. */
 interface BoardUnit { lane: number; cells: { width: number; blocks: BoardBlock[] }[]; rows: number; note?: string }
 
@@ -1477,19 +1480,19 @@ function boardBlock(session: RenderSession, siblings: RenderSession[], width: nu
     ? [renderSessionRow(session, width, inner, { repoMode: false, terminalWidth: width, childLast: lastChild(session, siblings) })]
     : draw(inner);
   const stripe = session.selected ? cardStripe(selectionTone(session, inner)) : "";
-  const fold = endedFoldLine(session, siblings, width, inner);
-  return { session, ...(fold ? { foldId: fold.id } : {}), lines: [...lines, ...(fold ? [fold.line] : [])].map((line) => {
+  const fold = endedFoldLine(session, width, inner);
+  return { session, lines: [...lines, ...(fold === undefined ? [] : [fold])].map((line, index) => {
     const padded = pad(line, width);
     const striped = stripe ? `${stripe}${sliceByColumn(padded, 1, width - 1)}` : padded;
-    return plated ? styles.selected(striped) : striped;
+    return plated || (session.endedFold?.selected && index === lines.length) ? styles.selected(striped) : striped;
   }) };
 }
 
 /** Rows drawn from blocks side by side, `BOARD_GAP` apart, each row knowing which card is where. */
 function unitRows(unit: BoardUnit, width: number): DrawnList["rows"] {
   if (unit.note !== undefined) return [{ line: pad(unit.note, width) }];
-  const columns = unit.cells.map((cell) => cell.blocks.flatMap(({ session, lines, foldId }) => lines.map((line, index) => ({
-    line, target: foldId !== undefined && index === lines.length - 1 ? { kind: "ended-fold" as const, id: foldId } : { kind: index ? "session-continuation" as const : "session" as const, id: session.id },
+  const columns = unit.cells.map((cell) => cell.blocks.flatMap(({ session, lines }) => lines.map((line, index) => ({
+    line, target: session.endedFold && index === lines.length - 1 ? endedFoldTarget(session) : { kind: index ? "session-continuation" as const : "session" as const, id: session.id },
   }))));
   return Array.from({ length: unit.rows }, (_, row) => {
     let x = 0;
@@ -1505,6 +1508,8 @@ function unitRows(unit: BoardUnit, width: number): DrawnList["rows"] {
 }
 
 const unitSessions = (unit: BoardUnit) => unit.cells.flatMap((cell) => cell.blocks.map((block) => block.session));
+/** The session whose row, or whose tree's line of ended subagents, is selected. */
+const holdsSelection = (session: RenderSession) => session.selected || session.endedFold?.selected === true;
 const blockUnit = (lane: number, width: number, block: BoardBlock): BoardUnit => ({ lane, cells: [{ width, blocks: [block] }], rows: block.lines.length });
 
 /** Rows of `units` from their first to their last: the units, a blank row before each card, and each lane's heading. */
@@ -1519,7 +1524,7 @@ function scrollBoard(units: BoardUnit[], capacity: number, gaps: { card: number;
   const ends = [0];
   for (const [index, unit] of units.entries()) ends.push(ends[index]! + unit.rows + lead(index, index === 0));
   const rowsOf = (from: number, to: number) => to <= from ? 0 : ends[to]! - ends[from]! - lead(from, from === 0) + lead(from, true);
-  const selected = units.findIndex((unit) => unitSessions(unit).some((session) => session.selected));
+  const selected = units.findIndex((unit) => unitSessions(unit).some(holdsSelection));
   const window = windowCards(units.length, capacity, selected, rowsOf);
   const hidden = (from: number, to: number) => {
     const sessions = units.slice(from, to).flatMap(unitSessions);
@@ -1538,8 +1543,9 @@ function scrollBoard(units: BoardUnit[], capacity: number, gaps: { card: number;
   // Taller than the lane: keep the selected session's own rows.
   if (rows.length > room) {
     const own = (row: DrawnList["rows"][number]) => [row.target, ...(row.cells ?? []).map((cell) => cell.target)];
-    const selectedId = selected < 0 ? undefined : unitSessions(units[selected]!).find((session) => session.selected)!.id;
-    const isOwn = (row: DrawnList["rows"][number]) => own(row).some((target) => target && "id" in target && target.id === selectedId);
+    const held = selected < 0 ? undefined : unitSessions(units[selected]!).find(holdsSelection)!;
+    const isOwn = (row: DrawnList["rows"][number]) => own(row).some((target) => target && "id" in target
+      && (held?.selected ? target.id === held.id : held && target.kind === "ended-fold" && target.id === held.cockpitOwnerId));
     const from = rows.findIndex(isOwn);
     const to = rows.reduce((end, row, index) => isOwn(row) ? index + 1 : end, 0);
     rows.splice(0, Math.min(Math.max(0, to - room), Math.max(0, from)));
@@ -1585,7 +1591,7 @@ function renderBoard(model: RenderModel, columns: number, width: number, rows: n
   const otherRows = [other.height(false), other.height(true)] as const;
   const available = rows ?? full + (otherRows[1] ? 1 + otherRows[1] : 0);
   const roomy = full + 1 + otherRows[1] <= available;
-  const split = splitBoardRows(available, { packed, full }, roomy ? otherRows[1] : otherRows[0], others.some((section) => sessionsOf(section).some((session) => session.selected)));
+  const split = splitBoardRows(available, { packed, full }, roomy ? otherRows[1] : otherRows[0], others.some((section) => sessionsOf(section).some(holdsSelection)));
   const capacity = Math.max(0, split.columns - headRows);
   const drawn = lanes.map((lane) => {
     // Blank rows go before the third row of a request.

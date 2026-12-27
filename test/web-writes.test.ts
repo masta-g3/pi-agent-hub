@@ -34,6 +34,8 @@ interface World {
   refresh(): Promise<unknown>;
   /** The ids the page's list is built from. */
   listed(): string[];
+  /** The exact ending of a listed subagent. */
+  ending(id: string): { id: string; at: number };
   outcome?: (input: HistoricalForkInput) => Promise<HistoricalForkResult>;
   /** Fails the refresh that follows the next queued write. */
   refreshFails?: boolean;
@@ -84,6 +86,7 @@ async function withWeb(sessions: ManagedSession[], fn: (world: World) => Promise
     await new Promise<void>((done) => web.server.listen(0, "127.0.0.1", done));
     world.refresh = () => controller.refresh();
     world.listed = () => controller.snapshot().sessions.map((item) => item.id);
+    world.ending = (id) => ({ id, at: controller.snapshot().sessions.find((item) => item.id === id)!.ended!.at });
     const base = `http://127.0.0.1:${(web.server.address() as AddressInfo).port}`;
     world.post = async (path, body) => {
       const response = await fetch(`${base}${path}`, { method: "POST", headers: { "Content-Type": "application/json", Origin: base }, body: JSON.stringify(body) });
@@ -441,5 +444,39 @@ test("a fork replaced between its lookup and its opening is neither shown nor st
     assert.equal((await world.post("/api/sessions/fork-1/open", { piSessionId: "pi-fork" })).body.status, "rejected");
     assert.equal((await loadRegistry()).sessions[1]!.unopened, true);
     assert.equal((await world.post("/api/sessions/s1/fork-check", ATTEMPT)).body.status, "not-confirmed");
+  });
+});
+
+test("the web takes ended subagents off its own list and puts them back; the registry and the saved answer stay", async () => {
+  const dir = join(await mkdtemp(join(tmpdir(), "pi-agent-hub-job-")), "kid");
+  await mkdir(dir);
+  const resultPath = join(dir, "result.md");
+  await writeFile(resultPath, "Two findings.\n");
+  const kid = (id: string) => managedSession(id, { kind: "subagent", parentId: "s1", agentName: id, status: "running", resultPath });
+  await withWeb([row(), kid("kid"), kid("kid2")], async (world) => {
+    const drop = async (...gone: string[]) => { await updateRegistry((registry) => ({ ...registry, sessions: registry.sessions.filter((item) => !gone.includes(item.id)) })); await world.refresh(); };
+    await drop("kid", "kid2");
+    assert.deepEqual(world.listed().sort(), ["kid", "kid2", "s1"]);
+    const before = await loadRegistry();
+    const remove = (endings: unknown) => world.post("/api/sessions/s1/remove-agents", { endings });
+    const both = [world.ending("kid"), world.ending("kid2")];
+    const removed = await remove(both);
+    assert.equal(removed.body.undo.label, "Removed 2 subagents");
+    assert.deepEqual(world.listed(), ["s1"]);
+    await world.refresh();
+    assert.deepEqual(world.listed(), ["s1"], "a refresh does not bring them back");
+    assert.equal((await remove(both)).body.error, "No longer in the list");
+    // One runs again before the undo.
+    await updateRegistry((registry) => ({ ...registry, sessions: [...registry.sessions, kid("kid")] }));
+    await world.refresh();
+    assert.deepEqual((await world.post("/api/undo", { token: removed.body.undo.token })).body.note, "Restored 1 of 2; the others run again or are gone");
+    assert.deepEqual(world.listed().sort(), ["kid", "kid2", "s1"]);
+    await drop("kid");
+    assert.deepEqual((await loadRegistry()).sessions.map((item) => item.id), before.sessions.map((item) => item.id));
+    assert.equal(await readFile(resultPath, "utf8"), "Two findings.\n");
+    const last = await remove([world.ending("kid2")]);
+    await drop("s1");
+    assert.deepEqual((await world.post("/api/undo", { token: last.body.undo.token })).body, { status: "rejected", error: "Not restored \u00b7 its parent is gone" });
+    assert.equal(await world.log(), "", "no tmux session is touched");
   });
 });

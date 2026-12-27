@@ -5,7 +5,7 @@ import { historicalForks, historicalForkSource } from "../core/registry.js";
 import type { SessionSection } from "../core/session-bucket.js";
 import { artifactText } from "../core/session-context.js";
 import { plainTerminalText } from "../core/terminal-text.js";
-import type { HelperEnd, RuntimeSession, SessionAction, SessionAttentionKind, SessionSpend, SessionCompaction, SessionClosure, SessionStatus, WorkflowLensState } from "../core/types.js";
+import type { HelperEnd, HelperEnding, RuntimeSession, SessionAction, SessionAttentionKind, SessionSpend, SessionCompaction, SessionClosure, SessionStatus, WorkflowLensState } from "../core/types.js";
 import { evidenceAction, foldedWord, foldsAway, handoffEvidence, declaredRun, helperSplit, isCompacting, leadTakesCount, orchestrates, outcomeHeadline, rowDoing, rowLead, runCount, sameName, waitedFor, waitingForHelpers, waitingWord, waitWords, type HandoffEvidence, type HelperWait, type RowLead, type RowLeadFacts } from "../core/row-lead.js";
 import { activityLabel, fitRun, fitStepper, runParts, workflowStepper, type StepperPart } from "../core/stepper.js";
 import { searchableValues } from "../core/dashboard-filter.js";
@@ -102,8 +102,8 @@ export interface InboxSession {
   children?: InboxListChild[];
   /** Direct children beyond `children`, without the ended ones that fold. */
   moreChildren?: number;
-  /** The line the ended children fold under, such as `18 finished`; the first of them follow the others in `children`. */
-  endedFold?: { text: string; count: number };
+  /** The line the ended children fold under, such as `18 finished`, with the exact endings Remove all takes; the first of them follow the others in `children`. */
+  endedFold?: { text: string; count: number; endings: HelperEnding[] };
   /**
    * Only while the agent works: the call in flight in words (`callWords()`) with its start. Without one it waits for the
    * model, writes, or compacts.
@@ -139,8 +139,8 @@ export type InboxLineKind = `request-${SessionAttentionKind}` | "error" | "faile
 /** The dashboard's stepper, already fitted: a row of toned text parts, each node starting at a `start` part. */
 export interface InboxStepper { kind: "step" | "run"; label: string; parts: StepperPart[] }
 
-/** `ticket` names a runner of one of the parent's run tickets (`⊛ <ticket>`); `attention` is the child's own visible request. */
-export interface InboxListChild { id: string; name: string; status: SessionStatus; ended?: HelperEnd; step?: string; mode?: string; stepDone?: true; text?: string; ticket?: string; attention?: SessionAttentionKind; compacting?: true }
+/** `endedAt` tells its ending from a later one. `ticket` names a runner of one of the parent's run tickets (`⊛ <ticket>`); `attention` is the child's own visible request. */
+export interface InboxListChild { id: string; name: string; status: SessionStatus; ended?: HelperEnd; endedAt?: number; step?: string; mode?: string; stepDone?: true; text?: string; ticket?: string; attention?: SessionAttentionKind; compacting?: true }
 /** The worktree marker's state, as the dashboard draws it: `⎇` active, `⇡` awaiting merge, `⚠` check. */
 export type WorktreeKind = "active" | "merge" | "check";
 const WORKTREE_KINDS = { "⎇": "active", "⇡": "merge", "⚠": "check" } as const;
@@ -405,7 +405,7 @@ const optional = <K extends string>(key: K, value: string | undefined, limit: nu
 };
 
 /** A subagent's name in a parent's list: its agent name, else its title, else its id. */
-const childName = (child: RuntimeSession) => boundedText(child.agentName ?? child.title, 60) ?? child.id;
+export const childName = (child: RuntimeSession) => boundedText(child.agentName ?? child.title, 60) ?? child.id;
 
 /** Oldest first, by creation: tree order follows activity, and a child's clock must not reorder the snapshot. */
 const byCreation = (a: RuntimeSession, b: RuntimeSession) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -425,7 +425,7 @@ function listChild(child: RuntimeSession, parent: RuntimeSession): InboxListChil
   const text = boundedText((child.ended ? undefined : (child.workflow?.lens ?? child.lens)?.doing) ?? child.taskPreview, ITEM_CHARS);
   const ticket = boundedText(runnerTicket(child, parent), 60);
   const attention = visibleAttention(child)?.kind;
-  return { id: child.id, name: childName(child), status: child.status, ...endedAs(child), ...compactingAs(child), ...(step ? { step, ...stepFacts(child) } : {}), ...(text ? { text } : {}),
+  return { id: child.id, name: childName(child), status: child.status, ...endedAs(child), ...(child.ended ? { endedAt: child.ended.at } : {}), ...compactingAs(child), ...(step ? { step, ...stepFacts(child) } : {}), ...(text ? { text } : {}),
     ...(ticket ? { ticket } : {}), ...(attention ? { attention } : {}) };
 }
 
@@ -749,7 +749,7 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
     ...(row.model && row.status !== "stopped" ? optional("modelTag", modelTag(row.model), 40) : {}),
     ...(direct.length ? { children: [...children.slice(0, LIST_CHILDREN), ...folded.slice(0, LIST_CHILDREN)].map((child) => listChild(child, row)) } : {}),
     ...(children.length > LIST_CHILDREN ? { moreChildren: children.length - LIST_CHILDREN } : {}),
-    ...(folded.length ? { endedFold: { text: foldedWord(folded), count: folded.length } } : {}),
+    ...(folded.length ? { endedFold: { text: foldedWord(folded), count: folded.length, endings: folded.map((child) => ({ id: child.id, at: child.ended!.at })) } } : {}),
     ...(row.activity?.compaction && row.status !== "stopped" ? { compaction: { phase: row.activity.compaction.phase, at: row.activity.compaction.at, text: compactionText(row.activity.compaction) } } : {}),
     // No tool runs during a compaction, and its state keeps the time of the one it interrupted.
     ...(running(row) && isCompacting(row.activity) ? { work: { compacting: true as const } } : running(row) ? { work: {

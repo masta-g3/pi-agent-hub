@@ -166,7 +166,7 @@ kbd {
 .icon { flex: none; display: inline-block; font: 400 calc(var(--glyph) * 1.5)/1 var(--mono); }
 :is(.brand, .icon-btn, .back) .icon { font-size: var(--headline); }
 .icon::before { content: attr(data-icon); }
-:is(.ro-chev, .tier-toggle, .disclose, .chip-x, .turn-chev) .icon { font-size: 1.3em; vertical-align: -0.12em; }
+:is(.ro-chev, .tier-toggle, .disclose, .ended-fold, .micro-remove, .chip-x, .turn-chev) .icon { font-size: 1.3em; vertical-align: -0.12em; }
 /* The label alone marks the current view. */
 .tabs { display: flex; align-items: center; min-width: 0; }
 .tab, .level, .period {
@@ -448,6 +448,11 @@ kbd {
 .micro-name { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 600; }
 .micro .step { flex: none; font-size: var(--t-xs); }
 .micro-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.micro-list > li { display: flex; align-items: center; }
+.micro-list .micro { flex: 1 1 auto; min-width: 0; }
+.micro-remove { flex: none; padding: 0 var(--s4) 0 var(--s2); font-size: var(--t-sm); }
+.micro-remove:not(:hover, :focus-visible) { color: var(--muted); }
+.ended-fold .icon { color: var(--accent); }
 .micro.more { color: var(--accent); font-weight: 600; }
 
 /* One question, one reading of progress. The radios and checks carry the choice, not the whole row. */

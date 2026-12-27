@@ -3636,7 +3636,7 @@
   completed_at: '2026-12-26'
   plan_file: agent-work/history/20261226_feedback-008_session_guard.md
 - id: feedback-009
-  status: pending
+  status: in_progress
   title: Remove finished subagents
   subtitle: Clear finished subagents from the list
   description: User can remove one finished subagent or all of them from the list,

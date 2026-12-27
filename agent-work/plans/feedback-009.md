@@ -23,14 +23,14 @@
 
 ## Acceptance Criteria
 
-- [ ] Dashboard: `d` on an ended subagent removes it at once, without a question. `d` on the fold line removes all it stands for. `z` brings back exactly what the last `d` took.
-- [ ] The fold line can be reached with the keyboard and the mouse; on it no action for a session works, and Enter still opens and closes it.
-- [ ] Web: an ended subagent's page and the fold line offer Remove and Remove all, with Undo in the receipt.
-- [ ] Failed subagents, which stay in view, can be removed one by one the same way; Remove all takes only what the line counts.
-- [ ] Nothing on disk is deleted: saved answer, conversation and producer files stay. The dashboard and web lists stay separate.
-- [ ] A removed subagent does not come back on a refresh. One that runs again shows again.
-- [ ] Undo skips a subagent whose parent is gone and says so. Deleting a running subagent works as before.
-- [ ] After a removal the selection moves to a sensible neighbour, and an open page of a removed subagent goes to its parent.
+- [x] Dashboard: `d` on an ended subagent removes it at once, without a question. `d` on the fold line removes all it stands for. `z` brings back exactly what the last `d` took.
+- [x] The fold line can be reached with the keyboard and the mouse; on it no action for a session works, and Enter still opens and closes it.
+- [x] Web: an ended subagent's page and the fold line offer Remove and Remove all, with Undo in the receipt.
+- [x] Failed subagents, which stay in view, can be removed one by one the same way; Remove all takes only what the line counts.
+- [x] Nothing on disk is deleted: saved answer, conversation and producer files stay. The dashboard and web lists stay separate.
+- [x] A removed subagent does not come back on a refresh. One that runs again shows again.
+- [x] Undo skips a subagent whose parent is gone and says so. Deleting a running subagent works as before.
+- [x] After a removal the selection moves to a sensible neighbour, and an open page of a removed subagent goes to its parent.
 
 ## Reuse
 
@@ -60,15 +60,45 @@ Label it `Remove`, not Delete, wherever an ended subagent is selected.
 ## Implementation Phases
 
 ### Phase 1: Memory
-- [ ] Test and add remove and restore to the controller: refresh, race with a read, removed parent of a live subagent, run again, limit
+- [x] Test and add remove and restore to the controller: refresh, race with a read, removed parent of a live subagent, run again, limit
 
 ### Phase 2: Dashboard
-- [ ] Test and add the fold line as a target, `d` on it and on a row, and `z`
+- [x] Test and add the fold line as a target, `d` on it and on a row, and `z`
 
 ### Phase 3: Web
-- [ ] Write failing web checks, then add Remove, Remove all and Undo on phone and desktop
+- [x] Write failing web checks, then add Remove, Remove all and Undo on phone and desktop
 
 ### Phase 4: Close
-- [ ] Fix the flaky web check "finished subagents fold": give its ended rows one shared time (each has its own `Date.now()`, so `done-0` can fall past the limit of 8)
-- [ ] Update CHANGELOG, Help, `docs/FEATURES.md` and `docs/WEB.md`
-- [ ] Run `npm test`, `npm run package:check` and the web checks, one at a time
+- [x] Fix the flaky web check "finished subagents fold": give its ended rows one shared time (each has its own `Date.now()`, so `done-0` can fall past the limit of 8)
+- [x] Update CHANGELOG, Help, `docs/FEATURES.md` and `docs/WEB.md`
+- [x] Run `npm test`, `npm run package:check` and the web checks, one at a time
+
+## Progress (execute, 2026-12-26)
+
+**Done and passing (`npm test` 2723 pass, 1 skip, after Phase 2)**
+- Memory: `removeEnded()` / `restoreEnded()` in `src/app/controller.ts`; the mark is `removed` on the private `EndedHelper` row; an ending is `HelperEnding {id, at}`. A removed parent's own helpers get `listedUnder` (runtime only, `parentId` unchanged), read through `listedParent()` in `src/core/session-tree.ts`.
+- Dashboard: the fold line is a `ListHeader` (`ended-fold`), model input `selectedEndedFold`; `d` on it is catalog command `fold:<parent>:remove:<endings>`, action `remove-ended`; on a row it is `delete`, labelled `Remove`, with the ending in its ID. `RemovedHelpers` and `missedRestore()` in `src/core/session-undo.ts`. Tests in `test/remove-ended.test.ts`.
+- After `d` the selection goes to the next session row of the same tree, else the one before; never the fold line, whose `d` takes more.
+
+**Web: written, with server, inbox and write tests passing**
+- Server: `POST /api/sessions/:parent/remove-agents {endings}`; `/api/undo` can answer with a `note`.
+- Page: `removeHelpers()`, `leaveChild()`, `here` receipts on the parent's list row, `x` on ended micro rows, `Remove all` beside the fold line, `Remove` in a subagent page's bottom strip.
+- Web check "Remove takes an ended subagent..." (run with `SHOTS=agent-work/tickets/feedback-009` for the four screenshots); the flaky fold check has one shared time.
+
+**Closed**
+- `npm test` 2728 pass, 1 skip after review; `npm run package:check` and `npm run test:web` (all checks) pass, one at a time.
+- Evidence in `agent-work/tickets/feedback-009/`: fold line and receipt at 390 and 1440, `dashboard-frames.txt`.
+- Criteria are covered by `test/remove-ended.test.ts` (dashboard, undo, neighbour), `test/controller.test.ts` (refresh, run again, files, limit), `test/web-server.test.ts` and `test/web-writes.test.ts` (route, undo, parent gone, files), and the web check "Remove takes an ended subagent...".
+- `docs/STRUCTURE.md` also got half a sentence, as it said what the fold line is.
+
+## Review (2026-12-26)
+
+- Three code-critic passes. Fixed: `listedUnder` no longer sticks after undo; a late read never replaces a known ending; rows above a working subagent stay past the 20 limit; the page of a removed subagent leaves only when its own read finds it gone, and Back still leads to the list; a Remove that failed or timed out says so.
+- Shared: `endedFoldAfter` in `buildDashboardProjection()` places the fold line for renderer and navigation; the filter in `session-tree.ts` uses the tree index in place of two walkers.
+- Kept: the web lists direct subagents only (`docs/WEB.md`), so one nested under a removed subagent stays counted but is not listed, as before. The dashboard lists it and its fold line removes it.
+- A selected fold line leaves the card side blank, as a selected tier header does.
+
+## Reflection (2026-12-26)
+
+- Applied: `docs/STRUCTURE.md`, `docs/FEATURES.md`, `docs/WEB.md` and one clause in `AGENTS.md` now match the code after review (limit, hidden mark, `listedUnder`, fold line target, undo). One docs-critic pass.
+- No action: the synthetic-header sentence in `AGENTS.md` is still correct. No follow-up tickets.
