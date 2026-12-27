@@ -8926,7 +8926,7 @@ check("a waiting subagent shows its request in its micro row and Waiting in the 
 check("a running subagent's question shows in its row, and on its parent while folded, on phone and desktop", async (page) => {
   const heartbeat = { freshness: "fresh", state: "running", updatedAt: 10, stateSince: 1 };
   const asking = { statusEvidence: { observedAt: 10, reason: "heartbeat-active", tmux: { state: "present" }, heartbeat, acknowledgement: { state: "not-applicable" }, workflow: { source: "absent" } },
-    context: { version: 1, updatedAt: 10, attention: { requestId: "rq", kind: "question", text: "We found two. Which provider?", title: "Auth \u00b7 Which provider?" } } };
+    question: { requestId: "rq", kind: "question", text: "We found two. Which provider?", title: "Auth \u00b7 Which provider?" } };
   const withQuestion = (extra) => LIST_KIDS().map((row) => row.id === "p" ? { ...row, status: "running" } : row.agentName === "helper-notes" ? { ...row, ...extra } : row).filter((row) => row.agentName !== "asker");
   for (const viewport of [VIEWPORT, { width: 1440, height: 900 }]) {
     await page.setViewportSize(viewport);

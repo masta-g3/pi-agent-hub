@@ -30,12 +30,10 @@ export function visibleAttention(session: AttentionFields & Pick<RuntimeSession,
  * no request of the user's own: Mark read, placement, Next request and notifications never see it. Only a heartbeat that
  * says it runs now counts, so a silent, interrupted or ended subagent asks nothing.
  */
-export function runningQuestion(session: Pick<RuntimeSession, "kind" | "status" | "ended" | "context" | "statusEvidence">): SessionAttention | undefined {
+export function runningQuestion(session: Pick<RuntimeSession, "kind" | "status" | "ended" | "question" | "statusEvidence">): SessionAttention | undefined {
   const evidence = session.statusEvidence;
-  if (session.kind !== "subagent" || session.ended || session.status !== "running"
-    || evidence?.reason !== "heartbeat-active" || evidence.heartbeat.state !== "running") return undefined;
-  const attention = session.context?.attention;
-  return attention?.kind === "question" ? attention : undefined;
+  return session.kind === "subagent" && !session.ended && session.status === "running"
+    && evidence?.reason === "heartbeat-active" && evidence.heartbeat.state === "running" ? session.question : undefined;
 }
 
 /** Whether Mark read has anything to do: an outstanding request, or a turn that ended since the user last looked. */

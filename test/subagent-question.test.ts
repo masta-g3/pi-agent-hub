@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import test from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
@@ -84,6 +84,7 @@ test("the question is no request of the user's: no read, no next request, no not
   const footer = (sessions: RuntimeSession[]) => buildRenderModel({ sessions, width: 120, now: NOW, ...EXPANDED }).footer;
   assert.equal(footer(rows), footer(await observed()));
   assert.deepEqual(buildDashboardProjection({ sessions: rows, filter: "Map the auth" }).visible.map((row) => row.id), ["p", "c"], "its task still finds it");
+  assert.deepEqual(buildDashboardProjection({ sessions: rows, filter: "Which provider" }).visible.map((row) => row.id), ["p", "c"], "so does the question its row shows");
 });
 
 test("a silent, interrupted, failed, stopping, or parentless subagent never asks through its parent", async () => {
@@ -107,6 +108,37 @@ test("a silent, interrupted, failed, stopping, or parentless subagent never asks
   assert.deepEqual(needsYouOwners(orphan), []);
   assert.equal(buildInboxSnapshot(orphan, NOW).requestCount, 0);
   assert.equal(buildDashboardProjection({ sessions: orphan }).cockpitTierById.get("c"), "active");
+});
+
+test("a row its producer marks waiting during a refresh turns no running question into a request", async () => {
+  await withTempHubDir("hub-question-race-", async () => {
+    const sessions = [managedSession("p"), managedSession("c", { kind: "subagent", parentId: "p", status: "running", agentName: "scout-auth" })];
+    await writeJsonAtomic(registryPath(), { version: 1, sessions });
+    await mkdir(dirname(heartbeatPath("c")), { recursive: true });
+    await writeFile(heartbeatPath("c"), JSON.stringify({ managedSessionId: "c", kind: "subagent", parentId: "p", cwd: "/tmp/c", state: "running", stateSince: NOW, updatedAt: NOW, context: { ...QUESTION, ticket: { id: "shop-001" } } }));
+    let marks = false;
+    const controller = new SessionsController({ version: 1, sessions }, async () => {
+      if (marks) {
+        marks = false;
+        await updateRegistry((registry) => ({ ...registry, sessions: registry.sessions.map((row) => row.id === "c" ? { ...row, status: "waiting" as const, updatedAt: NOW + 500 } : row) }));
+      }
+      return "present";
+    });
+    await controller.refresh(NOW);
+    const before = observeAttentionDelivery(createAttentionDeliveryState([]), controller.snapshot().sessions, NOW).state;
+    marks = true;
+    await controller.refresh(NOW + 1_000);
+    const rows = controller.snapshot().sessions;
+    const child = childOf(rows);
+    assert.deepEqual([child.status, child.context?.ticket?.id], ["waiting", "shop-001"], "the row changed under the refresh, which kept the rest of its context");
+    assert.deepEqual([visibleAttention(child), runningQuestion(child)], [undefined, undefined]);
+    assert.deepEqual(observeAttentionDelivery(before, rows, NOW + 1_000).fresh, []);
+    assert.deepEqual([needsYouOwners(rows), buildInboxSnapshot(rows, NOW).requestCount, webParent(rows).hiddenChildRequests], [[], 0, 0]);
+    // The next refresh applies the heartbeat again, and the row asks again.
+    await controller.refresh(NOW + 2_000);
+    assert.equal(runningQuestion(childOf(controller.snapshot().sessions))?.requestId, "r1");
+    assert.doesNotMatch(await readFile(registryPath(), "utf8"), /Which provider/u);
+  });
 });
 
 test("a subagent that ends while it asks keeps no question", async () => {
