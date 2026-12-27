@@ -860,7 +860,11 @@ test("YOU and SAID show their ages in the same layout, and a message from before
   const waiting = card(130, { selectedWords: { lastPromptAt: ages.lastPromptAt, previousMessage } });
   assert.ok(waiting.some((line) => /^ *── EARLIER · 9m ago ─+$/.test(line)) && !waiting.some((line) => /SAID/.test(line)), waiting.join("\n"));
   const read = { ...mission, status: "idle" as const, acknowledgedAt: NOW, context: { version: 1 as const, updatedAt: 1, attention: { kind: "ready" as const, text: "Shipped it." } } };
-  assert.match(card(130, {}, read).join("\n"), /── EARLIER ─/, "a read handoff older than your prompt");
+  assert.match(card(130, { selectedWords: { lastPromptAt: ages.lastPromptAt } }, read).join("\n"), /── EARLIER ─/, "a read handoff older than your prompt");
+  // A turn that ends with a handoff and no words: that is what it says now, not the message from before yours.
+  const answered = card(130, { selectedWords: { lastPromptAt: ages.lastPromptAt, previousMessage } }, { ...read, context: { ...read.context, updatedAt: NOW - 60_000 } }).join("\n");
+  assert.match(answered, /── SAID ─[^]*Shipped it\./);
+  assert.doesNotMatch(answered, /EARLIER/);
   assert.match(card(130, { selectedPrompt: undefined }, read).join("\n"), /── SAID ─/, "without a prompt nothing says it is older");
   // Packed below 100 columns: at the end of the first line, else on its own.
   const bare = session("mission", { status: "idle" });

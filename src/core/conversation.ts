@@ -341,12 +341,13 @@ export interface LastWords {
 
 /**
  * The agent message a card shows, and whether it is from before your latest one: the live one, else the bridge's earlier
- * one, else `handoff`, the text of a handoff you read. A prompt with nothing said since makes that handoff older too.
+ * one, else the handoff you read. A turn can end with a handoff and no words: one published after your message is its answer.
  */
-export function shownMessage(words: LastWords, handoff?: string): { text: string; at?: number; earlier?: true } | undefined {
+export function shownMessage(words: LastWords, handoff?: { text: string; at: number }): { text: string; at?: number; earlier?: true } | undefined {
   if (words.lastMessage) return { text: words.lastMessage, ...(words.lastMessageAt === undefined ? {} : { at: words.lastMessageAt }) };
-  if (words.previousMessage) return { ...words.previousMessage, earlier: true };
-  return handoff ? { text: handoff, ...(words.lastPrompt ? { earlier: true as const } : {}) } : undefined;
+  const older = words.lastPromptAt !== undefined && !(handoff && handoff.at > words.lastPromptAt);
+  if (words.previousMessage && (older || !handoff)) return { ...words.previousMessage, earlier: true };
+  return handoff && { text: handoff.text, ...(older ? { earlier: true as const } : {}) };
 }
 
 /** An agent entry's parts, each with the item its text becomes: the first text keeps the entry's id, later ones are `<entryId>:t<n>`. */

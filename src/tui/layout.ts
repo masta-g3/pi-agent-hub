@@ -2895,8 +2895,8 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   const previous = session.context?.attention;
   const previousReady = !request && !options.replying && session.kind !== "subagent" && (session.cockpitTier === "quiet" || session.section === "archived")
     && session.displayStatus !== "running" && previous?.kind === "ready" ? previous : undefined;
-  const latest = shownMessage(session, previousReady?.text);
-  const lastOutcome = previousReady && (session.lastMessage || session.previousMessage || previousReady.title) ? plainAttentionText(outcomeHeadline(previousReady)) : undefined;
+  const latest = shownMessage(session, previousReady && { text: previousReady.text, at: session.context!.updatedAt });
+  const lastOutcome = previousReady && (session.lastMessage || latest!.text !== previousReady.text || previousReady.title) ? plainAttentionText(outcomeHeadline(previousReady)) : undefined;
   if (lastOutcome) lines.push(...fieldLines("LAST", styles.muted, wrapWords(lastOutcome, proseWidth, proseWidth).map(styles.text), [0]));
   if (session.deliveryResult) lines.push({ line: receiptLine(session, width, styles), priority: 0 });
   const helper = session.helper;

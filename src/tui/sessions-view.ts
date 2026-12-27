@@ -7,7 +7,7 @@ import { createUsageView, handleUsageInput, renderUsageView } from "./usage-view
 import { mergeUsageSnapshots } from "../core/usage.js";
 import { failedTurn } from "../core/turn.js";
 import { ConversationReader, inGlyphs, type LiveNow, renderConversationPane, SelectedInteractionObserver } from "./conversation.js";
-import { BRANCH_GONE, conversationToken, shownMessage } from "../core/conversation.js";
+import { BRANCH_GONE, conversationToken } from "../core/conversation.js";
 import { callWords, SHELL_COMMAND } from "../core/tool-action.js";
 import { ageLabel } from "./age.js";
 import { isFinalAnswer, type HelperResult } from "../app/helper-result.js";
@@ -1224,7 +1224,7 @@ export class SessionsView implements Component {
     const session = this.controller.selected();
     const target = session && this.actions.interactionTarget?.(session);
     const words = sameInteractionTarget(this.interaction.target, target) ? this.interaction.state : undefined;
-    if (!shownMessage(words ?? {}, session?.context?.attention?.text)) { this.flashMessage("no message to show; c opens the conversation"); return; }
+    if (!words?.lastMessage && !words?.previousMessage && !session?.context?.attention?.text) { this.flashMessage("no message to show; c opens the conversation"); return; }
     this.messageExpandedSessionId = selected;
     this.cardScrollOffset = 0;
   }

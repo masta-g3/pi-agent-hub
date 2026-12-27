@@ -174,6 +174,8 @@ export interface InboxCard {
   section: SessionSection;
   /** The producer's most recent ready outcome, including after it was read. */
   lastOutcome?: string;
+  /** When its producer published it, which tells whether it came after your last message. */
+  lastOutcomeAt?: number;
   goal?: string;
   doing?: string;
   /** An errored session's whole fault, bounded at the text limit rather than the row line's. */
@@ -612,7 +614,7 @@ function inboxCard(row: RuntimeSession, descendants: readonly RuntimeSession[], 
   const lastOutcome = row.context?.attention?.kind === "ready" ? text(outcomeHeadline(row.context.attention)) : undefined;
   return {
     section,
-    ...(lastOutcome ? { lastOutcome } : {}),
+    ...(lastOutcome ? { lastOutcome, lastOutcomeAt: row.context!.updatedAt } : {}),
     ...(subtitle ? {} : optional("goal", progress?.goal, CARD_CHARS)),
     // As the board's recap: the producer's activity when its lens says nothing.
     ...row.ended ? {} : optional("doing", lens?.doing || activityLabel(row.workflow?.activity), CARD_CHARS),

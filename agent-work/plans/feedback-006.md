@@ -44,15 +44,15 @@ Agent   ⌄ 3 earlier · Show fewer
 
 ## Acceptance Criteria
 
-- [ ] While the agent works or rests without a request, the web overview shows, in this order: Goal, then You and Agent oldest first, then Now, then Queued. Each text names what it is; You and Agent show an age.
-- [ ] Now shows only while the agent works, with the step note under it. Stopped: no Now, and the step note is in Details.
-- [ ] With several agent messages since the user's last one: `latest of N`, and `N-1 earlier` opens them in place, oldest first, each with its age; `Show fewer` folds them. With one message neither shows. An older bridge shows no age and no count.
-- [ ] When the user wrote last, the agent's message from before shows above You with its age and no count.
-- [ ] Long messages stay cut with `Show all`, so Now stays on screen at 390 and 1440 with ordinary text.
-- [ ] Requests, questions and faults still lead, and their pages keep today's order below.
-- [ ] Sending a message from the overview or the conversation (Send, Steer, Queue, with or without images) never moves the reader to another session, however they got there. The default right pane keeps the session replied to, also after its request clears, until the reader picks another or presses Next request. Answers and Mark read still move on.
-- [ ] Dashboard card: same layout; YOU and SAID show the same ages; a message older than the user's last one is labelled EARLIER, not SAID.
-- [ ] Polling keeps the reading place, focus and what is open; a branch or session change closes it and never shows another conversation's text.
+- [x] While the agent works or rests without a request, the web overview shows, in this order: Goal, then You and Agent oldest first, then Now, then Queued. Each text names what it is; You and Agent show an age.
+- [x] Now shows only while the agent works, with the step note under it. Stopped: no Now, and the step note is in Details.
+- [x] With several agent messages since the user's last one: `latest of N`, and `N-1 earlier` opens them in place, oldest first, each with its age; `Show fewer` folds them. With one message neither shows. An older bridge shows no age and no count.
+- [x] When the user wrote last, the agent's message from before shows above You with its age and no count.
+- [x] Long messages stay cut with `Show all`, so Now stays on screen at 390 and 1440 with ordinary text.
+- [x] Requests, questions and faults still lead, and their pages keep today's order below.
+- [x] Sending a message from the overview or the conversation (Send, Steer, Queue, with or without images) never moves the reader to another session, however they got there. The default right pane keeps the session replied to, also after its request clears, until the reader picks another or presses Next request. Answers and Mark read still move on.
+- [x] Dashboard card: same layout; YOU and SAID show the same ages; a message older than the user's last one is labelled EARLIER, not SAID.
+- [x] Polling keeps the reading place, focus and what is open; a branch or session change closes it and never shows another conversation's text.
 
 ## Reuse
 
@@ -80,14 +80,40 @@ Agent   ⌄ 3 earlier · Show fewer
 - [x] Test and add the times, count and previous message to the bridge state, its validation and the web route
 
 ### Phase 2: Web overview
-- [ ] Write failing web checks for order, labels, ages, expanding, more than one page, polling, branch change, failed and interrupted turns, and an older bridge
-- [ ] Draw the overview in time order
-- [ ] Look at it at 390 and 1440, light and dark, with short, long and many messages
+- [x] Write failing web checks for order, labels, ages, expanding, more than one page, polling, branch change, failed and interrupted turns, and an older bridge
+- [x] Draw the overview in time order
+- [x] Look at it at 390 and 1440, light and dark, with short, long and many messages
 
 ### Phase 3: Stay after sending
-- [ ] Change the web checks that expect a reply to advance, then stop replies from advancing and hold the default pane, also when the request clears before the receipt
+- [x] Change the web checks that expect a reply to advance, then stop replies from advancing and hold the default pane, also when the request clears before the receipt
 
 ### Phase 4: Dashboard and close
 - [x] Test and add the ages and EARLIER on the card
-- [ ] Update CHANGELOG, `docs/FEATURES.md` and `docs/WEB.md` (Preview, Stay or advance)
-- [ ] Run `npm test`, `npm run package:check` and the web checks, one at a time
+- [x] Update CHANGELOG, `docs/FEATURES.md` and `docs/WEB.md` (Preview, Stay or advance)
+- [x] Run `npm test`, `npm run package:check` and the web checks, one at a time
+
+## Progress and choices (2026-12-26)
+
+Work is on `feedback-006`, with `feedback-integration` (ticket map) merged. Every phase is done; the checks, docs and pictures after the merge are not committed yet.
+
+- **Text being written** shows the time the agent began it; once recorded, the time Pi recorded it. It counts once.
+- **Subagent bridge** sends no ages, count or earlier message; their cards are unchanged.
+- **Outcome.** (Review: when you wrote last, its publish time decides whether it stands above or below You; a handoff that answered you without words reads SAID on the card, not EARLIER.) The last handoff you read was an unnamed headline at rest. It is now a fact named `Outcome` beside the agent's message, left out when it repeats it.
+- **Doing** goes with the step: under Now while the agent works, in Details at rest. Tasks and Subagents stay between Now and Queued.
+- **A parent waiting for its subagents** keeps Now (`Waiting for ...`) and its step: the work goes on.
+- **Prompt hidden** when it repeats the goal or title, as before.
+- **Earlier messages** each keep their own four-line cut and `Show all`.
+- **Later** on a session held by a reply lets it go, as an answer does.
+- **Dashboard ages**: YOU leads with it, SAID has it in its rule; below 100 columns SAID has it at the end of its first line, else on its own line.
+- A table or code block in a cut message no longer shrinks to nothing.
+
+- **Lost tap on a phone**: after a reply the first tap on Mark read missed, as the status line came back when the box lost focus. A press on a key above the box now lands where it began and then takes the focus, so the keyboard closes. This also covers `phone-tap-001`, checked in the preview and the conversation.
+
+Screenshots: `SHOTS=<dir> node scripts/web-check.mjs "overview pictures"`, kept in `agent-work/tickets/feedback-006/`.
+
+## Reflection Candidates
+
+- Done: `AGENTS.md` and `docs/STRUCTURE.md` name `EARLIER`, `LastWords` and its bounds, that a reply never moves the reader, and the phone press rule.
+- To feedback-009: `finished subagents fold under one line` fails now and then because of its fixture. Each ended row gets its own `Date.now()`, rows sort newest first and the list is capped (`LIST_CHILDREN`), so when the clock ticks while the rows are built, `done-0` is the oldest and falls under `+ N more`. One shared time passed 3 of 3 runs; a time per row, 1 ms apart, failed 3 of 3.
+- Not fixed, for the PR: on a phone-width window, a drag over text while the reply box has focus selects nothing: the status line comes back and moves the text. Present before this ticket.
+- For commit: close `phone-tap-001` with this ticket.

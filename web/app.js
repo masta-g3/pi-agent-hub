@@ -689,13 +689,14 @@ function loadPaneDetail(row, refresh = false) {
   const seq = readCount += 1;
   getJson(`/api/sessions/${row.id}?conversation=0`).then((data) => {
     settleRetired(data, seq);
-    if (token !== paneDetailToken || paneRequest()?.id !== row.id) return;
-    if (paneBinding(data.session) !== binding) { state.paneDetail = kept; return; }
+    if (token !== paneDetailToken) return;
+    // Hidden meanwhile, or of another request: the next draw reads again.
+    if (paneRequest()?.id !== row.id || paneBinding(data.session) !== binding) { state.paneDetail = kept; return; }
     state.paneDetail = { binding, data };
     render(false);
   }).catch((error) => {
-    if (token !== paneDetailToken || paneRequest()?.id !== row.id) return;
-    state.paneDetail = { binding, data: cached?.data, error: `Could not load · ${error.message}` };
+    if (token !== paneDetailToken) return;
+    state.paneDetail = { binding, data: (cached ?? kept)?.data, error: `Could not load · ${error.message}` };
     render(false);
   });
 }
@@ -3011,6 +3012,22 @@ function syncDockBar(dock, body, session, open, preview) {
 function keepDockFocus(event) {
   if (event.target.closest?.("button")) event.preventDefault();
 }
+/**
+ * On a phone the status line hides while you type, so a press on a key above the box, such as Mark read after a reply,
+ * would move that key away before release too. The key takes the focus once the press has landed, as it would have done.
+ */
+let pressedKey;
+app.addEventListener("pointerdown", (event) => {
+  pressedKey = undefined;
+  // A key that already prevented this keeps the box's focus on purpose.
+  if (pad.matches || event.defaultPrevented || !document.activeElement?.matches(".dock textarea")) return;
+  keepDockFocus(event);
+  if (event.defaultPrevented) pressedKey = event.target.closest("button");
+});
+app.addEventListener("click", (event) => {
+  if (pressedKey?.contains(event.target)) pressedKey.focus({ preventScroll: true });
+  pressedKey = undefined;
+}, true);
 
 // ---- transcript ----
 
@@ -6375,9 +6392,9 @@ function paneRequest() {
   // The held request stays while it is outstanding, also once another surface defers it: a draft or note on it stays.
   const hold = state.paneHeld;
   const same = (row) => row.id === hold.id && row.piSessionId === hold.piSessionId;
-  const held = hold && (hold.stay ? rows().find(same) : open.find((row) => same(row) && row.attention.requestId === hold.requestId)
+  const held = hold && (hold.stay ? state.snapshot?.tiers.flatMap((tier) => tier.sessions).find(same) : open.find((row) => same(row) && row.attention.requestId === hold.requestId)
     ?? (hold.requestId ? rows().find((row) => same(row) && row.snooze?.deferred && row.snooze.requestId === hold.requestId) : undefined));
-  // A hold ends with its request, or after a reply with its conversation: it never comes back to displace the first request.
+  // A hold ends with its request, or after a reply with its conversation, once that is parked, archived or gone: it never comes back to displace the first request.
   if (state.paneHeld && !held) state.paneHeld = undefined;
   return held ?? open[0];
 }
@@ -6386,7 +6403,10 @@ function paneRequest() {
  * from a reply on, holds the session without its request, until an answer, Mark read, a pick or Next request.
  */
 const holdPane = (row, stay = Boolean(state.paneHeld?.stay && state.paneHeld.id === row.id && state.paneHeld.piSessionId === row.piSessionId)) => {
-  state.paneHeld = { id: row.id, piSessionId: row.piSessionId, requestId: shownRequestId(row), stay };
+  const requestId = shownRequestId(row);
+  const hold = state.paneHeld;
+  // The same hold keeps its identity: Later lets go of the one it was chosen on.
+  if (hold?.id !== row.id || hold.piSessionId !== row.piSessionId || hold.requestId !== requestId || hold.stay !== stay) state.paneHeld = { id: row.id, piSessionId: row.piSessionId, requestId, stay };
 };
 
 /** One selected Inbox workspace. It uses the bounded detail read and never reads conversation history. */
@@ -6575,7 +6595,10 @@ const agoSpan = (at) => h("span", { class: "ago", "data-at": String(at) }, agoTe
  * your message, by id. A message still being written has none yet; once recorded it is known by its own time.
  */
 function earlierMessages({ chat, turn }, { writing, lastMessageAt, turn: { latest } }) {
-  const said = chat.items.slice(chat.items.findIndex((item) => item.id === turn.user) + 1).filter((item) => item.role === "assistant" && item.text.trim());
+  const from = chat.items.slice(chat.items.findIndex((item) => item.id === turn.user) + 1);
+  // A page can already hold your next message: what follows it is another turn's.
+  const next = from.findIndex((item) => item.role === "user");
+  const said = (next < 0 ? from : from.slice(0, next)).filter((item) => item.role === "assistant" && item.text.trim());
   const end = said.findIndex((item) => writing ? item.started === lastMessageAt : item.id === latest);
   return end < 0 ? said : said.slice(0, end);
 }
@@ -6600,8 +6623,10 @@ async function readEarlier(session, memo, words, older = false) {
       if (row.instanceId !== session.instanceId || conversation.branchId !== turn.branchId) throw new Error("The conversation changed");
       if (!conversation.unchanged) acceptPage(chat, conversation);
     }
-    // A page can hold tool calls alone: read on until it adds a message, or your own is reached.
-    for (const had = older ? earlierMessages(earlier, words).length : 0; earlierLeft(earlier) && earlierMessages(earlier, words).length <= had;) {
+    // A page can hold tool calls alone, or only a newer turn: read on until this turn's latest is there and a message came
+    // before it, or your own is reached.
+    const { latest } = words.turn;
+    for (const had = older ? earlierMessages(earlier, words).length : 0; earlierLeft(earlier) && (earlierMessages(earlier, words).length <= had || latest && !chat.items.some((item) => item.id === latest));) {
       const page = await getJson(`/api/sessions/${session.id}/conversation?before=${encodeURIComponent(chat.before)}&branch=${encodeURIComponent(turn.branchId)}&${expected}`);
       if (memo.earlier !== earlier) return;
       acceptPage(chat, page, true);
@@ -6627,18 +6652,21 @@ function toggleEarlier(session, memo, words) {
 function syncAgent(root, session, memo, words, cut) {
   const count = words.turn ? words.turn.messages - 1 : 0;
   const earlier = count > 0 && memo.earlier?.open ? memo.earlier : undefined;
-  const key = (text) => h("button", { class: "fold-key earlier-key", type: "button", "aria-expanded": String(Boolean(earlier)), onpointerdown: (event) => event.preventDefault(),
-    onclick: () => toggleEarlier(session, memo, root.hubWords) }, text);
+  const key = () => h("button", { class: "fold-key earlier-key", type: "button", "aria-expanded": String(Boolean(earlier)), onpointerdown: (event) => event.preventDefault(),
+    onclick: () => toggleEarlier(session, memo, root.hubWords) });
   // The keys outlive a poll: they act on the words shown when they are pressed.
   root.hubWords = words;
   sync(root, [
-    ["fewer", count, earlier && (() => key(`${count} earlier · Show fewer`))],
+    ["fewer", true, earlier && key],
     ["earlier", true, earlier && (() => h("ul", { class: "earlier-said", "aria-label": "Earlier messages" }))],
     ["meta", [words.lastMessageAt, count], (words.lastMessageAt !== undefined || count > 0) && (() => h("p", { class: "said-meta" }, words.lastMessageAt !== undefined && agoSpan(words.lastMessageAt),
       count > 0 && `${words.lastMessageAt === undefined ? "" : " · "}latest of ${count + 1}`))],
     ["said", true, () => saidSection(memo)],
-    ["more", count, count > 0 && !earlier && (() => key(`${count} earlier`))],
+    ["more", true, count > 0 && !earlier && key],
   ]);
+  const toggle = root.querySelector(":scope > .earlier-key");
+  const label = `${count} earlier${earlier ? " · Show fewer" : ""}`;
+  if (toggle && toggle.textContent !== label) toggle.textContent = label;
   showSaid(root.hubParts.get("said").el, words.lastMessage, Boolean(words.writing), cut);
   if (!earlier) return;
   const { loading, error, older } = earlier;
@@ -6827,15 +6855,17 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ...progressFacts,
     ["step", step, step && (() => cardField("Step", step))],
   ];
+  // One published before your message stands above it too.
+  const outcomeBefore = !message && (words.lastPromptAt === undefined ? Boolean(previous) : card?.lastOutcomeAt <= words.lastPromptAt);
   const outcomePart = ["outcome", outcome, outcome && ![message, previous?.text].some((text) => text && repeatsText(outcome, [text])) && (() => cardField("Outcome", outcome))];
   // You and the agent, oldest first. What the agent said before your message stands above it, so it never reads as the answer.
   const timeline = () => [
     ["goal", goal, goal && (() => cardField("Goal", h("span", { class: "preview-goal" }, goal)))],
     ["before", true, previous && (() => cardField("Agent", h("div", { class: "agent-said" })))],
-    ...(previous ? [outcomePart] : []),
+    ...(outcomeBefore ? [outcomePart] : []),
     ["you", [showPrompt ? prompt : "", words.lastPromptAt], showPrompt && (() => cardField("You", words.lastPromptAt !== undefined && h("p", { class: "said-meta" }, agoSpan(words.lastPromptAt)), h("span", { class: "prompt-text", title: prompt }, prompt)))],
     ["agent", true, message && (() => cardField("Agent", h("div", { class: "agent-said" })))],
-    ...(previous ? [] : [outcomePart]),
+    ...(outcomeBefore ? [] : [outcomePart]),
     ["now", true, nowLines.length > 0 && (() => cardField("Now"))],
     ...progressFacts, queuedPart,
   ];

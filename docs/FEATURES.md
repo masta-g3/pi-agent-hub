@@ -75,7 +75,7 @@ Hub works without the optional integrations. See [Configuration](CONFIG.md#optio
 | `c` | Show or hide Conversation below the fleet |
 | `?` | Show help and status legend |
 | `q` | Quit the dashboard |
-| `C` | Show or fold the selected card's whole latest message, also while the agent writes it |
+| `C` | Show or fold the whole message on the selected card (`SAID` or `EARLIER`), also while the agent writes it |
 | `i` | Toggle Details in the selected card or pinned strip |
 | `↑↓` / `j` / `k` | Move selection |
 | `←` / `→` | Collapse / expand the selected subagent tree; `→` again shows its finished subagents |
@@ -321,7 +321,7 @@ The selected agent's card sits beside the list at 100+ columns and in a fixed st
 | `ASK` / `RDY` / `BLK` | The request in full, with its `→` recommendation, suggested `Reply:` and `▤` evidence path |
 | `ERR` | The runtime error, or why the last turn failed |
 | `GOAL` | The intended outcome when there is no ticket subtitle or description. Hidden while answering or replying |
-| `YOU` | Your latest prompt, two lines at most, when the card has rows to spare |
+| `YOU` | Your latest prompt with its age, two lines at most, when the card has rows to spare |
 | `QUEUED` | Messages waiting in Pi, typed there or sent from Hub, until Pi takes them, each with when that is: `after this step` or `when the agent finishes`. Two at most, then a count; the first to go when rows run short. `:` changes the ones sent from Hub |
 | `WHERE` | Workflow position (`PL✓ EX◉ RV·`), the task meter and count, and any mode. An orchestrator has no position of its own: its count names committed tickets, and its tickets show under `RUN`. Narrow windows drop the mode, meter and count in that order |
 | `FROM` | The session this one was forked from with [Fork from message](#fork-from-message) |
@@ -330,7 +330,8 @@ The selected agent's card sits beside the list at 100+ columns and in a fixed st
 | `TASKS` / `ACCEPT` / `DRAFT` / `FOUND` / `CANDS` / `CLOSE` | The step's list, named by the workflow. A list that can be counted starts with a meter, one cell per line, and its count. During Execute, `TASKS` with the current phase's tasks; during Plan, `DRAFT` with the plan's phase, task and criteria counts and answered and waiting questions (the critic pass shows once, on the stepper); during Review, `FOUND` with one line per finding, then `ACCEPT` while it checks the acceptance criteria; during Reflect, `CANDS` with one line per candidate; Review and Reflect keep their final list after the step completes; during Commit, `CLOSE` with the archived plan, the finished ticket and one line per commit (repo, short hash, subject), kept after the workflow completes; for an epic orchestrator, `TIX` with one line per ticket (id, title, step or state, commit). Marks: `✓` done, `◉` underway, `·` to do, `!` needs attention, `–` skipped |
 | `NOW` | The tool call in progress, with how long it has run in front; between tool calls, `Writing…` while a running agent writes a message, else `waiting for the model`. `Waiting for critic` when its turn ended while a subagent of its own works. `Compacting…` during a compaction, also for a subagent |
 | `SUB` | A collapsed tree's running subagent |
-| `SAID` | What the agent has said since your last message, also the text so far of a message it is still writing, with a cursor after the last word (nothing until it writes any), under its own rule, with its bold text kept, folded at 14 lines; `C` shows it whole or folds it, `c` opens the whole conversation |
+| `SAID` | What the agent has said since your last message, also the text so far of a message it is still writing, with a cursor after the last word, and its age, under its own rule, with its bold text kept, folded at 14 lines; `C` shows it whole or folds it, `c` opens the whole conversation |
+| `EARLIER` | In place of `SAID` when you wrote last: what the agent said before that, or the handoff you read before it |
 
 An orchestrator running tickets through Rules' `workflow-orchestrator` gets its own row and card while it has no step of its own underway.
 
