@@ -11449,38 +11449,50 @@ const sessionBar = (page) => page.locator(".dock-form");
 const phoneNext = (page) => page.locator(".readout").getByRole("button", { name: /^Next request/u });
 const boxOf = (locator) => locator.evaluate((el) => { const r = el.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; });
 
-check("phone dock: the list's Search, Next request and New sit in a bottom dock below 760, in the band from 760", async (page) => {
+check("phone dock: the list's Next request and New sit in a bottom dock below 760, New in the band from 760, and Search in the band at every width", async (page) => {
   reset([...Array.from({ length: 14 }, (_, index) => session(`s${index}`, { status: "running" })),
     session("q1", { title: "First ask", status: "waiting", ...attention("ready", "r1", "One") }), session("q2", { title: "Second ask", status: "waiting", ...attention("blocked", "r2", "Two") })]);
   await open(page);
   const dock = listDock(page);
   const next = dock.getByRole("button", { name: "Next request" });
   await next.waitFor();
-  for (const key of [dock.getByRole("button", { name: "Search" }), next, dock.getByRole("button", { name: "New session" })]) {
+  for (const key of [page.locator(".list-band").getByRole("button", { name: "Search" }), next, dock.getByRole("button", { name: "New session" })]) {
     const [width, height] = await boxOf(key);
     assert.ok(width >= 44 && height >= 44, `dock key box ${width}x${height}`);
   }
-  for (const name of ["Search", "New session"]) assert.equal(await page.locator(".list-band").getByRole("button", { name }).count(), 0, `no ${name} in the band below 760`);
+  assert.equal(await page.locator(".list-band").getByRole("button", { name: "New session" }).count(), 0, "no New session in the band below 760");
+  assert.equal(await dock.getByRole("button", { name: "Search" }).count(), 0, "Search is in one place");
+  // Every key of the band stays inside it, on one line of keys, also on a narrow phone and with enlarged text.
+  for (const [width, size] of [[320, ""], [360, ""], [375, ""], [390, ""], [430, ""], [390, "150%"]]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.evaluate((value) => { document.documentElement.style.fontSize = value; }, size);
+    await page.waitForTimeout(100);
+    const [over, tops] = await page.locator(".list-band .band-row").evaluate((row) => [row.scrollWidth - row.clientWidth, [...new Set([...row.querySelectorAll(".icon-btn")].filter((key) => key.offsetWidth).map((key) => Math.round(key.getBoundingClientRect().top)))]]);
+    assert.ok(over <= 0 && tops.length === 1, `${width} ${size}: ${over}px over, keys at ${tops}`);
+    if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}-${width}${size && "-large"}.png` });
+  }
+  await page.evaluate(() => { document.documentElement.style.fontSize = ""; });
+  await page.setViewportSize(VIEWPORT);
   await page.locator(".list-band").getByRole("button", { name: "Notifications" }).waitFor();
   // The last row scrolls clear of the dock.
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
   await page.waitForTimeout(150);
   const [rowBottom, dockTop] = await page.evaluate(() => [[...document.querySelectorAll("main.list .row")].at(-1).getBoundingClientRect().bottom, document.querySelector(".list-dock").getBoundingClientRect().top]);
   assert.ok(rowBottom <= dockTop + 0.5, `the last row ends at ${rowBottom}, under the dock at ${dockTop}`);
-  // Next request previews the first request without stamping; the palette opens from the dock's Search.
+  // Next request previews the first request without stamping; the palette opens from the band's Search.
   // Blocked sorts before ready in For you.
   await next.click();
   await page.waitForURL(/#\/preview\/q2$/u);
   assert.deepEqual(world.opens, []);
   await page.goBack();
-  await listDock(page).getByRole("button", { name: "Search" }).click();
+  await page.locator(".list-band").getByRole("button", { name: "Search" }).click();
   await palette(page).waitFor();
   await page.keyboard.press("Escape");
   await palette(page).waitFor({ state: "detached" });
-  // With no request the dock holds Search and New only.
+  // With no request the dock holds New only.
   change(() => { world.sessions = world.sessions.filter((row) => !row.context); });
   await assertSoon(async () => assert.equal(await dock.getByRole("button", { name: /Next request/u }).count(), 0));
-  assert.equal(await dock.getByRole("button").count(), 2);
+  assert.equal(await dock.getByRole("button").count(), 1);
   // From 760 nothing moves: no dock, and the band has its keys.
   await page.setViewportSize({ width: TABLET, height: 900 });
   await assertSoon(async () => assert.equal(await dock.isVisible(), false));

@@ -104,6 +104,7 @@ Use this section while developing. Move entries into a versioned section before 
 ### Fixed
 
 - Keep the text of an answer in the web app when its question closes before you send it: it stays above the reply box with **Copy** and **Clear**, and is never sent by itself.
+- Find search at the top of the phone's inbox, as on the Board, Usage and in a conversation. **Next request** and **New session** stay at the bottom.
 - Say when a main agent's turn did not finish, on the dashboard and the web. One that died on a provider, credit or token error moves to HEALTH as `Turn failed` with the reason. One cut off by a crash or restart reads `Interrupted · question not answered` or `Interrupted · turn did not finish`. The conversation ends with the same news, and a reply continues. A session stays running while Pi retries. Reload running sessions to use it.
 - Answer and reply from Hub again after restarting a session that had a question open. The new Pi gave up because the old one still held the connection for a few seconds; it now takes over once the old one is gone.
 - Web app: the model panel lists every model Pi offers. It stopped at 60 without saying so, which hid newer OpenAI models and the whole `openai-codex` provider. Restart `pi-hub web` and reload running sessions to use it.

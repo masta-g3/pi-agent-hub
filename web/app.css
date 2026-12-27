@@ -219,15 +219,10 @@ kbd {
 /* The band's key row is one row at every phone width: items never wrap; the title gives way first. */
 .band-row > * { flex-shrink: 0; white-space: nowrap; }
 .band-row > .band-fill { flex-shrink: 1; min-width: 0; }
-/* The room needed by tab labels grows with the reader's text size (360px at the default size). */
-@container stage (width < 22.5rem) {
+/* The room the tabs need beside two keys grows with the reader's text size (384px at the default size). */
+@container stage (width < 24rem) {
   .band-row:has(> .tabs) { flex-wrap: wrap; }
   .band-row > .tabs { order: 9; flex: 1 0 100%; margin: calc(var(--s2) * -1) 0 0 calc(var(--s2) * -1); }
-}
-/* Board and Usage also hold Close, so their tabs move under the keys a little earlier. */
-@container stage (width < 24rem) {
-  .view-band .band-row:has(> .tabs) { flex-wrap: wrap; }
-  .view-band .band-row > .tabs { order: 9; flex: 1 0 100%; margin: calc(var(--s2) * -1) 0 0 calc(var(--s2) * -1); }
 }
 
 /* Only a conversation makes the title and readings summary keys. */

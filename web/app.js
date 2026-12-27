@@ -126,7 +126,7 @@ const desk = matchMedia("(hover: hover) and (pointer: fine)");
 const APPLE = /Mac|iPhone|iPad/u.test(navigator.platform);
 const MOD = APPLE ? "⌘" : "Ctrl+";
 /** The band's Search key, which opens All actions. */
-const searchKey = (extraClass = "") => h("button", { class: `icon-btn find${extraClass}`, type: "button", "aria-label": "Search", title: `All actions (${MOD}K)`, onclick: () => openPalette() }, icon("search"));
+const searchKey = () => h("button", { class: "icon-btn find", type: "button", "aria-label": "Search", title: `All actions (${MOD}K)`, onclick: () => openPalette() }, icon("search"));
 const SIDE_KEY = "hub.sessionList";
 // A browser that blocks storage throws on access: the choice then lasts for the visit.
 const stored = (use) => { try { return use(localStorage); } catch { return undefined; } };
@@ -2188,8 +2188,8 @@ function syncListView(root) {
       viewTabs("inbox"),
       h("span", { class: "band-fill" }),
       sideToggle(),
-      // Below 760 these two live in the list's bottom dock (`listDock()`).
-      searchKey(" wide-only"),
+      searchKey(),
+      // Below 760 it lives in the list's bottom dock (`listDock()`).
       h("button", { class: "icon-btn wide-only", type: "button", "aria-label": "New session", disabled: state.stale, onclick: openNewSession }, icon("plus")),
       h("button", { class: "icon-btn", type: "button", "aria-label": "Notifications", onclick: () => renderSettings() }, icon("bell"))),
     noticeRow(snapshot?.limits),
@@ -2265,12 +2265,11 @@ function syncListView(root) {
 }
 
 /**
- * Below 760 (CSS) the list's thumb row: Search, `Next request` while requests exist, New. From 760 the band holds
- * Search and New, and `]` or the key footer the next request.
+ * Below 760 (CSS) the list's thumb row: `Next request` while requests exist, and New. From 760 the band holds
+ * New, and `]` or the key footer the next request.
  */
 function listDock() {
   return h("nav", { class: "list-dock", "aria-label": "List keys" },
-    h("button", { class: "icon-btn find", type: "button", "aria-label": "Search", onclick: () => openPalette() }, icon("search")),
     requestRows().length ? h("button", { class: "link-btn next-key", type: "button", onclick: openNextRequest }, "Next request") : h("span", { class: "band-fill" }),
     h("button", { class: "icon-btn", type: "button", "aria-label": "New session", disabled: state.stale, onclick: openNewSession }, icon("plus")));
 }
