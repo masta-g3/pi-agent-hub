@@ -10,9 +10,9 @@ Hub manages sessions without Rules or subagent tooling. Install these only for t
 
 [Rules](https://github.com/masta-g3/rules) supplies workflow skills and the `workflow-runtime` Pi extension. It reports linked tickets, explicit requests, workflow position, and plan progress. Hub displays those facts on session cards and the `S` board. Rules owns workflow execution; Hub does not advance steps.
 
-Rules currently deploys through a repository sync script, not a Hub plugin installer. Before running it, review its [setup instructions](https://github.com/masta-g3/rules#setup) and back up your agent configuration. The script copies global instructions, skills, agents, and extensions into Claude, Cursor, and Pi directories; prunes managed assets, including Codex workflow assets; and updates Pi settings. It targets `~/.pi/agent`, not a custom `PI_CODING_AGENT_DIR`.
+Rules currently deploys through a repository sync script, not a Hub plugin installer. Before running it, review its [setup instructions](https://github.com/masta-g3/rules#setup) and back up your agent configuration. The script installs shared skills in `~/.agents/skills`; copies global instructions, prompts, and agents into Claude, Cursor, Codex, and Pi directories, and extensions into Pi; prunes the assets it installed earlier; and updates Pi settings. It targets `~/.pi/agent`, not a custom `PI_CODING_AGENT_DIR`.
 
-The sync script requires Bash 4.3+, `rsync`, and `jq`. The workflow's backlog helpers require [uv](https://docs.astral.sh/uv/). On macOS, the bundled Bash 3.2 is too old; use a newer Bash on `PATH`.
+The sync script requires Bash 4.3+, `rsync`, `jq`, and [uv](https://docs.astral.sh/uv/). The workflow's backlog helpers also use uv. On macOS, the bundled Bash 3.2 is too old; use a newer Bash on `PATH`.
 
 ```bash
 git clone https://github.com/masta-g3/rules.git
@@ -368,9 +368,11 @@ pi-hub config unset worktree-default
 
 `dashboard.attentionBell` enables a best-effort BEL when a fresh request is delivered externally. It defaults to `false`. Use the unbound **Attention bell: On/Off** action in the `:` palette to persist the setting. BEL remains silent when any attached client is already showing Hub or a request in the fresh batch. Text delivery to other eligible clients still proceeds.
 
-### Follow view default
+### Slow-ticket limits
 
 `dashboard.stallMinutes` sets how many minutes an orchestrated ticket may stay in one step before the card, board and ticket map mark it slow, by step short. Defaults are `PL` 30, `EX` 45, `RV` 45, `RF` 30 and `CM` 15, set from one observed hour of real runs; a key can be any step short of 1–16 characters that a producer sends (a key no producer sends never matches), and each value must be a whole number above 0, or the config fails to load with an error naming the field. The dashboard and `pi-hub web` read it at start.
+
+### Follow view default
 
 `dashboard.followDefault` opens follow view (`o`) when the dashboard starts and reopens it after the followed session is archived, stopped, or deleted. It defaults to `false`. Use the unbound **Follow view by default: On/Off** action in the `:` palette to persist the setting; the change applies to the running dashboard at once. Pressing `o` to leave follow view keeps it closed until you press `o` again.
 
@@ -402,7 +404,7 @@ The dashboard can start and stop the server: see [Start from the dashboard](WEB.
 
 Each running server writes `web/<pid>.json` under the global state directory (`pid`, `port`, a random `instanceId`, `startedAt`) and removes it on shutdown. The dashboard counts a server as running only when the pid is alive and `GET /api/instance` on its port returns the same `instanceId`, so a stale record or a reused pid never reads as running or gets signalled. A record whose pid is dead is deleted on the next read.
 
-The address dialog reads `tailscale serve status --json` and never changes Serve. The page counts as published only through an HTTPS Serve root mount (`/`) that proxies to a running inbox port, because it loads root-relative files such as `/app.js`; the dialog then shows `https://<host>`, with `:<port>` when Serve does not use 443. Without Tailscale, or for any other setup, it shows `http://127.0.0.1:<port>` and the command `tailscale serve --bg <port>`.
+The address dialog reads `tailscale serve status --json` and never changes Serve. The page counts as published only through an HTTPS Serve root mount (`/`) that proxies to the port of a running web app server, because it loads root-relative files such as `/app.js`; the dialog then shows `https://<host>`, with `:<port>` when Serve does not use 443. Without Tailscale, or for any other setup, it shows `http://127.0.0.1:<port>` and the command `tailscale serve --bg <port>`.
 
 `dashboard.webAutostart` starts the server once when the dashboard opens, if none runs and tmux is available. It defaults to `false`. Use the unbound **Start web app with dashboard: On/Off** action in the `:` palette to persist it. A server that exits later is not restarted, and a failed start shows a message without blocking the dashboard.
 
@@ -554,7 +556,7 @@ The glyph set is selected once when the dashboard process starts. Unset or other
 
 ## Theme behavior
 
-Press `t` to open dashboard theme settings. The list contains Pi's `dark` and `light` themes plus custom/package themes from global Pi resources. Project-local themes are deliberately excluded because a synchronized choice becomes Pi's global default. Pi 0.83 or newer is required for the matching Automatic light/dark setting.
+Press `t` to open dashboard theme settings. The list contains Pi's `dark` and `light` themes plus custom/package themes from global Pi resources. Project-local themes are deliberately excluded because a synchronized choice becomes Pi's global default.
 
 Moving through fixed themes previews the dashboard immediately. Selecting Automatic exposes separate light and dark choices; `←`/`→` changes the focused choice. Those choices remain intact when browsing fixed themes and returning to Automatic within the same dialog. `Space` toggles **Sync to Pi**, `Enter` saves, and `Escape` restores the theme active when the dialog opened. Preview updates dashboard ANSI, dashboard status chrome, and sidebar pane borders only. It does not write settings or alter managed Pi sessions.
 
@@ -562,7 +564,7 @@ Synchronization defaults on when `dashboard.themeSync` is absent or `true`. Pi's
 
 Set `dashboard.themeSync` to `false` by toggling Sync off in the dialog. Hub snapshots the visible Pi theme setting into `dashboard.theme` and thereafter uses that independent override without writing Pi settings or changing Pi sessions. Re-enabling sync pushes the visible Hub setting to Pi globally. The old `dashboard.themeSessionId` anchor is obsolete and is removed the next time theme preferences are saved.
 
-Pi represents Automatic as `<light-theme>/<dark-theme>`. On macOS, Hub follows system light/dark appearance and rechecks it through the dashboard's theme refresh loop. On other platforms, Hub uses its process's `COLORFGBG` value, or dark when no usable value is available. Appearance changes recolor the dashboard without rewriting the saved pair or sending another theme command to Pi sessions. Saving with sync enabled sends the currently resolved theme once to live managed parent sessions; new or restarted Pi processes use Pi's normal Automatic behavior from the saved pair.
+Pi represents Automatic as `<light-theme>/<dark-theme>`. On macOS, Hub follows system light/dark appearance and rechecks it through the dashboard's theme refresh loop. On other platforms, Hub uses its process's `COLORFGBG` value, or dark when no usable value is available. Appearance changes recolor the dashboard without rewriting the saved pair or sending another theme command to Pi sessions. Saving with sync enabled sends the currently resolved theme once to live managed sessions, including subagents; new or restarted Pi processes use Pi's normal Automatic behavior from the saved pair.
 
 The web app (`pi-hub web`) takes its colours from the same setting: `dashboard.themeSync` and `dashboard.theme` choose its theme as they choose the dashboard's, and it rechecks every 5 seconds. It shows a single theme whatever the browser's light or dark setting, and lets the browser choose from an Automatic pair. Pi's built-in `dark` and `light` leave the page on its own palette. Its **Theme…** picker saves the same two settings as the dashboard's, through the same code. On both surfaces a save that fails changes nothing: Pi's setting is put back when Hub's cannot be written. When only the request to running sessions fails, the theme is saved and a note says that they keep theirs.
 
