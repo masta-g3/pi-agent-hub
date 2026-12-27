@@ -3615,7 +3615,7 @@
   plan_file: agent-work/history/20261226_feedback-006_overview_order.md
   completed_at: '2026-12-26'
 - id: feedback-007
-  status: pending
+  status: done
   title: Question design
   subtitle: Redesign web questions and their answers
   description: User can read, answer and look back at agent questions in a clear,
@@ -3625,6 +3625,8 @@
   depends_on:
   - feedback-001
   - feedback-002
+  plan_file: agent-work/history/20261226_feedback-007_question_design.md
+  completed_at: '2026-12-26'
 - id: feedback-008
   status: done
   title: Session guard
