@@ -154,10 +154,13 @@ web = createWebServer({
   staticDir: join(repo, "web"),
   instanceId: "hub-check",
   sessions: () => world.sessions,
+  checkedOutBranch: async () => world.gitBranch,
   async loadState(target) {
     if (world.stateError) throw new Error(world.stateError);
     const live = liveText(world.branches.get(target.managedId) ?? [], world.writing.get(target.managedId));
-    return { answerChannel: "rpiv-events", questionProtocol: true, pending: world.pending.get(target.managedId) ?? [], messageDelivery: world.busy.has(target.managedId) ? "busy" : "idle", skills: world.skills, ...(world.writable?.has(target.managedId) ? { takesWrites: true } : {}), ...(world.piOnly?.has(target.managedId) ? { questionUnavailableReason: "This prompt can only be answered in Pi" } : {}), ...(world.imageInput ? { imageInput: true } : {}), ...(world.offer && (world.offerOf ?? target.managedId) === target.managedId ? { returned: world.offer } : {}),
+    // Something happened in every session but the `fresh` ones; a running one's time would show as its last activity.
+    const used = !world.fresh?.has(target.managedId) && /^(?:idle|waiting)$/u.test(world.sessions.find((row) => row.id === target.managedId)?.status);
+    return { ...(used ? { eventAt: 1 } : {}), answerChannel: "rpiv-events", questionProtocol: true, pending: world.pending.get(target.managedId) ?? [], messageDelivery: world.busy.has(target.managedId) ? "busy" : "idle", skills: world.skills, ...(world.writable?.has(target.managedId) ? { takesWrites: true } : {}), ...(world.piOnly?.has(target.managedId) ? { questionUnavailableReason: "This prompt can only be answered in Pi" } : {}), ...(world.imageInput ? { imageInput: true } : {}), ...(world.offer && (world.offerOf ?? target.managedId) === target.managedId ? { returned: world.offer } : {}),
       // `world.spoken`: the words come from the branch, as a current bridge reads them; else set by hand, as an older one sends them.
       ...(world.spoken.has(target.managedId) ? lastWords(world.branches.get(target.managedId) ?? [], world.branchId ?? "branch", 2_000, live) : live ? { lastMessage: live.text, writing: true } : world.said.has(target.managedId) ? { lastMessage: world.said.get(target.managedId) } : {}),
       ...(world.queued.has(target.managedId) ? { queued: structuredClone(world.queued.get(target.managedId)) } : {}),
@@ -8185,6 +8188,36 @@ check("a send, Stop, model change or Undo begun on a subagent's page stays with 
   assert.equal(made.length, 6, JSON.stringify(made));
   assert.ok(made.every((call) => /^[a-z-]+:k1(?::|$)/u.test(call)), JSON.stringify(made));
 });
+
+for (const width of [390, 1440]) check(`a new session's preview at ${width} says where it works, without Mark read, Conversation or Details, until something is said`, async (page) => withPage(page, { viewport: { width, height: 844 } }, async (p) => {
+  const NEW = { title: "New · Code", group: "Code", status: "waiting", cwd: "/src/code", model: { provider: "claude-code", id: "claude-opus-5-6", thinking: "medium" } };
+  reset([session("n", NEW), session("m", { title: "Used", status: "waiting" })]);
+  world.gitBranch = "main";
+  world.fresh = new Set(["n"]);
+  world.said.set("m", "Done with it.");
+  await open(p, "/#/preview/n");
+  const start = p.locator(".preview-start");
+  await start.getByText("Ready for its first message").waitFor();
+  if (process.env.SHOT) await p.screenshot({ path: `${process.env.SHOT}-${width}.png` });
+  assert.match(await start.innerText(), /Folder\s+\/src\/code\s+Branch\s+main\s+Model\s+\S+ medium/u);
+  assert.equal(await p.locator(".preview-readout .ro-state").innerText(), "New");
+  assert.equal(await reply(p).getAttribute("placeholder"), "What should it work on?");
+  for (const name of ["Mark read", "Conversation", "Details"]) assert.equal(await p.getByRole("button", { name, exact: true }).count(), 0, name);
+  assert.equal(await p.locator(".card-quiet").count(), 0);
+  await start.getByRole("button", { name: /medium/u }).click();
+  await p.locator(".model-list").waitFor();
+  await p.keyboard.press("Escape");
+  // A change of model leaves the page as it is; the first message does not.
+  await reply(p).fill("Fix the queue");
+  world.said.set("n", "On it.");
+  await p.locator(".preview-dock").getByRole("button", { name: "Send", exact: true }).click();
+  await start.waitFor({ state: "detached" });
+  await p.getByRole("button", { name: "Conversation", exact: true }).waitFor();
+  assert.equal(await reply(p).getAttribute("placeholder"), "Reply");
+  await p.evaluate(() => { location.hash = "#/preview/m"; });
+  await p.getByText("Done with it.").first().waitFor();
+  assert.equal(await start.count(), 0);
+}));
 
 for (const [where, hash] of [["preview", "#/preview/a"], ["conversation", "#/s/a"]]) check(`a main session's typed answer stays as text in its ${where} when its question closes elsewhere, until Clear`, async (page) => {
   writableKids();

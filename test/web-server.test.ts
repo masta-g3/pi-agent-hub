@@ -5,7 +5,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { request, type IncomingMessage } from "node:http";
 import { connect, type AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { brotliDecompressSync, createBrotliDecompress, createGunzip, gunzipSync } from "node:zlib";
 import { join } from "node:path";
 import { createWebServer, expectedOrigin, type WebServerDeps } from "../src/web/server.js";
@@ -29,6 +29,7 @@ const STATE: SessionInteractionState = {
 };
 
 interface Harness {
+  checkedOutBranch?: WebServerDeps["checkedOutBranch"];
   held?: string;
   base: string;
   origin: string;
@@ -117,6 +118,7 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
     async restart(id, mode, expected) { h.calls.push(`restart:${id}:${mode}:${expected.piSessionId}`); if (h.fail) throw h.fail; },
     async fork(id, input, expected) { h.calls.push(`fork:${id}:${JSON.stringify(input)}:${expected.piSessionId}`); if (h.fail) throw h.fail; return h.forkResult ?? { id: "forked" }; },
     get messageFork() { return h.messageFork; },
+    get checkedOutBranch() { return h.checkedOutBranch; },
     async rename(id, title, expected) { h.calls.push(`rename:${id}:${title}:${expected.piSessionId}`); if (h.fail) throw h.fail; },
     async moveGroup(id, group, expected) { h.calls.push(`group:${id}:${group}:${expected.piSessionId}`); if (h.fail) throw h.fail; return h.change; },
     async deleteSession(id, title, expected) { h.calls.push(`delete:${id}:${title}:${expected.piSessionId}`); if (h.fail) throw h.fail; },
@@ -2073,6 +2075,31 @@ test("a bound detail read is checked again after the bridge answers, with curren
     assert.equal((await read([{ ...fork, piSessionId: "pi-2" }, source])).status, 409);
     for (const after of [[fork], [fork, { ...source, piSessionId: "pi-new" }]]) assert.equal(await original(after), undefined);
   }, [fork, source]);
+});
+
+test("a preview says where a session works only while nothing was said in it", async () => {
+  await withServer(async (h) => {
+    const start = async (query = "?conversation=0") => (await (await fetch(`${h.base}/api/sessions/ask${query}`)).json() as any).start;
+    const asked: string[] = [];
+    let branch: string | undefined = "main";
+    h.checkedOutBranch = async (cwd) => { asked.push(cwd); return branch; };
+    const quiet: SessionInteractionState = { answerChannel: "rpiv-events", questionProtocol: true, messageDelivery: "idle", pending: [] };
+    h.state = quiet;
+    const row = h.sessions.find((item) => item.id === "ask")!;
+    const set = (fields: Partial<typeof row>) => { h.sessions = h.sessions.map((item) => item.id === "ask" ? { ...item, ...fields } : item); };
+    set({ cwd: join(homedir(), "Code") });
+    assert.deepEqual(await start(), { folders: ["~/Code"], branch: "main" });
+    branch = undefined;
+    set({ additionalCwds: ["/src/b"] });
+    assert.deepEqual(await start(), { folders: ["~/Code", "/src/b"] });
+    asked.length = 0;
+    assert.equal(await start(""), undefined, "the conversation read never asks");
+    for (const said of [{ lastPrompt: "Go" }, { lastMessage: "Done" }, { previousMessage: { text: "Before" } }, { messageDelivery: "busy" as const }, { eventAt: 5 }, { pending: STATE.pending }]) {
+      h.state = { ...quiet, ...said };
+      assert.equal(await start(), undefined, JSON.stringify(said));
+    }
+    assert.deepEqual(asked, [], "no folder is read once something was said");
+  });
 });
 
 test("live text passes to the page with the conversation, also an unchanged one, and as the preview's message", async () => {

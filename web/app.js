@@ -3047,10 +3047,10 @@ function composer(session, interaction, blocked, keys) {
     for (const button of row.querySelectorAll(".send")) button.hidden = button.classList.contains("stop") !== empty;
   }
   /** Busy or idle: the buttons are rebuilt, the box keeps its node, text, caret and focus. */
-  const deliver = (value) => {
+  const deliver = (value, first = "Reply") => {
+    box.placeholder = value ? "Steer now, or Queue for later" : first;
     if (row.hubBusy === value) return;
     row.hubBusy = busy = value;
-    box.placeholder = busy ? "Steer now, or Queue for later" : "Reply";
     for (const button of row.querySelectorAll(".send")) button.remove();
     row.append(...busy
       ? [h("button", { class: "send", type: "button", disabled: blocked, title: "Deliver after the agent finishes", onclick: send("followUp") }, "Queue"),
@@ -4332,7 +4332,7 @@ const resumeKey = (session, blocked, look) => h("button", { class: `${look} prim
   onclick: () => write(session, "resume", { piSessionId: session.piSessionId }) }, "Resume");
 
 /** The preview and the conversation share the same bound reply, receipts and phone controls. */
-function syncSessionDock(dock, body, session, { chat, interaction, unavailable, open, blocked, preview, passive, loading, handoff }) {
+function syncSessionDock(dock, body, session, { chat, interaction, unavailable, open, blocked, preview, passive, loading, handoff, start }) {
   const next = open && !handoff ? interaction?.nextSkill : undefined;
   const shortcuts = open ? interaction?.shortcuts ?? [] : [];
   const offer = returnedOffer(session, interaction);
@@ -4379,7 +4379,7 @@ function syncSessionDock(dock, body, session, { chat, interaction, unavailable, 
   // No reply box, no step chips.
   if (!open) strip.lastChild.replaceChildren();
   dock.hubParts.get("composer")?.el.hubBlock?.(blocked);
-  dock.hubParts.get("composer")?.el.hubDeliver?.(interaction?.messageDelivery === "busy");
+  dock.hubParts.get("composer")?.el.hubDeliver?.(interaction?.messageDelivery === "busy", start ? "What should it work on?" : undefined);
   // New skills or steps refresh the suggestions only; a changed image capability, the image strip.
   dock.hubParts.get("composer")?.el.hubSuggest?.();
   dock.hubParts.get("composer")?.el.hubShots?.();
@@ -6985,8 +6985,16 @@ function previewPlace(body, header) {
   return () => { if (at?.isConnected) { const moved = at.getBoundingClientRect().top - top; if (moved) (pane ?? window).scrollBy(0, moved); } };
 }
 
+/** A session nothing was said in yet: where it will work and with which model. */
+const startBlock = ({ folders, branch }, session, card) => h("section", { class: "preview-start" },
+  h("h2", { class: "preview-headline" }, "Ready for its first message"),
+  h("div", { class: "card-fields" },
+    cardField(folders.length > 1 ? "Folders" : "Folder", folders.map((folder) => h("div", { class: "path" }, folder))),
+    branch && cardField("Branch", h("span", { class: "path" }, branch)),
+    card.modelTag && cardField("Model", h("button", { class: "link-btn start-model", type: "button", "aria-haspopup": "dialog", onclick: () => openModels(session) }, [card.modelTag, card.thinking].filter(Boolean).join(" "), " ›"))));
+
 /** A preview's and a helper page's status line: the state in words, since when it failed, its last activity and its model. */
-function syncStatusLine(root, session, card, { interaction, asking, writable } = {}) {
+function syncStatusLine(root, session, card, { interaction, asking, start, writable } = {}) {
   const attention = turnFailed(session) ? undefined : session.attention;
   const fault = isFault(session);
   // Pi's own times: the newer of the heartbeat's and the live bridge's. Unknown says nothing.
@@ -6994,7 +7002,7 @@ function syncStatusLine(root, session, card, { interaction, asking, writable } =
   const word = attention ? PREVIEW_WORDS[attention.kind] : asking ? PREVIEW_WORDS.question : fault ? LINE_WORDS[turnFailed(session) ? "failed" : "error"][0] : undefined;
   const failedAt = fault && !attention && card?.errorAt;
   sync(root, [
-    ["state", [word ?? stateWord(session), fault, stateTone(session)], () => word ? h("strong", { class: `ro-state ${fault && !attention ? "fault" : "request"}` }, word) : stateSegment(session)],
+    ["state", [word ?? stateWord(session), fault, stateTone(session), Boolean(start)], () => start ? h("span", { class: "ro-seg ro-state" }, "New") : word ? h("strong", { class: `ro-state ${fault && !attention ? "fault" : "request"}` }, word) : stateSegment(session)],
     // A state word alone would not say what was cut off.
     ["cut-off", session.line?.kind === "interrupted" ? session.line.text : "", session.line?.kind === "interrupted" && !word && (() => h("span", { class: "ro-cut muted" }, " · ", session.line.text))],
     ["failed", failedAt || 0, failedAt && (() => h("span", { class: "ro-failed" }, " ", h("span", { class: "ago", "data-at": String(failedAt) }, agoText(failedAt))))],
@@ -7084,8 +7092,6 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   // The way in: in the header, on a phone the first row under it, so nothing that comes or goes moves it. The conversation
   // keeps how its preview was reached: the queue or the right pane, or a pick.
   const way = () => h("button", { class: "btn conversation-key primary", type: "button", onclick: () => openSession(session.id, undefined, queued()) }, "Conversation", !pad.matches && icon("right"));
-  sync(header.querySelector(".open-slot"), [["conversation", session.id, pad.matches && way]]);
-  syncStatusLine(readout, session, card, { interaction, asking, writable: true });
 
   // This body is keyed by paneBinding. On external deferral keep only what the reader saw,
   // never a proof, a pending read or controls from the due handoff.
@@ -7119,7 +7125,14 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const memo = body.hubMemo ??= { folds: new Set() };
   // Never kept through a failed read: a message that no longer waits must not stay.
   const waiting = waitingField(session, interaction?.queued, memo, [...beside, prompt, message]);
-  const request = data && requestBlock(session, interaction, card, { canRead: session.unread, blocked, preview: true });
+  // Nothing was said yet: the page says where the session will work, and there is nothing to read or to mark read.
+  const unused = ordinary && resting && !working && !goal && !session.closure && !session.wait && !session.runningSubagents && !card?.lastOutcome && !card?.forkOf;
+  const start = unused ? data?.start : undefined;
+  // Until its read tells, a session without context in use is probably new: Conversation waits, so it never shows and goes.
+  const wayIn = !start && !(unused && !data && !error && !session.contextUse?.tokens);
+  sync(header.querySelector(".open-slot"), [["conversation", session.id, pad.matches && wayIn && way]]);
+  syncStatusLine(readout, session, card, { interaction, asking, start, writable: true });
+  const request = data && requestBlock(session, interaction, card, { canRead: session.unread && !start, blocked, preview: true });
 
   const promptAt = ordinary || question ? words.lastPromptAt : undefined;
   const you = ["you", [showPrompt ? prompt : "", promptAt], showPrompt && (() => cardField("You",
@@ -7215,7 +7228,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const lifecycle = card && lifecycleText(session, card);
   const faultText = card?.error ?? (session.line?.tone === "fault" ? session.line.text : undefined) ?? "Session reported an error";
   sync(body, [
-    ["conversation", session.id, !pad.matches && (() => h("div", { class: "preview-open" }, way()))],
+    ["conversation", session.id, !pad.matches && wayIn && (() => h("div", { class: "preview-open" }, way()))],
     ["lifecycle", lifecycle, lifecycle && (() => h("p", { class: "card-lifecycle muted" }, lifecycle))],
     ["goal", goal ?? "", !ordinary && !copy && !question && !headline && goal && (() => h("p", { class: "preview-copy preview-goal" }, goal))],
     // Before an older request: the failure is what brought the session up.
@@ -7231,11 +7244,12 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ["held-patch", true, patch?.hubComplete && (() => patch)],
     ["request", request?.tone, (request?.parts.length || next) && (() => h("section", { class: `block ${request?.tone ?? "request"}` }))],
     ["asked", true, question && showPrompt && (() => h("div", { class: "preview-asked" }))],
-    ["quiet", true, quiet && (() => h("p", { class: "card-quiet" }))],
+    ["start", JSON.stringify([start, card?.modelTag, card?.thinking]), start && (() => startBlock(start, session, card))],
+    ["quiet", true, quiet && !start && (() => h("p", { class: "card-quiet" }))],
     ["facts", true, facts.length > 0 && (() => h("section", { class: "preview-facts", "aria-label": "Facts" }))],
     ["error", error ?? "", error && (() => h("p", { class: "notice" }, error))],
     ["loading", String(Boolean(!data && !error)), !data && !error && (() => h("p", { class: "notice" }, "Loading…"))],
-    ["folds", true, folds.length > 0 && (() => h("div", { class: "preview-folds" }))],
+    ["folds", true, folds.length > 0 && !start && (() => h("div", { class: "preview-folds" }))],
     ...["message", "tasks", "commands", "details"].map(fold),
   ]);
   const part = (name) => body.hubParts.get(name)?.el;
@@ -7271,7 +7285,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   returnPlace();
   const dock = root.hubParts.get("dock").el;
   dock.hubHold = hold;
-  syncSessionDock(dock, body, session, { interaction, unavailable: data?.unavailable, open, blocked, preview: true, passive, loading: !data, handoff: Boolean(next) });
+  syncSessionDock(dock, body, session, { interaction, unavailable: data?.unavailable, open, blocked, preview: true, passive, loading: !data, handoff: Boolean(next), start });
   if (state.answerFocus === session.id && data) {
     state.answerFocus = undefined;
     const form = body.querySelector(".block .qform");

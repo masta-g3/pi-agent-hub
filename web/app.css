@@ -1296,6 +1296,10 @@ body.split .back { display: none; }
 /* A rule parts what is said, the facts and the folds; the band already rules off the top. */
 .preview-facts, .preview-folds { padding-top: var(--s3); border-top: var(--hairline) solid var(--rule); }
 .preview-body > :is(.preview-facts, .preview-folds):first-child, .preview-open + :is(.preview-facts, .preview-folds) { padding-top: 0; border-top: 0; }
+/* A new session: where it will work. The model key keeps its full hit box around one line of text. */
+.preview-start .preview-headline { margin-bottom: var(--s4); }
+.preview-start .card-value { justify-items: start; }
+.start-model { justify-self: start; align-self: flex-start; min-height: var(--tap); margin-block: calc((1lh - var(--tap)) / 2); padding: 0; text-align: left; }
 .preview-facts { display: flex; flex-direction: column; gap: var(--s3); }
 .preview-body .card-field { align-items: start; }
 .prompt-text { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }

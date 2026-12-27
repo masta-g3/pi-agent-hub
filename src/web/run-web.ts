@@ -6,6 +6,7 @@ import { buildNewFormContext } from "../app/run-tui.js";
 import { changeQueuedMessage, checkForkSelection, identifySession, interactionTarget, loadSessionConversation, loadSessionInteractionState, loadSessionModels, loadSessionPicture, loadSessionTool, readQueuedMessage, runSessionShortcut, sendSessionMessage, setSessionModel, stopSessionRun, submitSessionAnswer, takeBackMessages } from "../app/session-interaction.js";
 import { deleteManagedSession } from "../app/delete-session.js";
 import { renameManagedSession } from "../app/session-commands.js";
+import { checkedOutBranch } from "../app/git-reader.js";
 import { addManagedSession, createHistoricalFork, forkManagedSession, restartManagedSession, restartManagedSessionFresh, SESSION_CHANGED, SESSION_STARTING, SessionTargetChanged, sourceCwds, startFork, type ExpectedSession } from "../app/session-lifecycle.js";
 import { errorMessage, isErrno } from "../core/atomic-json.js";
 import { effectiveDashboardShortcuts, effectiveStallMinutes, effectiveWorktreeDefault } from "../core/config.js";
@@ -66,6 +67,7 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
     staticDir: webAssetsDir(),
     sessions: () => controller.snapshot().sessions,
     loadState: loadSessionInteractionState,
+    checkedOutBranch,
     loadConversation: (target, options) => loadSessionConversation(target, { ...options, limit: 20, tools: true, live: true }),
     loadPicture: loadSessionPicture,
     loadTool: loadSessionTool,

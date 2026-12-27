@@ -37,6 +37,12 @@ export function git(cwd: string, args: string[], signal: AbortSignal, maxBuffer 
   });
 }
 
+/** The branch checked out in `cwd`; none for a folder outside a repository or a detached head. */
+export async function checkedOutBranch(cwd: string): Promise<string | undefined> {
+  try { return (await git(cwd, ["symbolic-ref", "--short", "--quiet", "HEAD"], AbortSignal.timeout(TIME_LIMIT))).toString().trim() || undefined; }
+  catch { return undefined; }
+}
+
 /** Names that hold secrets by convention: listed, but their content never leaves the reader. */
 export function secret(path: string): boolean {
   const parts = path.toLowerCase().split("/");

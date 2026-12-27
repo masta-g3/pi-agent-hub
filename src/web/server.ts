@@ -3,6 +3,7 @@ import type { StallMinutes } from "../core/run-view.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -104,6 +105,8 @@ export interface WebServerDeps {
   loadPicture?(target: InteractionTarget, entryId: string, index: number): Promise<Picture>;
   /** One tool call of the branch the page shows, with its output, read only when the reader opens it. */
   loadTool?(target: InteractionTarget, branchId: string, call: string): Promise<ToolDetail>;
+  /** The Git branch checked out in a folder, read only for the preview of a session nothing was said in yet. */
+  checkedOutBranch?(cwd: string): Promise<string | undefined>;
   submitAnswer(target: InteractionTarget, toolCallId: string, answers: AnswerInput[]): Promise<void>;
   /** With images, Pi gets the caption and every image as one message, or nothing. */
   sendMessage(target: InteractionTarget, text: string, delivery: MessageDelivery, images?: ReplyImage[]): Promise<MessageSent | void>;
@@ -1175,6 +1178,13 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     };
   };
 
+  /** Where a session with an empty conversation will work: its folders, a worktree's as its repository, and the first one's branch. */
+  const startPlace = async (session: RuntimeSession) => {
+    const branch = boundedText(await deps.checkedOutBranch?.(session.cwd), BRANCH_CHARS);
+    const folders = [session.cwd, ...(session.additionalCwds ?? [])].map((cwd) => homePath(session.worktrees?.find((item) => item.path === cwd)?.repoRoot ?? cwd));
+    return { folders, ...(branch ? { branch } : {}) };
+  };
+
   const detail = async (session: RuntimeSession, withConversation: boolean, since?: string) => {
     // The row and card come from the registry, so a stopped session or a failed bridge still shows them.
     const shown = inboxDetail(deps.sessions(), session.id, now(), deps.stallMinutes);
@@ -1194,6 +1204,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         session: row,
         card,
         ...details,
+        ...(!withConversation && nothingSaid(state) ? { start: await startPlace(session) } : {}),
         interaction: {
           ...(withConversation ? {} : lastWordsOf(state)),
           ...(!withConversation && state.call ? { call: state.call } : {}),
@@ -1242,6 +1253,11 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     },
   };
 }
+
+/** Neither side has written in this conversation, nothing ran since Pi started, and nothing is on its way. */
+const nothingSaid = (state: SessionInteractionState) => state.messageDelivery === "idle" && !state.pending.length && !state.queued?.messages.length
+  && !state.lastPrompt && !state.lastMessage && !state.previousMessage && !state.writing && state.eventAt === undefined;
+const homePath = (path: string) => path === homedir() ? "~" : path.startsWith(`${homedir()}/`) ? `~${path.slice(homedir().length)}` : path;
 
 /** What the preview shows of the last exchange; an older bridge sends no times, count or earlier message. */
 function lastWordsOf({ lastPrompt, lastPromptAt, lastMessage, lastMessageAt, writing, turn, previousMessage }: SessionInteractionState): LastWords {
