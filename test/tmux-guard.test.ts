@@ -69,6 +69,34 @@ test("a test server of its own, other tmux commands and plain text are left alon
   ]) assert.equal(closesLiveTmux(command, TMUX), false, command);
 });
 
+test("here-documents are data unless a shell reads them, and scanning resumes after each delimiter", () => {
+  for (const command of [
+    "cat <<'E'\nit's\nE\ntmux kill-server",
+    "cat <<E\nit's\nE\ntmux kill-server",
+    "cat <<-E\n\tit's\n\tE\ntmux kill-server",
+    "cat <<\"E\"\nit's\nE\ntmux kill-server",
+    "python3 - <<'PY'\n# it's a comment\nPY\ntmux kill-server",
+    "cat <<A\nit's\nA\ncat <<B\nmore\nB\ntmux kill-server",
+    "bash <<'E'\ntmux kill-server\nE",
+    "sh -s <<E\ntmux kill-server\nE",
+    "cat <<<E\ntmux kill-server\nE",
+    "echo $((1 << 2))\ntmux kill-server",
+  ]) assert.equal(closesLiveTmux(command, TMUX), true, command);
+  for (const command of [
+    "cat > f <<'E'\ntmux kill-server\nE",
+    "cat <<-E\n\tit's data\n\ttmux kill-server\n\tE",
+    "cat <<A <<B\nit's\nA\ntmux kill-server\nB",
+    "env -u TMUX TMUX_TMPDIR=/tmp/x bash <<E\ntmux kill-server\nE",
+  ]) assert.equal(closesLiveTmux(command, TMUX), false, command);
+});
+
+test("an unmatched quote or expansion cannot hide a line that closes the live server", () => {
+  for (const start of ["echo '", 'echo "', "echo ${missing", "echo $(echo \\", "echo `echo \\"]) {
+    assert.equal(closesLiveTmux(`${start}\n  TMUX_TMPDIR=/tmp/t tmux kill-server`, TMUX), true);
+    assert.equal(closesLiveTmux(`${start}\ntmux -S /tmp/other kill-server`, TMUX), false);
+  }
+});
+
 test("outside tmux there is no live server to protect", () => {
   assert.equal(closesLiveTmux("tmux kill-server", undefined), false);
 });

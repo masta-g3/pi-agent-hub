@@ -15,7 +15,7 @@ export function closesLiveTmux(command: string, tmux: string | undefined): boole
   const live = tmux?.split(",")[0];
   if (!live) return false;
 
-  const check = (words: string[], shell: Environment): boolean => {
+  const check = (words: string[], shell: Environment, body = ""): boolean => {
     // Only shell builtins and bare assignments change the following commands' environment.
     const unset = words[0] === "unset";
     const persist = unset || words[0] === "export" || words.every((word) => /^\w+=/u.test(word));
@@ -39,7 +39,10 @@ export function closesLiveTmux(command: string, tmux: string | undefined): boole
     const args = words.slice(i + 1);
     if (program === "eval") return scan(args.join(" "), local);
     if (program === "trap") return scan(args[args[0] === "--" ? 1 : 0] ?? "", local);
-    if (/^(?:ba|z|da)?sh$/u.test(program) && /^-\w*c/u.test(args[0] ?? "")) return scan(args[1] ?? "", local);
+    if (/^(?:ba|z|da)?sh$/u.test(program)) {
+      const script = /^-\w*c/u.test(args[0] ?? "") ? args[1] : body;
+      return !!script && scan(script, local);
+    }
     if (program === "pkill" || program === "killall") return args.includes("tmux");
     if (program !== "tmux") return false;
     const kill = args.findIndex((arg) => /^kill-ser/u.test(arg));
@@ -53,12 +56,15 @@ export function closesLiveTmux(command: string, tmux: string | undefined): boole
   /** Read command words, not the contents of quoted arguments. Substitutions run before the command's own overrides. */
   const scan = (text: string, shell: Environment): boolean => {
     let at = 0;
+    let unbalanced = false;
     const arrays = new Map<string, string[]>();
     const list = (scope: Environment, end = "", array?: string): boolean => {
       let words: string[] = [];
       let word = "";
       let quote = "";
       let braces = 0;
+      let body = "";
+      let afterDocs = 0;
       const finish = () => {
         if (!word) return;
         const expansion = !array && arrays.get(word);
@@ -68,7 +74,7 @@ export function closesLiveTmux(command: string, tmux: string | undefined): boole
       };
       while (at < text.length) {
         const c = text[at++]!;
-        if (!quote && c === end) break;
+        if (!quote && c === end) { end = ""; break; }
         if (c === quote) { quote = ""; continue; }
         if (quote === "'") { word += c; continue; }
         if (c === "\\") { const next = text[at++]; if (next && next !== "\n") word += next; continue; }
@@ -81,11 +87,29 @@ export function closesLiveTmux(command: string, tmux: string | undefined): boole
         }
         if (c === "$" && text[at] === "{") { braces++; at++; word += "${"; continue; }
         if (braces && c === "}") { braces--; word += c; continue; }
-        if (!quote && !braces && !word && c === "#") {
+        if (quote || braces) { word += c; continue; }
+        if (!word && c === "#") {
           while (at < text.length && text[at] !== "\n") at++;
           continue;
         }
-        if (quote || braces || !/[\s;|&(){}]/u.test(c)) { word += c; continue; }
+        // Read ahead, but finish the command line before jumping past its here-documents.
+        if (c === "<" && text[at] === "<" && text[at - 2] !== "<") {
+          const doc = /^<(-?)[ \t]*(["']?)([\w.-]+)\2/u.exec(text.slice(at));
+          if (doc) {
+            finish();
+            at += doc[0].length;
+            const start = afterDocs || text.indexOf("\n", at) + 1;
+            if (!start) continue;
+            const stop = new RegExp(`^${doc[1] ? "\\t*" : ""}${doc[3]!.replaceAll(".", "\\.")}$`, "gmu");
+            stop.lastIndex = start;
+            const match = stop.exec(text);
+            if (!match) continue;
+            body = text.slice(start, match.index);
+            afterDocs = stop.lastIndex + 1;
+            continue;
+          }
+        }
+        if (!/[\s;|&(){}]/u.test(c)) { word += c; continue; }
         if (c === "(" && /^\w+=$/u.test(word)) {
           if (list({ ...scope }, ")", word.slice(0, -1))) return true;
           word = "";
@@ -93,15 +117,20 @@ export function closesLiveTmux(command: string, tmux: string | undefined): boole
         }
         finish();
         if (/[ \t\r]/u.test(c)) continue;
-        if (check(words, scope)) return true;
+        if (check(words, scope, body)) return true;
+        if (c === "\n" && afterDocs) { at = afterDocs; afterDocs = 0; }
+        body = "";
         words = [];
         if (c === "(" && list({ ...scope }, ")")) return true;
       }
+      if (quote || braces || end) unbalanced = true;
       finish();
       if (array) { arrays.set(`\${${array}[@]}`, words); return false; }
       return check(words, scope);
     };
-    return list(shell);
+    // If quoting confused the scanner, still protect obvious command lines independently.
+    return list(shell) || (unbalanced && text.split("\n").some((line) => line.includes("kill-ser") && line.includes("tmux")
+      && check(line.trim().replace(/["']/gu, "").split(/\s+/u), { unset: false, privateDir: false })));
   };
   return scan(command, { unset: false, privateDir: false });
 }
