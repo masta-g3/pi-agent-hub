@@ -5,7 +5,7 @@ import { messageQueue } from "./message-queue.js";
 import { textOf } from "../core/conversation.js";
 import type { PiModelInfo, ThinkingLevelName } from "../core/session-interaction.js";
 import { initialForkDelivery, runningForkSdk } from "./historical-fork.js";
-import { forkResetReady } from "./fork-compact.js";
+import { forkCompactReady, forkRunStarted, type ForkCompactEvidence } from "./fork-compact.js";
 import { join } from "node:path";
 import { FORK_COMPACT_ENV, FORK_DELIVERY_ENV, KIND_ENV, PARENT_ID_ENV, SESSION_ID_ENV, STATE_ENV, WORKTREE_GUIDANCE_ENV } from "../core/names.js";
 import { WORKTREE_GUIDANCE_MAX_LENGTH } from "../core/worktree-context.js";
@@ -54,6 +54,7 @@ type PiContext = {
     getSessionFile?: () => string | undefined;
     getSessionId?: () => string | undefined;
     getBranch?: () => unknown[] | undefined;
+    getEntries?: () => unknown[];
     getHeader?: () => { timestamp?: unknown } | null | undefined;
   };
 };
@@ -108,6 +109,8 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   const forkAttempt = rawForkAttempt && FORK_ATTEMPT_PATTERN.test(rawForkAttempt) ? rawForkAttempt : undefined;
   let forkCompactPending = rawForkAttempt !== undefined;
   let forkCompactOperation: HeartbeatOperation | undefined;
+  /** Why the fork failed: the only `error` state this extension publishes, so every heartbeat in it says so. */
+  let forkFailure: string | undefined;
   let startupGeneration = 0;
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
   let commandTimer: ReturnType<typeof setInterval> | undefined;
@@ -216,7 +219,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     await heartbeat(currentState, ctx);
   }
 
-  async function publishLifecycle(state: Heartbeat["state"], ctx: PiContext, message?: string, stateSinceOverride?: number) {
+  async function publishLifecycle(state: Heartbeat["state"], ctx: PiContext, stateSinceOverride?: number) {
     const revision = ++lifecycleRevision;
     interaction?.lifecycleChanged();
     // The state is current from now: a prompt opening during the theme step saves it to restore.
@@ -227,7 +230,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     await applyThemeCommand(ctx);
     // A prompt, compaction or later transition during the theme step owns the state now.
     if (revision !== lifecycleRevision) return;
-    await heartbeat(state, ctx, message, stateSinceOverride);
+    await heartbeat(state, ctx, stateSinceOverride);
   }
 
   /** A helper's running compaction in Hub's own file beside its heartbeat, written again each tick and gone when it ends. */
@@ -247,7 +250,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     await heartbeatWrite;
   }
 
-  async function heartbeat(state: Heartbeat["state"], ctx: PiContext, message?: string, stateSinceOverride?: number) {
+  async function heartbeat(state: Heartbeat["state"], ctx: PiContext, stateSinceOverride?: number) {
     // pi-tmux-subagents' child bootstrap owns a helper's heartbeat and state, and writes the whole file each time.
     if (process.env.PI_TMUX_SUBAGENTS_JOB_ID) return helperCompaction();
     const id = process.env[SESSION_ID_ENV];
@@ -273,7 +276,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
         piSessionId: ctx.sessionManager?.getSessionId?.(),
         state,
         stateSince,
-        message,
+        message: state === "error" ? forkFailure : undefined,
         updatedAt: Date.now(),
         kind: process.env[KIND_ENV] as "subagent" | undefined,
         parentId: process.env[PARENT_ID_ENV],
@@ -457,7 +460,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
       }, COMMAND_INTERVAL_MS);
       startupHeartbeatTimers = STARTUP_HEARTBEAT_DELAYS_MS.map((delay) => setTimeout(() => background(refreshHeartbeat(piCtx)), delay));
       // A resumed conversation has waited since its last message, a fork since its creation; a restart is not activity.
-      await publishLifecycle("waiting", piCtx, undefined, resumedAt(piCtx));
+      await publishLifecycle("waiting", piCtx, resumedAt(piCtx));
     };
 
     if (!forkCompactPending) {
@@ -497,7 +500,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
         startupCompactionTimer = undefined;
         if (!pending()) return;
         try {
-          if (forkResetReady(piCtx.sessionManager?.getBranch?.() ?? [], forkAttempt)) {
+          if (forkCompactReady(forkEvidence(piCtx), forkAttempt)) {
             piCtx.compact({
               customInstructions: FORK_COMPACT_INSTRUCTIONS,
               onComplete: () => completeForkCompaction(piCtx, pending).catch(() => undefined),
@@ -571,14 +574,21 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     const snapshot = compactionSnapshot;
     compactionSnapshot = undefined;
     lifecycleRevision += 1;
-    await heartbeat(snapshot?.state ?? currentState, ctx, undefined, snapshot?.stateSince);
+    await heartbeat(snapshot?.state ?? currentState, ctx, snapshot?.stateSince);
   };
+
+  const forkEvidence = (ctx: PiContext): ForkCompactEvidence => ({
+    branch: ctx.sessionManager?.getBranch?.() ?? [],
+    entries: ctx.sessionManager?.getEntries?.(),
+    getCommands: () => pi.getCommands(),
+  });
 
   const completeForkCompaction = async (ctx: PiContext, pending: () => boolean) => {
     if (!pending()) return;
     await endCompaction(ctx, { phase: "done" });
     if (!pending() || !forkCompactOperation) return;
-    if (!forkResetReady(ctx.sessionManager?.getBranch?.() ?? [], forkCompactOperation.id)) {
+    const evidence = forkEvidence(ctx);
+    if (!forkCompactReady(evidence, forkCompactOperation.id) || forkRunStarted(evidence.branch)) {
       await failForkCompaction(ctx, new Error("Ticket or workflow changed during compaction. Clear it and retry from the original session."));
       return;
     }
@@ -590,7 +600,8 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   const failForkCompaction = async (ctx: PiContext, error: Error) => {
     compactionSnapshot = undefined;
     if (forkCompactOperation) forkCompactOperation = { ...forkCompactOperation, phase: "error" };
-    await publishLifecycle("error", ctx, `Fork compaction failed: ${error.message}`);
+    forkFailure = `Fork compaction failed: ${error.message}`;
+    await publishLifecycle("error", ctx);
   };
 
   pi.on("agent_start", async (_event, ctx) => {
@@ -659,7 +670,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     compaction = { phase: "running", at: Date.now() };
     manualCompaction = event.reason === "manual";
     lifecycleRevision += 1;
-    await heartbeat("running", ctx as PiContext, undefined, snapshot.stateSince);
+    await heartbeat("running", ctx as PiContext, snapshot.stateSince);
   });
   pi.on("session_compact", async (event, ctx) => {
     if (compaction?.phase !== "running") return;
@@ -692,7 +703,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     promptSnapshot = undefined;
     if (!snapshot || lifecycleRevision !== snapshot.ownedRevision) return;
     lifecycleRevision += 1;
-    await heartbeat(snapshot.state, ctx as PiContext, undefined, snapshot.stateSince);
+    await heartbeat(snapshot.state, ctx as PiContext, snapshot.stateSince);
   });
   pi.on("session_shutdown", async (_event, ctx) => {
     startupGeneration += 1;

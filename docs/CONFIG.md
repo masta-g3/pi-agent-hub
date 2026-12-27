@@ -4,7 +4,7 @@ This page covers optional integrations (Rules, tmux subagents, inline questions,
 
 ## Optional integrations
 
-Hub manages sessions without Rules or subagent tooling. Install these only for the extra workflow and child-agent features.
+Hub manages sessions without any of these packages. Install the ones whose features you want. The [README](../README.md#integrations) lists the role of each package and what can replace it.
 
 ### Rules workflow
 
@@ -26,7 +26,7 @@ Rules reads tickets and plans from project files. The main agent names sessions 
 
 ### Tmux subagents
 
-[pi-tmux-subagents](https://github.com/masta-g3/pi-tmux-subagents) runs child Pi agents in tmux and reports their parent relationship to Hub.
+[pi-tmux-subagents](https://github.com/masta-g3/pi-tmux-subagents) runs child Pi agents in tmux and adds them to Hub's session list under their parent.
 
 ```bash
 pi install npm:pi-tmux-subagents
@@ -67,6 +67,25 @@ Install from git. The npm package named `pi-accounts` is a different project. Ru
 Use Pi extensions to publish the [session context](#generic-session-context) and [workflow metadata](#workflow-heartbeat-bridge) below. Hub reads these entries through its heartbeat extension. Producers can also publish [usage snapshots](#usage-snapshot) as JSON files. There is no separate Hub plugin loader or custom-widget API.
 
 For keyboard actions, configure [dashboard shortcuts](#dashboard-shortcuts) that send a one-line Pi command. Skills and MCP remain project-scoped capabilities, not dashboard plugins.
+
+A replacement package meets these limits:
+
+- **Board:** the `S` board takes its columns from the step sequence that most Active sessions share. Sessions with another sequence, or none, appear in `OTHER ACTIVE`.
+- **Multi-ticket runs:** ticket IDs must look like `web-002`: a name, a hyphen and three digits. One other ID, such as `#42`, makes Hub ignore the whole `orchestration` field; the step and `lens` still show. A single linked ticket can use any ID of up to 80 characters.
+- **Answering on a card:** the question package must use the `rpiv:ask-user:*` events (`prompt`, `blocked`, `answer` and `answer-result`) as rpiv-ask-user-question 2.15.0+ does. Other packages can still raise a request through the session context.
+- **Fork and compact:** once a conversation holds ticket or workflow data, or a loaded package sets the marker below, the workflow package must confirm within five seconds that the fork is clear. Otherwise Hub reports an error and does not compact. See [Reset receipt](#reset-receipt). Normal Fork keeps the data and needs no reset.
+- **Fork from message:** if the copied history holds ticket or workflow data, Hub asks the workflow package for a separate reset before it saves the copy, through the `pi-agent-hub:fork-reset` event. Only Rules answers it today, and Hub accepts a reset of `worktree` data only from Rules.
+- **Subagents:** each child needs its own tmux session. Hub removes a child's row from the session list once that tmux session is gone.
+
+#### Reset receipt
+
+For Fork and compact, Hub starts the fork with a token in `PI_AGENT_HUB_FORK_COMPACT`. Read it while your extension loads, because Hub removes it when the session starts. In your `session_start` handler, append three custom entries, in this order:
+
+1. `pi-agent-hub-context` with `version: 1` and `updatedAt`, without `ticket` or `attention`.
+2. `workflow-runtime` with `updatedAt`, without a ticket, position, lens, run or any other work state. `steps` can stay.
+3. `workflow-runtime-reset` with `{ "version": 1, "id": "<token>", "status": "ready" }`.
+
+Do this for every start with a token, even when there is nothing to clear. Hub checks again after compaction, so publish no ticket, request, position or run until it ends. To make Hub always wait for your receipt, set `globalThis[Symbol.for("pi-agent-hub.workflow-reset.v1")]` while your extension loads, and delete it on `session_shutdown`.
 
 ### Usage snapshot
 
@@ -203,7 +222,7 @@ Attention can include an optional nonblank `requestId` of at most 64 characters.
 
 Pi's native session name is the canonical title and is sent separately as `heartbeat.piSessionName`; Hub caches each nonblank heartbeat name. See [Session names](FEATURES.md#session-names) for initial names and ticket ownership. `R` renames an unlinked live session without submitting its editor contents. `N` reads the saved Pi name from `session_info`; it does not generate a new name.
 
-If generic context and workflow runtime contain different ticket ids, Hub keeps the workflow ticket id and suppresses context subtitle/description. Attention stays independent and appears only on waiting/idle rows.
+If generic context and workflow runtime contain different ticket ids, Hub keeps the workflow ticket id and suppresses context subtitle/description. Attention stays independent and appears only on waiting/idle rows, except a running subagent's question.
 
 ### Workflow heartbeat bridge
 
@@ -307,7 +326,7 @@ The lens `run` may also carry `tickets` (1–32 entries of `{ id, state, since, 
 
 Optional `currentStepComplete: true` marks the current workflow position complete. Earlier positions also show checks; later ones stay pending. These markers show position, not proof that each step ran. Completion does not change runtime status or move the session to another lane.
 
-`activeMode` is an optional producer-owned display modifier. It requires nonblank bounded `id` and `short`; `label` and `detail` are optional and bounded. Mode and workflow are validated independently. A valid mode can appear without a rail, and malformed mode does not discard a valid workflow. Hub does not interpret Rules' private focus execution state. The mode is runtime-only: the controller exposes it only from a fresh, non-shutdown heartbeat with confirmed tmux presence and never writes it to `registry.json`. Stale, missing, shutdown, or stopped sessions retain the base workflow snapshot but lose the transient mode decoration.
+`activeMode` is an optional producer-owned display modifier. It requires nonblank bounded `id` and `short`; `label` and `detail` are optional and bounded. A mode needs a workflow position: Hub ignores it on an entry without a valid `activeStep`. A malformed mode does not discard a valid workflow. Hub does not interpret Rules' private focus execution state. The mode is runtime-only: the controller exposes it only from a fresh, non-shutdown heartbeat with confirmed tmux presence and never writes it to `registry.json`. Stale, missing, shutdown, or stopped sessions retain the base workflow snapshot but lose the transient mode decoration.
 
 Hub's own extension adds `activity` to the heartbeat: the tool call in progress (`current`) and up to six finished ones (`recent`), each `{ tool, detail?, script?, at }`. `script: true` marks a shell command whose whole text cannot be read at a glance. `eventAt` is when something last happened in the session: a tool call started or ended, a message was recorded or its text was written. It is never the heartbeat's own time. The card shows the live call as `NOW`; the finished ones appear as `LOG` under `i` Details. `tool` is the tool's name (up to 40 characters) and `detail` one short argument (up to 100): a path relative to the session directory for `read`/`edit`/`write`, the first line of a `bash` command without a leading `cd <dir> &&`, otherwise the first short text argument. `ask_user_question` and `hand_off` are not logged: they already appear as the session's request. Tool output, results and message text are never included. Terminal escapes are stripped. A tool start or end schedules one heartbeat 750 ms later. Activity is runtime-only: shown from a fresh heartbeat with confirmed tmux presence, never written to `registry.json`.
 

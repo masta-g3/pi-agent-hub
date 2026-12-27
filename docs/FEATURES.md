@@ -231,9 +231,9 @@ Select a repo header and press `Enter`, or double-click it, to fold the section.
 
 ## Fork and compact
 
-`F` creates a child with the default fork name. Rules must confirm that the child's inherited ticket and workflow are cleared before Hub starts compaction. Hub reports success only after compaction finishes and the child still has no linked task. The dashboard stays usable meanwhile: the child is listed at once and its row says **Compacting…**. It refuses replies until the compaction ends. When it ends, Hub selects the child if you have done nothing since; otherwise your place, form and filter stay, and a line in the footer says how it went. You can open, archive, delete or restart the child, fork the source again, or quit; the child keeps compacting unless you restart or delete it. The source conversation and project files stay unchanged; the child retains compacted discussion context.
+`F` creates a child with the default fork name. With Rules loaded, or ticket or workflow data anywhere in the copied history, Rules must first confirm that the child's inherited ticket and workflow are cleared. Otherwise Hub compacts at once and Rules is not needed. Hub reports success only after compaction finishes and the child still has no linked task. The dashboard stays usable meanwhile: the child is listed at once and its row says **Compacting…**. It refuses replies until the compaction ends. When it ends, Hub selects the child if you have done nothing since; otherwise your place, form and filter stay, and a line in the footer says how it went. You can open, archive, delete or restart the child, fork the source again, or quit; the child keeps compacting unless you restart or delete it. The source conversation and project files stay unchanged; the child retains compacted discussion context.
 
-Use matching updated Hub and Rules extensions. If Rules is missing, disabled, or cannot confirm the reset, Hub reports an error and does not start compaction. The child stays available for inspection. Enable or update Rules, then retry Fork and compact from the original session. Compaction errors and timeouts also leave the child available; a timeout does not mean compaction succeeded or stopped.
+When a reset is needed, use matching updated Hub and Rules extensions. If Rules is missing, disabled, or cannot confirm it, Hub reports an error and does not start compaction. The child stays available for inspection. Enable or update Rules, then retry Fork and compact from the original session. Compaction errors and timeouts also leave the child available; a timeout does not mean compaction succeeded or stopped.
 
 Normal `f` forks retain ticket ownership and do not request this reset.
 
@@ -304,7 +304,7 @@ Click a group of dots in the Status header's fleet meter to select that tier's f
 
 Inside `FOR YOU`, questions and blockers come first, then finished handoffs (ready), each kind in its usual order; `]` follows the same order.
 
-A waiting session alone does not enter `FOR YOU`. A running child can put its tree in `WORKING`, but a child's request or error does not become the parent's state. Hidden child requests show as `?N` on the parent and a child-request count on the section. Expand the tree to inspect them.
+A waiting session alone does not enter `FOR YOU`. A running child can put its tree in `WORKING`, but a child's request or error does not become the parent's state. Hidden child requests show as `?N` on the parent and a child-request count on the section. Expand the tree to inspect them. A subagent that asks a question keeps running until it gets an answer: its row shows `?` and the question in place of its task, its parent does not change, and nothing notifies you.
 
 `FOR YOU` and `NEW` stay expanded. Other Status sections can fold, and Hub saves those preferences. A folded `WORKING` or `RESTING` header shows `◐ N unread` when it hides parents with an unread finished reply (the yellow `◐`). Filters reveal matching rows without changing their classification.
 
@@ -367,7 +367,7 @@ Pinned strip actions put labels first and keys on the right; an accent `▌` and
 
 ### Requests and notifications
 
-Optional extension attention uses `⚑` for a ready handoff (`R` with ASCII glyphs), `?` for a question, and `!` for a blocker. Hub displays it on waiting/idle rows only, in place of the runtime glyph. Runtime status remains separate in Details. A handoff can add a recommendation (`→`) and an evidence path or URL (`▤`) below the request; press `y` or choose **Copy path** to copy that path on macOS. On other systems, copy the visible path manually. Rules publishes `⚑` and `!` only when the agent calls its `hand_off` tool. For supported pending questionnaires, **Tab Answer** opens the card panel. Other questions and subagents offer **Open in Pi**. Selecting, reading, or marking a handoff read never approves it; a reply approves only what it says.
+Optional extension attention uses `⚑` for a ready handoff (`R` with ASCII glyphs), `?` for a question, and `!` for a blocker. Hub displays it in place of the runtime glyph on waiting/idle rows, and for a running subagent's question. Runtime status remains separate in Details. A handoff can add a recommendation (`→`) and an evidence path or URL (`▤`) below the request; press `y` or choose **Copy path** to copy that path on macOS. On other systems, copy the visible path manually. Rules publishes `⚑` and `!` only when the agent calls its `hand_off` tool. For supported pending questionnaires, **Tab Answer** opens the card panel. Other questions and subagents offer **Open in Pi**. Selecting, reading, or marking a handoff read never approves it; a reply approves only what it says.
 
 While you work inside a managed session, its bottom bar shows `⚑ N need you · alt+w next` when other sessions need you. `Alt+W` opens the top one, the same way `Enter` does from the dashboard.
 

@@ -15,7 +15,7 @@ import { readPiSessionName } from "../core/pi-session-name.js";
 import { effectiveSnooze, outstandingAttention, readRequestId, validSnooze } from "../core/unread.js";
 import { applyComputedStatus, computeStatus, isFreshHeartbeat, markAcknowledged, markInteracted, readHeartbeat } from "../core/status.js";
 import { KILL_BATCH, killSessionBatch, realTmuxExec, sessionPresence, sessionPresenceSnapshot, type TmuxExec, type TmuxPresence, type TmuxPresenceResult } from "../core/tmux.js";
-import type { SessionsRegistry, ManagedSession, RuntimeSession, HelperEnding, PiAgentHubContextV1, SessionSnooze, RuntimeStatusEvidence, SessionBucket, SessionClosure, WorkflowModeDisplay, WorktreeLifecycleSnapshot } from "../core/types.js";
+import type { SessionsRegistry, ManagedSession, RuntimeSession, HelperEnding, PiAgentHubContextV1, SessionAttention, SessionSnooze, RuntimeStatusEvidence, SessionBucket, SessionClosure, WorkflowModeDisplay, WorktreeLifecycleSnapshot } from "../core/types.js";
 import { observeSessions, type HeartbeatCache, type SessionObservation } from "./session-observation.js";
 import { identifySession } from "./session-interaction.js";
 import { removeSessionFiles } from "./session-lifecycle.js";
@@ -48,6 +48,8 @@ export class SessionsController {
   private usage?: UsageData;
   private heartbeatCache: HeartbeatCache = new Map();
   private sessionContexts = new Map<string, PiAgentHubContextV1>();
+  /** Each running subagent's open question, from its heartbeat; kept apart from its context. */
+  private questions = new Map<string, SessionAttention>();
   private interactions = new Map<string, RuntimeSession["interaction"]>();
   private workflowModes = new Map<string, WorkflowModeDisplay>();
   /** Live-only detail from fresh heartbeats: how the last turn ended, recent tool calls, the model and its context use. */
@@ -191,6 +193,9 @@ export class SessionsController {
         const context = observation.heartbeat?.context;
         if (context) this.sessionContexts.set(id, context);
         else this.sessionContexts.delete(id);
+        const question = observation.heartbeat?.question;
+        if (question) this.questions.set(id, question);
+        else this.questions.delete(id);
         const interaction = observation.presence === "present" && isFreshHeartbeat(observation.heartbeat, now) ? observation.heartbeat.interaction : undefined;
         if (interaction) this.interactions.set(id, interaction);
         else this.interactions.delete(id);
@@ -293,6 +298,7 @@ export class SessionsController {
     this.metadataRevision += 1;
     this.metadataSources.delete(id);
     this.sessionContexts.delete(id);
+    this.questions.delete(id);
     this.workflowModes.delete(id);
     this.liveDetails.delete(id);
     this.interactions.delete(id);
@@ -695,6 +701,7 @@ export class SessionsController {
       const source = this.metadataSources.get(session.id);
       const current = source?.tmuxSession === session.tmuxSession && source.piSessionId === session.piSessionId;
       const context = current ? this.sessionContexts.get(session.id) : undefined;
+      const question = current ? this.questions.get(session.id) : undefined;
       const activeMode = current ? this.workflowModes.get(session.id) : undefined;
       const interaction = current ? this.interactions.get(session.id) : undefined;
       const live = current ? this.liveDetails.get(session.id) : undefined;
@@ -703,8 +710,8 @@ export class SessionsController {
       const statusEvidence = evidence?.fingerprint === statusEvidenceFingerprint(session) ? evidence.evidence : undefined;
       const lastRun = this.helperRuns.get(session.id);
       const task = this.helperTasks.get(session.id);
-      const row: RuntimeSession = interaction || context || workflow !== session.workflow || statusEvidence || live || lastRun || task
-        ? { ...session, ...(interaction ? { interaction } : {}), ...(context ? { context } : {}), workflow, ...live, ...(statusEvidence ? { statusEvidence } : {}), ...(lastRun ? { lastRun } : {}), ...(task ? { task } : {}) }
+      const row: RuntimeSession = interaction || context || question || workflow !== session.workflow || statusEvidence || live || lastRun || task
+        ? { ...session, ...(interaction ? { interaction } : {}), ...(context ? { context } : {}), ...(question ? { question } : {}), workflow, ...live, ...(statusEvidence ? { statusEvidence } : {}), ...(lastRun ? { lastRun } : {}), ...(task ? { task } : {}) }
         : session;
       const snooze = session.snooze && effectiveSnooze(row);
       return snooze && snooze.until > this.clock ? { ...row, deferred: true } : row;
@@ -734,7 +741,7 @@ async function endedHelper(session: RuntimeSession, now: number): Promise<Runtim
   const answered = saved !== undefined && (run ? saved >= run.since : rested);
   const how = session.status === "error" ? "failed" as const : answered || (!run && rested) ? "finished" as const : "stopped" as const;
   const at = run?.until ?? (answered ? saved : run ? now : session.lastActivityAt ?? now);
-  const { interaction: _, statusEvidence: __, error, task, activity, ...row } = session;
+  const { interaction: _, statusEvidence: __, question: ___, error, task, activity, ...row } = session;
   // The call it was in when Hub last looked is over too.
   const recent = [...(activity?.current ? [activity.current] : []), ...(activity?.recent ?? [])];
   return { ...row, ...(task ? { task } : {}), ...(recent.length ? { activity: { recent } } : {}), status: "stopped", ...(how === "failed" && error ? { error } : {}), ...(run ? { lastRun: { ...run, until: at } } : {}), ended: { how, at } };

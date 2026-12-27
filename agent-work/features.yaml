@@ -3710,3 +3710,45 @@
   created_at: '2026-12-26'
   plan_file: agent-work/history/20261227_terminal-catchup-001_terminal_catch_up.md
   completed_at: '2026-12-27'
+- id: connectors-002
+  status: done
+  title: Fork without Rules
+  subtitle: Compact forks when Rules is absent
+  description: User without Rules can fork and compact a session whose history holds
+    no ticket or workflow data.
+  priority: 1
+  created_at: '2026-12-27'
+  plan_file: agent-work/history/20261226_connectors-002_fork_without_rules.md
+  completed_at: '2026-12-26'
+- id: connectors-003
+  status: done
+  title: Subagent questions
+  subtitle: Show a waiting subagent question
+  description: User sees which subagent is waiting for an answer, and its question,
+    in the dashboard and the web app.
+  priority: 1
+  created_at: '2026-12-27'
+  plan_file: agent-work/history/20261227_connectors-003_subagent_questions.md
+  completed_at: '2026-12-27'
+- id: connectors-004
+  status: done
+  title: Connector docs
+  subtitle: Explain package roles and replacements
+  description: User can see which package fills which role in Hub and what it takes
+    to use another one.
+  priority: 2
+  created_at: '2026-12-27'
+  depends_on:
+  - connectors-002
+  - connectors-003
+  plan_file: agent-work/history/20261227_connectors-004_connector_docs.md
+  completed_at: '2026-12-27'
+- id: nested-subagents-002
+  status: pending
+  title: Question everywhere
+  subtitle: Show subagent questions on session cards
+  description: User sees a subagent question instead of its task on the dashboard
+    card and in the web session page subagent list.
+  priority: 3
+  created_at: '2026-12-27'
+  discovered_from: connectors-003

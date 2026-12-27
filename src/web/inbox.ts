@@ -22,7 +22,7 @@ import { ageLabel } from "../tui/age.js";
 import { effectiveSessionLifecycle } from "../tui/archive-section.js";
 import { modelTag } from "../tui/model-badge.js";
 import { buildDashboardProjection, isUnopened, orchestratorRun, runnerTicket, type DashboardProjection } from "../tui/render-model.js";
-import { effectiveSnooze, isUnread, visibleAttention } from "../core/unread.js";
+import { effectiveSnooze, isUnread, runningQuestion, visibleAttention } from "../core/unread.js";
 import { worktreeMarker } from "../core/worktree-lifecycle.js";
 import { OLDER_HUB, placementReason, statusEvidenceFacts } from "../tui/status-evidence.js";
 
@@ -140,7 +140,7 @@ export type InboxLineKind = `request-${SessionAttentionKind}` | "error" | "faile
 /** The dashboard's stepper, already fitted: a row of toned text parts, each node starting at a `start` part. */
 export interface InboxStepper { kind: "step" | "run"; label: string; parts: StepperPart[] }
 
-/** `endedAt` tells its ending from a later one. `ticket` names a runner of one of the parent's run tickets (`⊛ <ticket>`); `attention` is the child's own visible request. `under` is the subagent a nested one hangs under. */
+/** `endedAt` tells its ending from a later one. `ticket` names a runner of one of the parent's run tickets (`⊛ <ticket>`); `attention` is the child's own visible request, or the question it waits on while it runs; that question is the `text`. `under` is the subagent a nested one hangs under. */
 export interface InboxListChild { id: string; name: string; under?: string; status: SessionStatus; ended?: HelperEnd; endedAt?: number; step?: string; mode?: string; stepDone?: true; text?: string; ticket?: string; attention?: SessionAttentionKind; compacting?: true }
 /** The worktree marker's state, as the dashboard draws it: `⎇` active, `⇡` awaiting merge, `⚠` check. */
 export type WorktreeKind = "active" | "merge" | "check";
@@ -443,10 +443,11 @@ const endedAs = (row: RuntimeSession) => row.ended ? { ended: row.ended.how } : 
 
 function listChild(child: RuntimeSession, parent: RuntimeSession): InboxListChild {
   const step = boundedText(child.workflow?.steps[child.workflow.activeIndex]?.short, 16);
-  const text = boundedText((child.ended ? undefined : (child.workflow?.lens ?? child.lens)?.doing) ?? child.taskPreview, ITEM_CHARS);
+  const question = runningQuestion(child);
+  const text = boundedText(question ? outcomeHeadline(question) : (child.ended ? undefined : (child.workflow?.lens ?? child.lens)?.doing) ?? child.taskPreview, ITEM_CHARS);
   const ticket = boundedText(runnerTicket(child, parent), 60);
-  const attention = visibleAttention(child)?.kind;
-  return { id: child.id, name: childName(child), ...underAs(child, parent), status: child.status, ...endedAs(child), ...(child.ended ? { endedAt: child.ended.at } : {}), ...compactingAs(child), ...(step ? { step, ...stepFacts(child) } : {}), ...(text ? { text } : {}),
+  const attention = (visibleAttention(child) ?? question)?.kind;
+  return { id: child.id, name: childName(child), ...underAs(child, parent), status: child.status, ...endedAs(child), ...(child.ended ? { endedAt: child.ended.at } : {}), ...(question ? {} : compactingAs(child)), ...(step ? { step, ...stepFacts(child) } : {}), ...(text ? { text } : {}),
     ...(ticket ? { ticket } : {}), ...(attention ? { attention } : {}) };
 }
 
@@ -790,7 +791,7 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
     ...(row.kind !== "subagent" ? repoCountOf(row) : {}),
     ...(isUnopened(row, projection.allRows, projection.allTree) ? { unopened: true as const } : {}),
     runningSubagents: descendants.filter(running).length,
-    hiddenChildRequests: descendants.filter((child) => visibleAttention(child) !== undefined).length,
+    hiddenChildRequests: descendants.filter((child) => (visibleAttention(child) ?? runningQuestion(child)) !== undefined).length,
     canInteract: target !== undefined,
     search: searchTerms(row),
   };

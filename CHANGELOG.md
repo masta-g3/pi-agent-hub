@@ -42,11 +42,12 @@ Use this section while developing. Move entries into a versioned section before 
 - Work with a running subagent on its web page as with a session: send, steer and queue messages, change what waits, stop its turn, change its model and answer its questions. Text you had not sent when it ends stays there to copy. Run `/reload` in running subagents to use it.
 - Read finished subagents: one that ended stays under its parent with how it ended and its last saved answer, on the dashboard (`c` or `Enter`) and the web. A subagent's card and web page also show its whole task, agent, model, run time, cost and latest calls, and the web steps to the next or previous helper. The whole task needs children started since the update.
 - See, open and work with a subagent of a subagent in the web app: it is listed under the one that started it, at any depth, and its page links there. Remove and **Remove all** take nested ones too.
+- See what a subagent asks: while it waits for an answer, its row shows `?` and the question on the dashboard and the web, and a folded parent counts it. Needs an updated `pi-tmux-subagents` and subagents started or reloaded with it; the inline question tool must be 2.15 or later.
 - Remove finished subagents from the list: `d` on one, or on the line that counts them for all, and `z` to undo; in the web app `×`, **Remove** and **Remove all** with **Undo**. Saved answers and conversations stay on disk. The dashboard and the web app each keep their own list.
 - A finished turn's closed line names its failed tool calls, Review diff says how many other files changed, and an answer form's keys work without focus in it.
 - Show your latest prompt as `YOU` on the selected card when it has rows to spare.
 - Add `z` to undo the last Backlog, Archive, Restore, Mark read, or group move; the footer names the moved session.
-- Document optional Rules and subagent setup and refresh the dashboard image.
+- Document optional Rules and subagent setup, the role of each package around Hub and what a replacement needs, and refresh the dashboard image.
 - Add `X` to close the selected session's idle subagents (waiting, idle, error or stopped); **Close idle subagents (all sessions)** in `:` does the same across the fleet. Running and starting subagents keep going.
 - `pi-hub doctor` reports registry health, the registry lock, rows with no tmux session, and leftover state files, as counts, and exits non-zero on an unreadable registry. It does not repair, unlock, or remove anything.
 - Add a README section and image for the web app, and re-render the dashboard image and daily-loop GIF from the current renderer.
@@ -122,6 +123,8 @@ Use this section while developing. Move entries into a versioned section before 
 - A fork whose launch fails leaves no row or workspace behind.
 - A fork that is still compacting no longer shows or announces the request copied from its original session.
 - **Fork and compact** no longer holds up the dashboard or the web app until its compaction ends: the new session is listed at once as **Compacting…**, and the dashboard selects it at the end only if you have done nothing since.
+- **Fork and compact** (`F`) works without Rules when the conversation holds no ticket or workflow data.
+- A failed **Fork and compact** keeps its reason on the session's row; the next refresh used to drop it.
 - Web app: a new worktree no longer holds up other actions and live updates until its Git checkout ends.
 - Web app: while the agent works, new notes and tool calls stay in view without the page jumping, also with the tool list open, and the overview shows the live tool call beside **Doing**.
 - Web app: after a dropped connection the page updates as soon as the browser is back online and Hub answers, instead of showing old data for up to 10 seconds.

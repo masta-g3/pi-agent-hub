@@ -80,6 +80,10 @@ export function parseHeartbeat(value: unknown, expectedSessionId: string): Heart
     // Its request is the one copied from its source, which still shows it.
     delete context?.attention;
   }
+  // The producer also writes the row, at other moments than the heartbeat: a question left in the context would become a
+  // request of the user's as soon as the row stops running.
+  const question = value.kind === "subagent" && state === "running" && context?.attention?.kind === "question" ? context.attention : undefined;
+  if (question) delete context!.attention;
   const model = parseHeartbeatModel(value.model);
   const contextUsage = parseContextUsage(value.contextUsage);
   const spend = parseSpend(value.lifetimeUsage) ?? parseSpend(value.usage);
@@ -110,6 +114,7 @@ export function parseHeartbeat(value: unknown, expectedSessionId: string): Heart
     ...(activeTheme ? { activeTheme } : {}),
     ...optionalStringField("piSessionName", value.piSessionName),
     ...(context ? { context } : {}),
+    ...(question ? { question } : {}),
     ...(workflow ? { workflow } : {}),
     ...(lens ? { lens } : {}),
     ...(orchestration ? { orchestration } : {}),

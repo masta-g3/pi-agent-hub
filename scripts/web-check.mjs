@@ -8923,6 +8923,38 @@ check("a waiting subagent shows its request in its micro row and Waiting in the 
   assert.match(await subs(page).locator(".sub-row", { hasText: "helper-notes" }).locator(".meta").textContent(), /^Working/u);
 });
 
+check("a running subagent's question shows in its row, and on its parent while folded, on phone and desktop", async (page) => {
+  const heartbeat = { freshness: "fresh", state: "running", updatedAt: 10, stateSince: 1 };
+  const asking = { statusEvidence: { observedAt: 10, reason: "heartbeat-active", tmux: { state: "present" }, heartbeat, acknowledgement: { state: "not-applicable" }, workflow: { source: "absent" } },
+    question: { requestId: "rq", kind: "question", text: "We found two. Which provider?", title: "Auth \u00b7 Which provider?" } };
+  const withQuestion = (extra) => LIST_KIDS().map((row) => row.id === "p" ? { ...row, status: "running" } : row.agentName === "helper-notes" ? { ...row, ...extra } : row).filter((row) => row.agentName !== "asker");
+  for (const viewport of [VIEWPORT, { width: 1440, height: 900 }]) {
+    await page.setViewportSize(viewport);
+    reset(withQuestion(asking));
+    await open(page);
+    const parent = rowOf(page, "Project Notes");
+    const state = () => parent.locator(".state-dot").getAttribute("aria-label");
+    const cue = parent.locator(".request", { hasText: "?1" });
+    await cue.waitFor();
+    assert.equal(await state(), "Working");
+    const fold = parent.getByRole("button", { name: "Project Notes: subagents" });
+    if (await fold.getAttribute("aria-expanded") === "false") await press(page, fold);
+    const row = microsOf(page, "Project Notes").filter({ hasText: "helper-notes" });
+    await row.waitFor();
+    assert.equal(await row.locator(".glyph.request").textContent(), nerd.requestQuestion);
+    assert.equal(await row.locator(".sr").textContent(), "Question, ");
+    assert.equal(await row.locator(".micro-text").textContent(), "Auth \u00b7 Which provider?");
+    assert.ok(await row.locator(".micro-text").evaluate((el) => el.clientWidth) >= 80, "the question has room for words");
+    assert.equal(await cue.count(), 0, "a shown question is not counted again");
+    assert.equal(await state(), "Working");
+    if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `subagent-question-${viewport.width}.png`) });
+    change(() => { world.sessions = withQuestion({}); });
+    await page.waitForFunction(() => !document.querySelector(".micro .glyph.request"));
+    assert.notEqual(await row.locator(".micro-text").textContent(), "Auth \u00b7 Which provider?");
+    await press(page, fold);
+  }
+});
+
 check("a search reveals a matching subagent without unfolding its parent", async (page) => {
   reset(LIST_KIDS());
   await open(page);

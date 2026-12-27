@@ -31,7 +31,7 @@ Pi runs the agents. tmux keeps them alive. Hub adds one keyboard-driven dashboar
 | Hub-owned worktrees | Start a session on its own branch, then finish, forget, or discard it. |
 | Local and recoverable | No cloud service, no custom agent runtime, no repo scanning. Sessions stay normal tmux sessions. |
 
-Some features need a companion Pi package. See [Integrations](#integrations).
+Some features need another Pi package. See [Integrations](#integrations).
 
 ## Quick start
 
@@ -98,18 +98,24 @@ The server listens on `127.0.0.1` only. Publish it to your devices with Tailscal
 
 ## Integrations
 
-Hub works on its own. These Pi packages fill in the rest of the dashboard: tickets, requests, plans, subagents, answers, and quotas. Without them, a session shows its runtime status and little else.
+Hub owns its actions and formats. Packages plug in by publishing to them. Hub also works without any of them.
 
-| Package | What Hub shows | Install |
-| --- | --- | --- |
-| [Rules](https://github.com/masta-g3/rules) | Linked tickets, requests (`ASKS`, `READY`, `BLOCKED`), session goals, the workflow step, the plan checklist, and the `S` workflow board | Clone and run its sync script. See [Rules workflow](docs/CONFIG.md#rules-workflow) |
-| [pi-tmux-subagents](https://github.com/masta-g3/pi-tmux-subagents) | Child agents nested under their parent, with their own status and task | `pi install npm:pi-tmux-subagents` |
-| [rpiv-ask-user-question](https://www.npmjs.com/package/@juicesharp/rpiv-ask-user-question) 2.15.0+ | Answering an agent's question on its card with `Tab` | `pi install npm:@juicesharp/rpiv-ask-user-question` |
-| [pi-accounts](https://github.com/masta-g3/pi-accounts) | Quota bars in the header and the `u` Usage view: cost, tokens, and limits | `pi install git:github.com/masta-g3/pi-accounts` |
+| Package | Role | What Hub shows | Install |
+| --- | --- | --- | --- |
+| [pi-tmux-subagents](https://github.com/masta-g3/pi-tmux-subagents) | Paired companion | Child agents under their parent, with their status, task and open question | `pi install npm:pi-tmux-subagents` |
+| [Rules](https://github.com/masta-g3/rules) | Default workflow | Tickets, requests (`ASKS`, `READY`, `BLOCKED`), session goals, the workflow step, the plan checklist, and the `S` board | [Clone and run its sync script](docs/CONFIG.md#rules-workflow) |
+| [pi-accounts](https://github.com/masta-g3/pi-accounts) | Default usage | Quota bars in the header and the `u` Usage view: cost, tokens, and limits | `pi install git:github.com/masta-g3/pi-accounts` |
+| [rpiv-ask-user-question](https://www.npmjs.com/package/@juicesharp/rpiv-ask-user-question) 2.15.0+ | Supported | An agent's question, answered on its card with `Tab` | `pi install npm:@juicesharp/rpiv-ask-user-question` |
 
-Run `/reload` in open Pi sessions after you install one. Rules' sync also installs pi-tmux-subagents. Install pi-accounts from git, because the npm package with that name belongs to a different project. Its cost figures are API-equivalent estimates, not your bill. For usage, Hub reads only the files pi-accounts writes, never your conversations or credentials.
+Run `/reload` in open Pi sessions after you install one. Rules' sync also installs pi-tmux-subagents. Install pi-accounts from git, because the npm package with that name belongs to a different project. Its cost figures are API-equivalent estimates, not your bill.
 
-These are ordinary Pi extensions. Hub has no plugin loader of its own, and it never runs or advances a workflow. Your own extensions can publish the same session context, workflow metadata, and usage snapshots. [Dashboard shortcuts](docs/CONFIG.md#dashboard-shortcuts) can send Pi commands to the selected session. See [Optional integrations](docs/CONFIG.md#optional-integrations) for setup and the data formats.
+### Use something else
+
+- **Workflow:** publish [steps](docs/CONFIG.md#workflow-heartbeat-bridge), and [tickets and requests](docs/CONFIG.md#generic-session-context), from a Pi extension. For example, [Matt Pocock's skills](https://github.com/mattpocock/skills) would need a small Pi extension; none exists yet.
+- **Usage:** write the same [JSON files](docs/CONFIG.md#usage-snapshot). Hub reads only those files for usage, never your conversations or credentials.
+- **Subagents:** not replaceable today. Hub needs each child in its own tmux session.
+
+[Your own integrations](docs/CONFIG.md#your-own-integrations) lists the limits a replacement meets. Hub has no plugin loader, and it never runs or advances a workflow. For your own keys, [dashboard shortcuts](docs/CONFIG.md#dashboard-shortcuts) send Pi commands to the selected session.
 
 ## Install
 

@@ -298,6 +298,8 @@ export interface RuntimeStatusEvidence {
 export interface RuntimeSession extends ManagedSession {
   interaction?: { version: 1; instanceId: string };
   context?: PiAgentHubContextV1;
+  /** From a running subagent's heartbeat; read it through `runningQuestion()`. Never persisted. */
+  question?: SessionAttention;
   workflow?: WorkflowRuntimeSnapshot;
   activity?: SessionActivity;
   model?: HeartbeatModel;
@@ -372,6 +374,8 @@ export interface Heartbeat {
   activeTheme?: ActiveThemeSnapshot;
   piSessionName?: string;
   context?: PiAgentHubContextV1;
+  /** The question a subagent waits on while it runs; `context` never holds it, so it cannot pass for a request. */
+  question?: SessionAttention;
   workflow?: WorkflowRuntimeSnapshot;
   /** Lens-only producer snapshot; present only without a workflow. */
   lens?: WorkflowLens;

@@ -8,7 +8,7 @@ import { basename, dirname, parse, resolve, sep } from "node:path";
 import { sessionClosure, type SessionSection } from "../core/session-bucket.js";
 import { parseDashboardFilter } from "../core/dashboard-filter.js";
 import { declaredRun, foldedWord, foldsAway, handoffEvidence, helperSplit, isCompacting, orchestrates, runCount, waitingForHelpers, type HandoffEvidence, type HelperWait } from "../core/row-lead.js";
-import { effectiveSnooze, visibleAttention } from "../core/unread.js";
+import { effectiveSnooze, runningQuestion, visibleAttention } from "../core/unread.js";
 import { wakeTime } from "../core/snooze.js";
 import { failedTurn, turnEndOf } from "../core/turn.js";
 import { contextPercent } from "../core/heartbeat.js";
@@ -77,6 +77,8 @@ export interface RenderSession {
   ticketSubtitle?: string;
   ticketDescription?: string;
   attention?: SessionAttention;
+  /** A running subagent's open question, for its row alone; see `runningQuestion()`. */
+  question?: SessionAttention;
   /** Explicit evidence on the current visible ready handoff. */
   evidence?: HandoffEvidence;
   pendingQuestion?: { header: string; question: string };
@@ -1113,7 +1115,7 @@ function descendantAttentionIds(
 ): Map<string, Set<string>> {
   const ids = new Map<string, Set<string>>();
   for (const session of sessions) {
-    if (session.kind !== "subagent" || !visibleAttention(session)) continue;
+    if (session.kind !== "subagent" || !(visibleAttention(session) ?? runningQuestion(session))) continue;
     const ownerId = ownerById.get(session.id);
     if (!ownerId || ownerId === session.id) continue;
     const descendants = ids.get(ownerId) ?? new Set<string>();
@@ -1131,6 +1133,7 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
   const worktree = primaryWorktree(session);
   const lifecycle = effectiveSessionLifecycle(session, sessions, tree);
   const attention = visibleAttention(session);
+  const question = runningQuestion(session);
   const evidence = handoffEvidence(session);
   const waiting = subagentStats?.running ? waitingForHelpers(session, tree.descendants(session.id)) : undefined;
   const closure = sessionClosure(session);
@@ -1185,6 +1188,7 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
     ...(waiting ? { waiting } : {}),
     ...(split ? { helperSplit: split } : {}),
     ...(attention ? { attention } : {}),
+    ...(question ? { question } : {}),
     ...(evidence ? { evidence } : {}),
     workflow: session.workflow,
     ...(!session.workflow && session.lens ? { lens: session.lens } : {}),
