@@ -3669,6 +3669,7 @@
   - feedback-001
   - feedback-002
   - feedback-007
+  plan_file: agent-work/plans/feedback-011.md
 - id: phone-tap-001
   status: done
   title: First tap
