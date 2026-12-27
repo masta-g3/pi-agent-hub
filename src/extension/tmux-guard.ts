@@ -1,13 +1,10 @@
 import { basename } from "node:path";
 
-/** Where a command can start: a line, a list, a subshell, or the text given to a shell, `eval` or `trap`. */
-const STARTS = /[\n;|&(){}`]|(?:\b(?:ba|z|da)?sh\s+-\w*c|\beval|\btrap)\s+["']/u;
-/** Words before the program itself: variables, an expanded `env` array, keywords and wrappers with their options. */
-const PREFIX = /^(?:\w+=(?:"[^"]*"|'[^']*'|\S*)|"?\$\{?\w+(?:\[@\])?\}?"?|if|then|else|elif|do|while|until|!|env|command|exec|sudo|nohup|time|timeout|-u\s*\w+|-\S+|\d+\w?)\s+/u;
-const OWN_ENVIRONMENT = /\bunset\s[^\n;&|]*\bTMUX\b(?!_)|\benv\b[^\n;|]*\s(?:-u\s*TMUX\b(?!_)|-i\b)/u;
-
 /** `/tmp` is a link to `/private/tmp` on macOS, and `$TMUX` holds the resolved path. */
 const real = (path: string) => path.replace(/^\/private(?=\/tmp\/)/u, "");
+const PREFIX = /^(?:\$\{?\w+(?:\[@\])?\}?|if|then|else|elif|do|while|until|!|command|exec|sudo|nohup|time|timeout|-\S+|\d+\w?)$/u;
+
+type Environment = { unset: boolean; privateDir: boolean };
 
 /**
  * Whether a shell command would close the tmux server this process runs in, and every session with it. `$TMUX` decides
@@ -17,17 +14,96 @@ const real = (path: string) => path.replace(/^\/private(?=\/tmp\/)/u, "");
 export function closesLiveTmux(command: string, tmux: string | undefined): boolean {
   const live = tmux?.split(",")[0];
   if (!live) return false;
-  const elsewhere = /\bTMUX_TMPDIR=/u.test(command) && OWN_ENVIRONMENT.test(command);
-  return command.split(STARTS).some((part) => {
-    let words = part.trimStart();
-    for (let next = words.replace(PREFIX, ""); next !== words; next = words.replace(PREFIX, "")) words = next;
-    if (/^(?:pkill|killall)\s(?:.*\s)?["']?tmux["']?(?:\s|$)/u.test(words)) return true;
-    const options = /^(?:\S*\/)?tmux\s+(.*?)\bkill-ser\w*/u.exec(words)?.[1];
-    if (options === undefined) return false;
-    const socket = /(?:^|\s)-([SL])\s*["']?([^\s"']+)/u.exec(options);
+
+  const check = (words: string[], shell: Environment): boolean => {
+    // Only shell builtins and bare assignments change the following commands' environment.
+    const unset = words[0] === "unset";
+    const persist = unset || words[0] === "export" || words.every((word) => /^\w+=/u.test(word));
+    const local = persist ? shell : { ...shell };
+    let env = false;
+    let i = 0;
+    for (; i < words.length; i++) {
+      const word = words[i]!;
+      if (unset || (env && word.startsWith("-u"))) {
+        const name = unset ? word : word.slice(2) || words[++i];
+        if (name === "TMUX") local.unset = true;
+        if (name === "TMUX_TMPDIR") local.privateDir = false;
+      } else if (!persist && /^(?:\/\S*\/)?env$/u.test(word)) env = true;
+      else if (env && word === "-i") { local.unset = true; local.privateDir = false; }
+      else if (word.startsWith("TMUX_TMPDIR=")) local.privateDir = word !== "TMUX_TMPDIR=";
+      else if (word.startsWith("TMUX=")) local.unset = word === "TMUX=";
+      else if (!persist && !/^\w+=/u.test(word) && !PREFIX.test(word)) break;
+    }
+    if (i >= words.length) return false;
+    const program = basename(words[i]!);
+    const args = words.slice(i + 1);
+    if (program === "eval") return scan(args.join(" "), local);
+    if (program === "trap") return scan(args[args[0] === "--" ? 1 : 0] ?? "", local);
+    if (/^(?:ba|z|da)?sh$/u.test(program) && /^-\w*c/u.test(args[0] ?? "")) return scan(args[1] ?? "", local);
+    if (program === "pkill" || program === "killall") return args.includes("tmux");
+    if (program !== "tmux") return false;
+    const kill = args.findIndex((arg) => /^kill-ser/u.test(arg));
+    if (kill < 0) return false;
+    const socket = /(?:^|\s)-([SL])\s*(\S+)/u.exec(args.slice(0, kill).join(" "));
+    const elsewhere = local.unset && local.privateDir;
     if (!socket) return !elsewhere;
     return socket[1] === "S" ? real(socket[2]!) === real(live) : socket[2] === basename(live) && !elsewhere;
-  });
+  };
+
+  /** Read command words, not the contents of quoted arguments. Substitutions run before the command's own overrides. */
+  const scan = (text: string, shell: Environment): boolean => {
+    let at = 0;
+    const arrays = new Map<string, string[]>();
+    const list = (scope: Environment, end = "", array?: string): boolean => {
+      let words: string[] = [];
+      let word = "";
+      let quote = "";
+      let braces = 0;
+      const finish = () => {
+        if (!word) return;
+        const expansion = !array && arrays.get(word);
+        if (expansion) for (const item of expansion) words.push(item);
+        else words.push(word);
+        word = "";
+      };
+      while (at < text.length) {
+        const c = text[at++]!;
+        if (!quote && c === end) break;
+        if (c === quote) { quote = ""; continue; }
+        if (quote === "'") { word += c; continue; }
+        if (c === "\\") { const next = text[at++]; if (next && next !== "\n") word += next; continue; }
+        if (!quote && (c === "'" || c === '"')) { quote = c; continue; }
+        if (c === "`" || (c === "$" && text[at] === "(")) {
+          if (c === "$") at++;
+          if (list({ ...scope }, c === "$" ? ")" : "`")) return true;
+          word += "$()";
+          continue;
+        }
+        if (c === "$" && text[at] === "{") { braces++; at++; word += "${"; continue; }
+        if (braces && c === "}") { braces--; word += c; continue; }
+        if (!quote && !braces && !word && c === "#") {
+          while (at < text.length && text[at] !== "\n") at++;
+          continue;
+        }
+        if (quote || braces || !/[\s;|&(){}]/u.test(c)) { word += c; continue; }
+        if (c === "(" && /^\w+=$/u.test(word)) {
+          if (list({ ...scope }, ")", word.slice(0, -1))) return true;
+          word = "";
+          continue;
+        }
+        finish();
+        if (/[ \t\r]/u.test(c)) continue;
+        if (check(words, scope)) return true;
+        words = [];
+        if (c === "(" && list({ ...scope }, ")")) return true;
+      }
+      finish();
+      if (array) { arrays.set(`\${${array}[@]}`, words); return false; }
+      return check(words, scope);
+    };
+    return list(shell);
+  };
+  return scan(command, { unset: false, privateDir: false });
 }
 
 export const TMUX_GUARD_REASON = "Blocked: this would close the tmux server that holds this session and every other Hub session. "
