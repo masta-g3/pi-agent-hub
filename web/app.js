@@ -677,6 +677,14 @@ async function loadDetail() {
       } finally { clearTimeout(slow); if (detailAbort === controller) detailAbort = undefined; }
       if (!missing) settleRetired(data, seq);
       if (!current()) continue;
+      // Removed: the parent takes the page, once, as its step back lands later. A removal on its way reads again when it is done.
+      // Text the reader has not sent keeps the page: it stands nowhere else.
+      if (missing && child && !state.pending.has(route()) && !unsentTexts(child).length) {
+        // The parent's receipt already names what this page removed.
+        if (!state.receipts.get(route())?.here) showStatus("This subagent is no longer listed.");
+        if (leavingChild !== id) { leavingChild = id; openParent(); }
+        continue;
+      }
       if (state.readFail?.id === id && !state.readFail.retry) state.readFail = undefined;
       if (missing || !data?.session || (expect && data.session.piSessionId !== expect.piSessionId)) state.detail = { id, missing: true };
       else applyDetail(id, data, preview);
@@ -932,8 +940,9 @@ function receiptOf({ kind, data, status }, what) {
 /**
  * Every write shows a receipt and is sent once. Returns the receipt kind. `what` names the change on an accepted
  * receipt; `onAccepted(data)` gets the accepted answer (an undo token, a fork's id and note) and may return the receipt.
+ * `here`: the session's list row shows the receipt too, as the change was made there.
  */
-async function write(session, action, body, what, { onAccepted, onRejected, timeout, type, gone = false, advance = false, spend } = {}) {
+async function write(session, action, body, what, { onAccepted, onRejected, timeout, type, gone = false, advance = false, spend, here } = {}) {
   if (state.pending.has(session.id) || state.stale) return undefined;
   // Act and advance: where the reader is and the requests after this one, read before the write.
   const origin = advance ? advanceFrom(session.id) : undefined;
@@ -944,7 +953,7 @@ async function write(session, action, body, what, { onAccepted, onRejected, time
   detailToken += 1;
   // The reader went on: `z` and the palette keep the older change's Undo.
   if (state.undo) fadeUndoKey(state.undo);
-  state.receipts.set(session.id, { kind: "submitting", text: "Submitting…" });
+  state.receipts.set(session.id, { kind: "submitting", text: "Submitting…", ...(here ? { here } : {}) });
   // Watched from before the send: a reload can replace the bridge before its answer arrives.
   const awaited = action === "reply" && body.delivery === "send" && awaitedCommand(session.id, body.text);
   if (awaited) state.awaits.set(session.id, awaited);
@@ -953,6 +962,7 @@ async function write(session, action, body, what, { onAccepted, onRejected, time
   if (answer.kind === "rejected") onRejected?.(answer.data);
   const receipt = (answer.kind === "accepted" && onAccepted?.(answer.data)) || receiptOf(answer, what);
   state.pending.delete(session.id);
+  if (here && receipt.undo) receipt.here = here;
   state.receipts.set(session.id, receipt);
   // Named, so the spoken line says what it is and never repeats the receipt's own text word for word.
   announce(`Receipt: ${receipt.text}`);
@@ -1193,7 +1203,10 @@ let undoTimer;
 /** The receipt that offered the token keeps its text and loses the key. */
 function fadeUndoKey(undo) {
   const receipt = state.receipts.get(undo.sessionId);
-  if (receipt?.undo === undo.token) state.receipts.set(undo.sessionId, { kind: receipt.kind, text: receipt.text });
+  if (receipt?.undo !== undo.token) return;
+  // A list row carries it only for its Undo.
+  if (receipt.here) state.receipts.delete(undo.sessionId);
+  else state.receipts.set(undo.sessionId, { kind: receipt.kind, text: receipt.text });
 }
 
 /** The page forgets its token. */
@@ -1227,6 +1240,21 @@ function offerUndo(sessionId, change) {
   return { kind: "accepted", text: undo.label, undo: undo.token };
 }
 
+/**
+ * Take ended subagents off the page's list, by their exact endings; no file goes. The receipt with Undo sits on the
+ * parent, whose list row shows it too.
+ */
+async function removeHelpers(parentId, endings) {
+  const kind = await write({ id: parentId }, "remove-agents", { endings }, undefined, { here: true, onAccepted: undoable(parentId) });
+  if (!kind) return;
+  // Nothing in view says it otherwise.
+  if (kind !== "accepted" && viewKey() !== parentId) showStatus(state.receipts.get(parentId).text);
+  // The page of one that went finds it gone and gives way to the parent.
+  if (route() === parentId && childRoute()) void loadDetail();
+  // The key that was pressed goes with its line, now or with the next snapshot.
+  else if (document.activeElement === document.body || document.activeElement.matches(".micro-remove")) document.querySelector(`[data-focus="undo:${parentId}"]`)?.focus({ preventScroll: true });
+}
+
 /** Undo, `z` and the palette's entry: send the token once; the server says whether it still applies. */
 async function undoLast() {
   const undo = state.undo;
@@ -1241,7 +1269,7 @@ async function undoLast() {
   // Not a session path: the token names the change.
   const answer = await (undo.send ? undo.send() : post("/api/undo", { token: undo.token }));
   state.pending.delete(undo.sessionId);
-  const receipt = answer.kind === "accepted" ? { kind: "accepted", text: undo.undone } : { ...receiptOf(answer), ...(answer.kind === "rejected" && undo.text ? { put: undo.text, session: undo.session } : {}) };
+  const receipt = answer.kind === "accepted" ? { kind: "accepted", text: answer.data.note ?? undo.undone } : { ...receiptOf(answer), ...(answer.kind === "rejected" && undo.text ? { put: undo.text, session: undo.session } : {}) };
   // An undone Mark read brings the request back.
   if (answer.kind === "accepted") for (const key of state.spent) if (key.startsWith(`${undo.sessionId}:`)) state.spent.delete(key);
   state.receipts.set(undo.sessionId, receipt);
@@ -1466,7 +1494,7 @@ function cardStatus(session, foreign) {
   const orchestrates = foreign && session.orchestrator ? "ORCH" : undefined;
   // The ticket line already names the task.
   const shown = line?.kind === "task" && line.text === session.subtitle ? undefined : line;
-  const recap = session.activity && line?.kind !== "compacting" && line?.kind !== "waiting";
+  const recap = session.activity && line?.kind !== "compacting" && line?.kind !== "waiting" && line?.kind !== "interrupted";
   const value = stepper ? h("span", { class: "row-value text" }, (orchestrates || stepper.kind === "run") && h("span", { class: "step-name inline" }, orchestrates ?? stepper.label), stepperNodes(stepper, "wrap"))
     // The producer's activity goes ahead of any other line, as on the dashboard's board.
     : recap ? h("span", { class: "row-value text recap" }, h("span", { class: "one-line" }, session.activity))
@@ -1490,7 +1518,9 @@ function microRow(parent, child) {
     // A runner of one of the parent's tickets is named by it.
     h("span", { class: "micro-name" }, child.ticket ? `${nerd.orchestration} ${child.ticket}` : child.name),
     child.step && stepSpan(child),
-    (child.compacting || child.text) && h("span", { class: "micro-text" }, child.compacting ? "Compacting…" : child.text)));
+    (child.compacting || child.text) && h("span", { class: "micro-text" }, child.compacting ? "Compacting…" : child.text)),
+    child.ended && h("button", { class: "link-btn micro-remove", type: "button", title: "Remove from the list", "aria-label": `Remove ${child.name}`, "data-focus": `remove:${child.id}`,
+      onclick: () => void removeHelpers(parent.id, [{ id: child.id, at: child.endedAt }]) }, icon("close")));
 }
 
 /** A child matches what its micro row shows: name, runner ticket and text. */
@@ -1604,12 +1634,14 @@ function rowParts(session, board, tier, preview = false) {
     ended && h("li", {}, h("button", { class: "micro ended-fold", type: "button", "aria-expanded": String(showEnded), "data-focus": `ended:${session.id}`, onclick: () => {
       if (!endedOpen.delete(session.id)) endedOpen.add(session.id);
       render();
-    } }, icon(showEnded ? "down" : "right"), ended.text)),
+    } }, icon(showEnded ? "down" : "right"), ended.text),
+      h("button", { class: "link-btn micro-remove", type: "button", title: "Remove from the list", "aria-label": `Remove all ${ended.text}`, "data-focus": `remove-all:${session.id}`, onclick: () => void removeHelpers(session.id, ended.endings) }, "Remove all")),
     shown.filter(foldsAway).map((child) => microRow(session, child)), showEnded && moreRow(ended.count - children.filter(foldsAway).length))) : undefined;
   // The micro rows have their own part, so a child's update leaves the parent's row as it is.
   const { children: _children, endedFold: _ended, ...own } = session;
   // A receipt carried onto the next request's screen shows there, not twice.
-  const receipt = (attention || fault) && state.carried?.from !== session.id ? state.receipts.get(session.id) : undefined;
+  const kept = state.receipts.get(session.id);
+  const receipt = (attention || fault || (kept?.here && viewKey() !== session.id)) && state.carried?.from !== session.id ? kept : undefined;
   return {
     className: attention?.kind === "ready" ? "row ready" : "row",
     parts: [
@@ -2017,6 +2049,8 @@ const pickEntry = () => {
 const keepBoardPlace = () => { if (pageView() === "board") history.replaceState({ ...history.state, y: window.scrollY }, "", location.href); };
 /** The step back off a chosen card, until its route lands or the browser swallowed it: a second leave never steps twice. */
 let leavingPick;
+/** The removed subagent's view being left for its parent, until the route lands. */
+let leavingChild;
 /** Back to the plain board from its chosen card. */
 function leavePick() {
   if (afterSheet(leavePick)) return;
@@ -2688,9 +2722,9 @@ function requestBlock(session, interaction, card, { reply, canRead, blocked, pre
   if (reuse || canRead || snoozeKey) parts.push(["acts", JSON.stringify([reuse, readKey, blocked, snoozeKey]), () => h("div", { class: "block-acts" },
     reuse && h("button", { class: "btn", type: "button", onclick: () => {
       // Prefill only: nothing is sent until Send.
-      setDraft(draftKey(session), reuse);
       const box = showComposer(session.id);
-      if (box) { box.value = reuse; box.dispatchEvent(new Event("input")); box.focus(); }
+      if (box) { box.hubReuse(reuse); box.focus(); }
+      else setDraft(draftKey(session), reuse);
     } }, "Use as reply"),
     canRead && h("button", { class: "btn read-key", type: "button", disabled: blocked, title: "Mark read (a)", onclick: () => markRead(session, shownRequestId(session)) }, "Mark read"),
     later && h("button", { class: "btn later-key", type: "button", disabled: blocked, title: "Defer this request; it stays unread", onclick: () => openPalette({ step: "later", shown: shownTarget(session) }) }, "Later…"),
@@ -2765,11 +2799,11 @@ function composer(session, interaction, blocked, keys) {
   /** Replace the text, as typing would. */
   const setText = (text) => { box.value = text; takeText(); };
   const caretAt = () => box.selectionStart === box.selectionEnd ? box.selectionStart : undefined;
-  const showRecall = (history, at, edge) => {
+  const showRecall = (history, at, edge, text = history.texts[at]) => {
     // The skill list stays closed over a recalled `/command`, so the arrows go on through the messages.
-    recall = { history, at, dismissed: recall ? recall.dismissed : dismissed };
+    recall = { history, at, target: Symbol(), dismissed: recall ? recall.dismissed : dismissed };
     dismissed = true;
-    box.value = history.texts[at];
+    box.value = text;
     textChanged();
     const caret = edge === "start" ? 0 : box.value.length;
     box.setSelectionRange(caret, caret);
@@ -2822,10 +2856,11 @@ function composer(session, interaction, blocked, keys) {
     if (recall ? caret !== 0 && caret !== box.value.length : !up || caret !== 0) return false;
     // A held key does not pile up steps behind a slow read.
     if (up) { if (!reading || !repeat) void recallOlder(); }
-    else if (recall.at) showRecall(recall.history, recall.at - 1, "end");
+    else if (recall.at > 0) showRecall(recall.history, recall.at - 1, "end");
     else endRecall();
     return true;
   };
+  const clearText = () => recall ? endRecall() : setText("");
   const box = h("textarea", { class: "field grow", rows: 1, autocomplete: "off", "data-draft": key, "aria-label": "Reply", value: draftOf(key) ?? "",
     oninput: takeText,
     onkeydown: (event) => {
@@ -2833,7 +2868,7 @@ function composer(session, interaction, blocked, keys) {
       // 229: Safari reports the Enter that confirms an input method's text after composition has ended.
       if (event.isComposing || event.keyCode === 229 || event.altKey) return;
       // The dashboard's clear key.
-      if (event.ctrlKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === "u") { event.preventDefault(); setText(""); return; }
+      if (event.ctrlKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === "u") { event.preventDefault(); clearText(); return; }
       // With a hardware keyboard, the completion list and then the step chips take their keys first, as in the dashboard.
       const matches = desk.matches ? shownMatches() : [];
       const steps = desk.matches && !matches.length ? shownSteps() : undefined;
@@ -2889,7 +2924,7 @@ function composer(session, interaction, blocked, keys) {
   // Keep the keyboard up: a tap on a suggestion must not blur the box first.
   const keep = (event) => event.preventDefault();
   // Touch has no Ctrl+U: a clear control inside the box while it has text.
-  const clear = h("button", { class: "clear-reply", type: "button", "aria-label": "Clear text", hidden: !box.value, onclick: () => { setText(""); box.focus(); } }, icon("close"));
+  const clear = h("button", { class: "clear-reply", type: "button", "aria-label": "Clear text", hidden: !box.value, onclick: () => { clearText(); box.focus(); } }, icon("close"));
   /** `/` lists matching skills; an empty, focused box offers the workflow steps on the strip, the next one marked. */
   function suggest() {
     const matches = shownMatches();
@@ -3073,6 +3108,13 @@ function composer(session, interaction, blocked, keys) {
   compose.hubDeliver = deliver;
   // The draft was sent: a message recalled meanwhile stays in the box.
   compose.hubSpent = () => { if (!recall) setText(""); };
+  box.hubReuse = (text) => {
+    if (!recall) { setText(text); return; }
+    reading = undefined;
+    // A suggestion sits between the newest message and the draft, not in history.
+    showRecall(recall.history, -1, "end", text);
+  };
+  compose.hubTarget = () => recall?.target ?? key;
   compose.hubReady = () => Boolean(box.value.trim() || shotsOf(key)?.items.length);
   compose.hubSend = () => send(busy ? "steer" : "send")();
   return compose;
@@ -4037,7 +4079,7 @@ function renderDetail() {
     const fail = detail && state.readFail?.id === detail.id ? state.readFail.text : "";
     sync(app, [band, ["empty", JSON.stringify([detail?.missing, fail]), () => h("main", { class: "detail" },
       fail ? readState(detail.id)[2]() : h("p", { class: "empty" }, detail?.missing ? childRoute() ? "This subagent is no longer listed." : "This session is no longer in the inbox." : "Loading…"),
-      detail?.missing && childRoute() && unsentPart(childRoute())[2]?.())]]);
+      detail?.missing && childRoute() && [unsentPart(childRoute())[2]?.(), h("div", { class: "readonly" }, h("button", { class: "btn", type: "button", onclick: openParent }, "Open parent"))])]]);
     renderCardSheet();
     return;
   }
@@ -4229,14 +4271,16 @@ function renderDetail() {
     body.querySelector(".block .option input")?.focus();
   }
   if (parent) {
+    const { ended } = detail.data.card.helper;
     if (open) syncSessionDock(dock, body, session, { chat, interaction, open, blocked });
     // Ended, or not to be written to: the strip where the reply box would go leads on.
     else sync(dock, [
       pillPart(chat),
       ["receipt", receiptKey(session.id), state.receipts.has(session.id) && (() => receiptLine(session.id))],
       unsentPart(session.id),
-      ["readonly", JSON.stringify([parent.id, detail.data.readOnly]), () => h("div", { class: "readonly" },
+      ["readonly", JSON.stringify([parent.id, session.id, ended, detail.data.readOnly]), () => h("div", { class: "readonly" },
         detail.data.readOnly && h("span", { class: "grow" }, "Read only. Run /reload in Pi to write from here."),
+        ended && h("button", { class: "btn", type: "button", title: "Remove from the list", onclick: () => void removeHelpers(parent.id, [{ id: session.id, at: ended.at }]) }, "Remove"),
         h("button", { class: "btn", type: "button", onclick: (event) => { stampOpen(route()); openParent(event); } }, "Open parent"))],
     ]);
     if (state.helperFocus) {
@@ -5413,7 +5457,8 @@ function openParent(event) {
   if (!id) return;
   // Open parent is a pick: the parent's entry leaves the queue once Back lands on it.
   if (history.state?.fromParent) { leaveQueue = `#/s/${id}`; history.back(); return; }
-  history.replaceState(null, "", `#/s/${id}`);
+  // Reached from the list, Back leads there from the parent too.
+  history.replaceState(history.state?.fromList ? { fromList: true } : null, "", `#/s/${id}`);
   onRoute();
 }
 
@@ -7347,6 +7392,7 @@ let routed = location.hash;    // the address the screen was last drawn for
 function onRoute(seed) {
   clearTimeout(leavingPick);
   leavingPick = undefined;
+  leavingChild = undefined;
   // An address or a history entry can name a session that has left the board since.
   if (pickGone()) { leaveGone(); return; }
   const from = goneFrom;
@@ -8438,7 +8484,7 @@ function commandEnter(event) {
   const answer = () => commandSend(form.dataset.tool, form.hubSubmit);
   if (answering) { if (form) answer(); }
   else if (!replying && screenUnseen()) return;
-  else if (compose?.hubReady()) commandSend(compose.dataset.draft, compose.hubSend);
+  else if (compose?.hubReady()) commandSend(compose.hubTarget(), compose.hubSend);
   else if (!replying && form) answer();
 }
 

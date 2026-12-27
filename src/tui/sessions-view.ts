@@ -2,7 +2,7 @@ import { historicalForks, historicalForkSource } from "../core/registry.js";
 import { handoffEvidence, isCompacting } from "../core/row-lead.js";
 import { plainTerminalText } from "../core/terminal-text.js";
 import { glyphs, plainMarks } from "./glyphs.js";
-import { sessionUndo, type RegistryChange, type SessionUndo, type UndoKind } from "../core/session-undo.js";
+import { missedRestore, sessionUndo, type RemovedHelpers, type RegistryChange, type SessionUndo, type UndoKind } from "../core/session-undo.js";
 import { createUsageView, handleUsageInput, renderUsageView } from "./usage-view.js";
 import { mergeUsageSnapshots } from "../core/usage.js";
 import { failedTurn } from "../core/turn.js";
@@ -19,7 +19,7 @@ import { collapsedQuestion, createQuestionDialog, handleQuestionInput, renderQue
 import { Key, matchesKey, truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
 import { attachPlan } from "../app/actions.js";
 import type { SessionsController, SyncPiNameResult } from "../app/controller.js";
-import type { ManagedSession, RuntimeSession, SessionStatus } from "../core/types.js";
+import type { HelperEnding, ManagedSession, RuntimeSession, SessionStatus } from "../core/types.js";
 import { projectStateCwd } from "../core/multi-repo.js";
 import { allDashboardLifecycles, dashboardFilterState, parseDashboardFilter, serializeDashboardFilter } from "../core/dashboard-filter.js";
 import { formatKey } from "./dashboard-shortcuts.js";
@@ -58,11 +58,11 @@ type ChangesTarget = { managedId: string; changes: ChangesPanel };
 type PanelTarget = InteractionTarget | EvidenceTarget | ChangesTarget;
 const readsOnly = (target: PanelTarget): target is EvidenceTarget | ChangesTarget => "evidenceToken" in target || "changes" in target;
 
-/** List rows that fold: the archive disclosure, tier sections and repo headers. */
-type ListHeader = Extract<SessionListTarget, { kind: "archive-disclosure" | "section-header" | "repo-header" }>;
+/** List rows that fold: the archive disclosure, tier sections, repo headers and the lines of ended subagents. */
+type ListHeader = Extract<SessionListTarget, { kind: "archive-disclosure" | "section-header" | "repo-header" | "ended-fold" }>;
 
 function isListHeader(target: SessionListTarget): target is ListHeader {
-  return target.kind === "archive-disclosure" || target.kind === "section-header" || target.kind === "repo-header";
+  return target.kind === "archive-disclosure" || target.kind === "section-header" || target.kind === "repo-header" || target.kind === "ended-fold";
 }
 
 /** `14:02`, with the date when it is not today's. */
@@ -86,6 +86,7 @@ function listTargetKey(target: SessionListTarget): string {
     case "archive-disclosure": return target.kind;
     case "section-header": return `section:${target.section}`;
     case "repo-header": return `repo:${target.repoKey}`;
+    case "ended-fold": return `ended:${target.id}`;
     default: return `session:${target.id}`;
   }
 }
@@ -97,6 +98,8 @@ function listTargetValue(target: SessionListTarget): string {
     case "archive-disclosure": return "archive";
     case "section-header": return target.section;
     case "repo-header": return target.repoKey;
+    // Its id is the parent's, which is a row of its own.
+    case "ended-fold": return `ended:${target.id}`;
     default: return target.id;
   }
 }
@@ -195,8 +198,8 @@ export class SessionsView implements Component {
   /** Set while dashboard refreshes fail; cleared by the next successful refresh, never by Esc. */
   private refreshFailure: string | undefined;
   private flash: { text: string; expiresAt: number; refusal?: boolean } | undefined;
-  /** Most recent recorded B/A/U/a/g change; in memory only, replaced by the next one. */
-  private undo: SessionUndo | undefined;
+  /** Most recent recorded B/A/U/a/g change or removed subagents; in memory only, replaced by the next one. */
+  private undo: SessionUndo | RemovedHelpers | undefined;
   private fleetDetails = true;
   private workspaceEvidenceSessionId: string | undefined;
   private messageExpandedSessionId: string | undefined;
@@ -213,7 +216,7 @@ export class SessionsView implements Component {
   private dialogHitOwner: unknown;
   private busy = false;
   private archiveExpanded = false;
-  /** The selected archive disclosure, tier section or repo header; the release cue keeps its own flag. */
+  /** The selected archive disclosure, tier section, repo header or line of ended subagents; the release cue keeps its own flag. */
   private selectedHeader: ListHeader | undefined;
   private initialSelectionPending = true;
   private filterDisclosure: FilterDisclosure = { sections: new Set(), repos: new Set(), projectTrees: new Set(), boardTrees: new Set() };
@@ -522,31 +525,12 @@ export class SessionsView implements Component {
       else if (matchesKey(data, Key.up) || data === "k") this.moveSelection(-1);
       else if (isEnterKey(data)) this.toggleHeader(this.selectedHeader);
       else if (data === "i") this.toggleInfo();
+      else if (this.selectedHeader.kind === "ended-fold" && this.handleTreeKey(data)) return;
       else this.runKey(data, this.dashboardCommands(false, "select a session first"));
       return;
     }
 
-    if (matchesKey(data, Key.shift("right"))) {
-      this.setAllSubagents(true);
-      return;
-    }
-    if (matchesKey(data, Key.shift("left"))) {
-      this.setAllSubagents(false);
-      return;
-    }
-    if (matchesKey(data, Key.right)) {
-      this.setSelectedSubagents(true);
-      return;
-    }
-    if (matchesKey(data, Key.left)) {
-      this.setSelectedSubagents(false);
-      return;
-    }
-    if (this.grouping === "stage" && data === " ") {
-      this.toggleBoardSubagents();
-      return;
-    }
-    if (this.runKey(data)) return;
+    if (this.handleTreeKey(data) || this.runKey(data)) return;
 
     if (matchesKey(data, Key.down) || data === "j") {
       this.clearPendingRestart();
@@ -556,6 +540,17 @@ export class SessionsView implements Component {
       this.clearPendingRestart();
       this.moveSelection(-1);
     }
+  }
+
+  /** Keys that open and fold the selected tree, or all of them. */
+  private handleTreeKey(data: string): boolean {
+    if (matchesKey(data, Key.shift("right"))) this.setAllSubagents(true);
+    else if (matchesKey(data, Key.shift("left"))) this.setAllSubagents(false);
+    else if (matchesKey(data, Key.right)) this.setSelectedSubagents(true);
+    else if (matchesKey(data, Key.left)) this.setSelectedSubagents(false);
+    else if (this.grouping === "stage" && data === " ") this.toggleBoardSubagents();
+    else return false;
+    return true;
   }
 
   render(width: number): string[] {
@@ -715,6 +710,7 @@ export class SessionsView implements Component {
       following: sidePaneState.following === true,
       archiveExpanded: this.archiveExpanded,
       archiveDisclosureSelected: this.selectedHeader?.kind === "archive-disclosure",
+      selectedEndedFold: this.selectedHeader?.kind === "ended-fold" ? this.selectedHeader.id : undefined,
       selectedSection: this.selectedHeader?.kind === "section-header" ? this.selectedHeader.section : undefined,
       collapsedSections: this.collapsedSections,
       collapsedRepos: this.collapsedRepos,
@@ -1361,8 +1357,11 @@ export class SessionsView implements Component {
       followDefault: Boolean(this.actions.followPreference),
       webInbox: Boolean(this.actions.webInbox),
     };
+    const foldId = this.selectedHeader?.kind === "ended-fold" ? this.selectedHeader.id : undefined;
+    const fold = foldId === undefined ? undefined : this.dashboardProjection(snapshot).endedFolds.get(foldId);
     return buildDashboardCommands({
       sessions: this.commandSessions(snapshot),
+      endedFold: fold && { parentId: foldId!, text: fold.text, endings: fold.endings },
       selectedId: selectedVisible?.id,
       deliveryResult: selectedVisible ? this.deliveryResults.get(selectedVisible.id)?.state : undefined,
       filter: snapshot.filter,
@@ -1618,7 +1617,17 @@ export class SessionsView implements Component {
         }
         case "backlog": this.backlogSelected(); return;
         case "restore": this.restoreSelectedBucket(); return;
-        case "delete": this.openDialog(openDeleteDialog); return;
+        case "delete": {
+          const row = this.controller.selected();
+          if (row?.ended) this.removeEnded(command.targetSessionId, [{ id: row.id, at: row.ended.at }], row.agentName ?? row.title);
+          else this.openDialog(openDeleteDialog);
+          return;
+        }
+        case "remove-ended": {
+          const { endings } = this.dashboardProjection(this.controller.snapshot()).endedFolds.get(command.targetSessionId)!;
+          this.removeEnded(command.targetSessionId, endings, `${endings.length} ${endings.length === 1 ? "subagent" : "subagents"}`);
+          return;
+        }
         case "close-idle-subagents": this.closeIdleSubagents(command.targetSessionId); return;
         case "finish-worktree": this.openDialog(openFinishDialog); return;
         case "skills": this.startPicker("skills"); return;
@@ -2547,7 +2556,7 @@ export class SessionsView implements Component {
     }
     if (target.kind === "ended-fold") {
       this.lastMouseClick = undefined;
-      this.toggleEnded(target.id);
+      this.toggleHeader(target);
       return;
     }
     const targetKey = listTargetKey(target);
@@ -2566,10 +2575,12 @@ export class SessionsView implements Component {
     const { x, y } = event;
     const lane = x === undefined || y === undefined ? undefined : this.hits?.lanes.find((area) => y > area.top && y <= area.bottom && spans(area, x));
     if (!lane) { this.moveSelection(event.delta); return; }
-    const index = lane.ids.indexOf(this.controller.snapshot().selectedId ?? "");
+    const targets = this.visibleListTargets().filter((target) => "id" in target && lane.ids.includes(target.id));
+    const index = targets.findIndex((target) => this.isSelected(target));
     const under = this.hits!.cells.find((cell) => cell.row === y! - 1 && spans(cell, x!))?.target ?? this.hits!.rowTargets[y! - 1];
-    const id = index >= 0 ? lane.ids[index + event.delta] : under && "id" in under ? under.id : lane.ids[0];
-    if (id !== undefined) this.selectSessionRow(id);
+    const next = index >= 0 ? targets[index + event.delta] : under ?? targets[0];
+    if (next?.kind === "ended-fold") this.selectListTarget(next);
+    else if (next && "id" in next) this.selectSessionRow(next.id);
   }
 
   private selectSessionRow(id: string): void {
@@ -2885,12 +2896,15 @@ export class SessionsView implements Component {
     this.revealedSessionId = undefined;
     const targets = this.visibleListTargets();
     if (!targets.length) return;
-    const previousId = this.controller.snapshot().selectedId;
-    const index = Math.max(0, targets.findIndex((target) => target.kind === "release-cue" ? this.releaseCueSelected
-      : isListHeader(target) ? sameHeader(target, this.selectedHeader)
-      : !this.releaseCueSelected && !this.selectedHeader && target.id === previousId));
+    const index = Math.max(0, targets.findIndex((target) => this.isSelected(target)));
     const next = targets[(index + delta + targets.length) % targets.length];
     if (next) this.selectListTarget(next);
+  }
+
+  private isSelected(target: SessionListTarget): boolean {
+    return target.kind === "release-cue" ? this.releaseCueSelected
+      : isListHeader(target) ? sameHeader(target, this.selectedHeader)
+      : !this.releaseCueSelected && !this.selectedHeader && target.id === this.controller.snapshot().selectedId;
   }
 
   private selectListTarget(next: SessionListTarget): boolean {
@@ -2906,19 +2920,21 @@ export class SessionsView implements Component {
   }
 
   private visibleListTargets(): SessionListTarget[] {
-    if (this.grouping === "stage") return this.boardRows().map((row) => ({ kind: "session", id: row.id }));
     const projection = this.dashboardProjection(this.controller.snapshot());
+    const rowTargets = (rows: readonly RuntimeSession[]) => rows.flatMap((row): SessionListTarget[] => [{ kind: "session", id: row.id },
+      ...(projection.endedFoldAfter.has(row.id) ? [{ kind: "ended-fold" as const, id: projection.cockpitOwnerById.get(row.id)! }] : [])]);
+    if (this.grouping === "stage") return rowTargets(projection.boardProjection.rows);
     if (this.fleetGrouping === "repo") {
       const targets: SessionListTarget[] = [];
       for (const repo of projection.repoSections) {
         targets.push({ kind: "repo-header", repoKey: repo.key });
-        if (!repo.collapsed) targets.push(...repo.rows.map((row) => ({ kind: "session" as const, id: row.id })));
+        if (!repo.collapsed) targets.push(...rowTargets(repo.rows));
       }
       const archived = projection.visible.filter((row) => projection.cockpitTierById.get(row.id) === "archived");
       const allArchived = projection.allRows.some((row) => projection.cockpitTierById.get(row.id) === "archived");
       if (allArchived) {
         targets.push({ kind: "section-header", section: "archived" });
-        targets.push(...archived.map((row) => ({ kind: "session" as const, id: row.id })));
+        targets.push(...rowTargets(archived));
         if (projection.archiveDisclosureVisible) targets.push({ kind: "archive-disclosure" });
       }
       return targets;
@@ -2932,7 +2948,7 @@ export class SessionsView implements Component {
       if (!allTierRows.length) continue;
       if (!alwaysExpanded(tier)) targets.push({ kind: "section-header", section: tier });
       const rows = visibleRows.filter((row) => projection.cockpitTierById.get(row.id) === tier);
-      targets.push(...rows.map((row) => ({ kind: "session" as const, id: row.id })));
+      targets.push(...rowTargets(rows));
       if (tier === "needs-you" && this.releaseCueAvailable()) {
         targets.push({ kind: "release-cue" });
         releaseCueTargetAdded = true;
@@ -2990,6 +3006,7 @@ export class SessionsView implements Component {
   private toggleHeader(header: ListHeader): void {
     if (header.kind === "repo-header") this.toggleRepo(header.repoKey);
     else if (header.kind === "section-header") this.toggleSection(header.section);
+    else if (header.kind === "ended-fold") this.toggleEnded(header.id);
     else this.toggleArchiveDisclosure();
   }
 
@@ -3315,11 +3332,41 @@ export class SessionsView implements Component {
     this.flashMessage(`z Undo ${glyphs.pendingStep} ${label}`, RECEIPT_TTL_MS);
   }
 
+  /** Takes ended subagents off the list at once; no file is touched, and `z` brings them back. */
+  private removeEnded(sessionId: string, endings: readonly HelperEnding[], name: string): void {
+    const projection = this.dashboardProjection(this.controller.snapshot());
+    const owner = projection.cockpitOwnerById.get(sessionId);
+    const tree = this.visibleListTargets().filter((target) => target.kind !== "release-cue" && "id" in target && projection.cockpitOwnerById.get(target.id) === owner);
+    const at = tree.findIndex((target) => this.isSelected(target));
+    const removed = this.controller.removeEnded(endings);
+    this.viewStateRevision += 1;
+    if (!removed.length) { this.flashMessage("no longer in the list"); return; }
+    // The next row of the same tree, else the one before; never the line, whose `d` takes more.
+    const shown = new Set(this.visibleListTargets().flatMap((target) => target.kind === "session" ? [target.id] : []));
+    const next = [...tree.slice(at + 1), ...tree.slice(0, Math.max(0, at)).reverse()].find((target) => target.kind === "session" && shown.has(target.id));
+    if (next) this.selectListTarget(next);
+    this.undo = { sessionId: owner ?? sessionId, label: `Removed ${name}`, removed };
+    this.flashMessage(`z Undo ${glyphs.pendingStep} ${this.undo.label}`, RECEIPT_TTL_MS);
+  }
+
+  private restoreRemoved({ sessionId, label, removed }: RemovedHelpers): void {
+    const restored = this.controller.restoreEnded(removed);
+    this.viewStateRevision += 1;
+    if (restored.length) {
+      this.revealSession(removed.length === 1 ? restored[0]!.id : sessionId);
+      const fold = this.visibleListTargets().find((target) => target.kind === "ended-fold" && target.id === sessionId);
+      if (removed.length > 1 && fold) this.selectListTarget(fold);
+    }
+    const missed = missedRestore(removed.length, restored.length, this.controller.snapshot().sessions.some((session) => session.id === sessionId));
+    this.flashMessage(missed ?? `Undone ${glyphs.pendingStep} ${label}`, RECEIPT_TTL_MS);
+  }
+
   private undoLastChange(): void {
     const undo = this.undo;
     this.undo = undefined;
     // The catalog keeps `z` disabled with "nothing to undo" while no entry exists.
     if (!undo) return;
+    if ("removed" in undo) { this.restoreRemoved(undo); return; }
     this.clearPendingRestart();
     this.clearFlash();
     this.runAction(() => this.actions.undoChange ? this.actions.undoChange(undo) : this.controller.undoChange(undo), "undoing...", () => {

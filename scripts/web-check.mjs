@@ -325,10 +325,20 @@ web = createWebServer({
     failing();
     change(() => { world.sessions = world.sessions.filter((row) => row.id !== id && row.parentId !== id); });
   },
+  async removeHelpers(endings) {
+    world.calls.push(`remove:${endings.map(({ id }) => id).join()}`);
+    if (world.hold === null) await held();
+    failing();
+    const taken = (row) => endings.some(({ id, at }) => id === row.id && at === row.ended?.at);
+    world.removed = world.sessions.filter(taken);
+    change(() => { world.sessions = world.sessions.filter((row) => !taken(row)); });
+    return endings;
+  },
   async undo(take) {
     const undo = take();
     world.calls.push(`undo:${undo.label}`);
     failing();
+    if (undo.removed) { change(() => { world.sessions = [...world.sessions, ...world.removed]; }); return world.undoNote; }
     change(() => { world.sessions = applySessionUndo(world.sessions, undo, Date.now()); });
   },
   newSession: {
@@ -8209,6 +8219,52 @@ check("a subagent's typed answer stays as text when its question closes elsewher
   assert.equal(await page.locator(".unsent").getByText("one more thing").count(), 0);
 });
 
+for (const width of [390, 1440]) check(`Remove at ${width} on the page of an ended subagent keeps the page while it holds unsent text, and Undo brings the subagent back with it`, async (page) => withPage(page, { viewport: { width, height: 844 } }, async (p) => {
+  writableKids();
+  await open(p, "/#/s/a/a/k1");
+  await reply(p).fill("One more thing: check the tablet too");
+  kidEnds("k1");
+  const text = p.locator(".unsent").getByText("One more thing: check the tablet too");
+  const remove = p.locator(".readonly").getByRole("button", { name: "Remove", exact: true });
+  await remove.waitFor();
+  await text.waitFor();
+  if (process.env.ENDED_SHOTS) { await hubFonts(p); await p.waitForTimeout(300); await p.screenshot({ path: join(process.env.ENDED_SHOTS, `ended-remove-unsent-${width}.png`) }); }
+  await remove.click();
+  await p.getByText("This subagent is no longer listed.").waitFor();
+  // Later reads find it gone too.
+  await p.waitForTimeout(1_700);
+  assert.match(p.url(), /#\/s\/a\/a\/k1$/u);
+  await text.waitFor();
+  assert.equal(await p.locator(".unsent").getByRole("button", { name: /^Copy/u }).count(), 1);
+  await p.getByRole("button", { name: "Open parent" }).click();
+  await p.waitForURL(/#\/s\/a$/u);
+  await reply(p).waitFor();
+  assert.equal(await reply(p).inputValue(), "");
+  await p.locator(".dock .receipt", { hasText: "Removed scout-api" }).getByRole("button", { name: "Undo" }).click();
+  await assertSoon(() => assert.ok(world.sessions.some((row) => row.id === "k1")));
+  await p.evaluate(() => { location.hash = "#/s/a/a/k1"; });
+  await remove.waitFor();
+  await text.waitFor();
+  assert.deepEqual(writesMade().filter((call) => !call.startsWith("undo")), ["remove:k1"]);
+}));
+
+check("Command+Enter twice after a recall on a subagent's page sends the recalled message once and leaves the draft", async (page) => {
+  await desktop(page, async (wide) => {
+    writableKids();
+    kidChange("k1", { status: "waiting" });
+    await open(wide, "/#/s/a/a/k1");
+    await startDraft(wide, "half a thought");
+    await recalls(wide, "ArrowUp", "Find where the queue is cut");
+    await wide.keyboard.press("Meta+Enter");
+    await wide.keyboard.press("Meta+Enter");
+    await assertSoon(async () => assert.equal(await reply(wide).inputValue(), "half a thought"));
+    await wide.keyboard.press("Meta+Enter");
+    await wide.waitForTimeout(300);
+    assert.equal(await reply(wide).inputValue(), "half a thought");
+    assert.deepEqual(writesMade(), ["send:k1:send:Find where the queue is cut"]);
+  });
+});
+
 check("Board waits for a subagent's write, as it does for a session's", async (page) => {
   writableKids();
   world.busy.add("k1");
@@ -8563,14 +8619,16 @@ check("a parent's gutter key unfolds its subagents; a micro row opens the child 
 });
 
 check("finished subagents fold under one line: a tap lists them, a failed one stays, a search shows its match", async (page) => {
-  const end = (id, how) => session(id, { kind: "subagent", parentId: "p", status: "stopped", agentName: id, taskPreview: `task of ${id}`, ended: { how, at: Date.now() - 60_000 } });
+  // One time for all: a clock read each would put them in an order of its own.
+  const at = Date.now() - 60_000;
+  const end = (id, how) => session(id, { kind: "subagent", parentId: "p", status: "stopped", agentName: id, taskPreview: `task of ${id}`, ended: { how, at } });
   reset([...LIST_KIDS(), ...Array.from({ length: 10 }, (_, index) => end(`done-${index}`, "finished")), end("broken", "failed")]);
   for (const width of [390, 1180]) {
     await page.setViewportSize({ width, height: 900 });
     await open(page);
     const names = () => microsOf(page, "Project Notes").locator(".micro-name").allTextContents();
     await press(page, page.getByRole("button", { name: "Project Notes: subagents" }));
-    const fold = page.getByRole("button", { name: "10 finished" });
+    const fold = page.getByRole("button", { name: "10 finished", exact: true });
     await fold.waitFor();
     assert.equal(await fold.getAttribute("aria-expanded"), "false");
     assert.deepEqual(await names(), ["helper-notes", "asker", "broken"]);
@@ -8591,6 +8649,75 @@ check("finished subagents fold under one line: a tap lists them, a failed one st
     assert.deepEqual(await names(), ["done-3"]);
     assert.equal(await fold.count(), 0);
     await removeChip(page, "Search: done-3");
+  }
+});
+
+check("Remove takes an ended subagent off the list and Remove all those the line counts, both with Undo; its open page goes to the parent", async (page) => {
+  const at = Date.now() - 60_000;
+  const end = (id, how) => session(id, { kind: "subagent", parentId: "p", status: "stopped", agentName: id, taskPreview: `task of ${id}`, piSessionId: undefined, interaction: undefined, ended: { how, at } });
+  const fleet = () => [...LIST_KIDS(), ...Array.from({ length: 10 }, (_, index) => end(`done-${index}`, "finished")), end("broken", "failed")];
+  const shot = async (name) => { if (process.env.SHOTS) { await hubFonts(page); await page.mouse.move(0, 0); await page.waitForTimeout(300); await page.screenshot({ path: join(process.env.SHOTS, name) }); } };
+  for (const width of [390, 1440]) {
+    reset(fleet());
+    await page.setViewportSize({ width, height: 900 });
+    await open(page);
+    const row = rowOf(page, "Project Notes");
+    const names = () => microsOf(page, "Project Notes").locator(".micro-name").allTextContents();
+    const undo = row.locator(".receipt").getByRole("button", { name: "Undo" });
+    await press(page, page.getByRole("button", { name: "Project Notes: subagents" }));
+    const fold = page.getByRole("button", { name: "10 finished", exact: true });
+    const all = page.getByRole("button", { name: "Remove all 10 finished" });
+    await all.waitFor();
+    for (const key of [fold, all, page.getByRole("button", { name: "Remove broken" })]) { const box = await key.boundingBox(); assert.ok(box.height >= 43.5 && box.width >= 43.5 && box.x + box.width <= width, JSON.stringify(box)); }
+    assert.equal(await page.getByRole("button", { name: "Remove helper-notes" }).count(), 0, "not one that works");
+    await shot(`fold-line-${width}.png`);
+    // All ten, though the list draws eight; the failed one stays.
+    await press(page, all);
+    await row.locator(".receipt", { hasText: "Removed 10 subagents" }).waitFor();
+    assert.deepEqual(await names(), ["helper-notes", "asker", "broken"]);
+    assert.equal(world.calls.at(-1), `remove:${Array.from({ length: 10 }, (_, index) => `done-${index}`).join()}`);
+    await shot(`receipt-undo-${width}.png`);
+    await press(page, undo);
+    await fold.waitFor();
+    await page.locator(".page-status", { hasText: "Project Notes · Subagents restored" }).waitFor();
+    assert.equal(await row.locator(".receipt").count(), 0, "the row's receipt goes with its Undo");
+    await press(page, page.getByRole("button", { name: "Remove broken" }));
+    await row.locator(".receipt", { hasText: "Removed broken" }).waitFor();
+    assert.deepEqual(await names(), ["helper-notes", "asker"]);
+    await page.locator('[data-focus="undo:p"]:focus').waitFor();
+    // What could not come back is said.
+    world.undoNote = "Restored 1 of 2; the others run again or are gone";
+    await page.keyboard.press("z");
+    await page.locator(".page-status", { hasText: "Restored 1 of 2" }).waitFor();
+    world.actionError = "No longer in the list";
+    await press(page, page.getByRole("button", { name: "Remove broken" }));
+    await page.locator(".page-status", { hasText: "No longer in the list" }).waitFor();
+    world.actionError = undefined;
+
+    // Its page: opened from the list, then from the parent, whose entry Back must not skip.
+    for (const from of ["list", "parent"]) {
+      if (from === "list") await press(page, page.locator(".micro", { hasText: "broken" }));
+      else { await open(page, "/#/s/p"); await page.getByRole("button", { name: "1 running subagents" }).click(); await subs(page).getByRole("button", { name: /Other/u }).click(); await subs(page).locator(".sub-row", { hasText: "broken" }).click(); }
+      await page.waitForURL(/#\/s\/p\/a\/broken$/u);
+      await press(page, page.locator(".readonly").getByRole("button", { name: "Remove", exact: true }));
+      await page.waitForURL(/#\/s\/p$/u);
+      await page.locator(".dock .receipt", { hasText: "Removed broken" }).waitFor();
+      await page.waitForTimeout(200);
+      assert.match(page.url(), /#\/s\/p$/u, "one step");
+      if (from === "list" && width === 390) { await page.goBack(); await page.getByRole("button", { name: "Project Notes: subagents" }).waitFor(); await page.goForward(); await page.waitForURL(/#\/s\/p$/u); await page.locator(".dock .receipt", { hasText: "Removed broken" }).waitFor(); }
+      // The refusal above shows for four seconds, over the dock.
+      await page.locator(".dock .receipt").getByRole("button", { name: "Undo" }).click();
+      await assertSoon(() => assert.ok(world.sessions.some((each) => each.id === "broken")));
+      await open(page);
+      await page.getByRole("button", { name: "Project Notes: subagents" }).click();
+      await page.locator(".micro", { hasText: "broken" }).waitFor();
+    }
+    // Removed elsewhere while its page is open.
+    await page.locator(".micro", { hasText: "broken" }).click();
+    await page.locator(".readonly").waitFor();
+    change(() => { world.sessions = world.sessions.filter((each) => each.id !== "broken"); });
+    await page.waitForURL(/#\/s\/p$/u);
+    await page.locator(".page-status", { hasText: "This subagent is no longer listed." }).waitFor();
   }
 });
 
@@ -19064,7 +19191,7 @@ const turnEndFleet = () => {
     session("fail", { title: "Checkout", group: "myapp", lastActivityAt: Date.now() - 120_000, workflow: flow, turnEnd: { kind: "failed", reason: "Credit balance too low" } }),
     session("both", { title: "Older request", group: "myapp", turnEnd: { kind: "failed", reason: "Overloaded" }, ...attention("ready", "r-old", "The plan is ready") }),
     session("cut", { title: "Queued Messages", group: "hub", lastActivityAt: Date.now() - 60_000, turnEnd: CUT_QUESTION }),
-    session("half", { title: "Half done", group: "hub", workflow: flow, turnEnd: { kind: "interrupted", what: "turn" } }),
+    session("half", { title: "Half done", group: "hub", workflow: { ...flow, activity: { id: "read", label: "Reading" } }, turnEnd: { kind: "interrupted", what: "turn" } }),
   ]);
   say("fail", "user", "Go on");
   say("cut", "user", "Start");
@@ -19248,9 +19375,31 @@ check("reply history: sending a recalled message keeps the unsent draft; a refus
     await wide.getByText(/^Rejected/u).waitFor();
     assert.equal((await replyState(wide))[0], "Run it again");
     world.fail = undefined;
-    await wide.keyboard.press("Enter");
+    await wide.keyboard.press("Meta+Enter");
     await assertSoon(async () => assert.equal((await replyState(wide))[0], "half a thought"));
+    await wide.keyboard.press("Meta+Enter");
+    await wide.waitForTimeout(150);
+    assert.equal((await replyState(wide))[0], "half a thought");
     assert.deepEqual(sends(), ["send:a:send:Run it again", "send:a:send:Run it again"]);
+  });
+});
+
+check("reply history: Use as reply over a recalled message leaves the draft underneath", async (page) => {
+  await desktop(page, async (wide) => {
+    const request = attention("ready", "r1", "Ready to go");
+    request.context.attention.reply = "Proceed";
+    reset([session("a", { status: "waiting", ...request })]);
+    say("a", "user", "Earlier");
+    await open(wide, "/#/s/a");
+    await startDraft(wide, "unfinished");
+    for (const key of ["ArrowDown", "Control+u", "Enter"]) {
+      await recalls(wide, "ArrowUp", "Earlier");
+      await wide.getByRole("button", { name: "Use as reply" }).click();
+      assert.equal(await reply(wide).inputValue(), "Proceed");
+      await wide.keyboard.press(key);
+      await assertSoon(async () => assert.equal(await reply(wide).inputValue(), "unfinished"));
+    }
+    assert.deepEqual(sends(), ["send:a:send:Proceed"]);
   });
 });
 

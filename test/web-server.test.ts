@@ -13,7 +13,7 @@ import { buildDashboardCommands } from "../src/tui/dashboard-commands.js";
 import type { ConversationItem, LiveText } from "../src/core/conversation.js";
 import { DELIVERY_UNCONFIRMED, IMAGE_REPLY_TYPE, type ReturnedMessages, type SessionInteractionState } from "../src/core/session-interaction.js";
 import type { ManagedSession, RuntimeSession } from "../src/core/types.js";
-import type { RegistryChange, SessionUndo } from "../src/core/session-undo.js";
+import type { RegistryChange, RemovedHelpers, SessionUndo } from "../src/core/session-undo.js";
 import type { UsageData } from "../src/core/usage.js";
 import { FolderError } from "../src/core/folders.js";
 import { managedSession } from "./helpers.js";
@@ -51,7 +51,9 @@ interface Harness {
   messageFork?: WebServerDeps["messageFork"];
   /** The items every conversation read returns, instead of the defaults. */
   items?: ConversationItem[];
-  undone: SessionUndo[];
+  undone: (SessionUndo | RemovedHelpers)[];
+  /** What an undo could not bring back. */
+  undoNote?: string;
   returned?: ReturnedMessages;
   /** A start waits for this before it answers. */
   starting?: Promise<void>;
@@ -118,7 +120,8 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
     async rename(id, title, expected) { h.calls.push(`rename:${id}:${title}:${expected.piSessionId}`); if (h.fail) throw h.fail; },
     async moveGroup(id, group, expected) { h.calls.push(`group:${id}:${group}:${expected.piSessionId}`); if (h.fail) throw h.fail; return h.change; },
     async deleteSession(id, title, expected) { h.calls.push(`delete:${id}:${title}:${expected.piSessionId}`); if (h.fail) throw h.fail; },
-    async undo(take) { const undo = take(); h.calls.push(`undo:${undo.label}`); if (h.fail) throw h.fail; h.undone.push(undo); },
+    async undo(take) { const undo = take(); h.calls.push(`undo:${undo.label}`); if (h.fail) throw h.fail; h.undone.push(undo); return h.undoNote; },
+    async removeHelpers(endings) { h.calls.push(`remove:${endings.map(({ id, at }) => `${id}@${at}`).join()}`); if (h.fail) throw h.fail; return [...endings]; },
     newSession: {
       options: async () => ({
         repos: ["/tmp/repo-a", "/tmp/repo-b"], groups: ["default", "ui"], worktree: false, missing: ["/tmp/gone"],
@@ -2076,4 +2079,27 @@ test("a long conversation read is compressed for a browser that takes it, and pl
     assert.equal(plain.headers["content-encoding"], undefined);
     assert.equal(JSON.parse(plain.body.toString()).conversation.live.text, text);
   });
+});
+
+test("ended helpers are removed by their exact endings under their own parent, and the answer offers Undo", async () => {
+  const over = (id: string, at: number, parentId = "ask"): RuntimeSession => ({ ...CHILD, id, agentName: id, parentId, status: "stopped", ended: { how: "finished", at } });
+  await withServer(async (h) => {
+    const path = "/api/sessions/ask/remove-agents";
+    const send = async (body: unknown, at = path) => { const response = await h.post(at, body); return [response.status, await response.json() as any] as const; };
+    const [, one] = await send({ endings: [{ id: "scout", at: 700 }] });
+    assert.deepEqual([one.status, one.undo.label, one.undo.undone], ["accepted", "Removed scout", "Subagent restored"]);
+    h.undoNote = "Restored 1 of 2; the others run again or are gone";
+    assert.deepEqual((await send({ token: one.undo.token }, "/api/undo"))[1], { status: "accepted", sessionId: "ask", label: "Removed scout", note: h.undoNote });
+    assert.deepEqual(h.undone, [{ sessionId: "ask", label: "Removed scout", removed: [{ id: "scout", at: 700 }] }]);
+    // Another ending, another parent's and a working one are left out.
+    const [, many] = await send({ endings: [{ id: "scout", at: 700 }, { id: "mapper", at: 800 }, { id: "planner", at: 1 }, { id: "theirs", at: 900 }, { id: "kid", at: 1 }] });
+    assert.equal(many.undo.label, "Removed 2 subagents");
+    assert.deepEqual(h.calls, ["remove:scout@700", "undo:Removed scout", "remove:scout@700,mapper@800"]);
+    assert.deepEqual(await send({ endings: [{ id: "theirs", at: 900 }] }), [409, { error: "No longer in the list" }]);
+    for (const body of [{}, { endings: [] }, { endings: "scout" }, { endings: [{ id: "scout" }] }, { endings: [{ id: 1, at: 1 }] }, { endings: [null] }, { endings: [{ id: "scout", at: 700 }], all: true }]) assert.equal((await send(body))[0], 400, JSON.stringify(body));
+    assert.equal((await h.post(path, { endings: [{ id: "scout", at: 700 }] }, { Origin: "http://evil.example" })).status, 403);
+    assert.equal((await send({ endings: [{ id: "scout", at: 700 }] }, "/api/sessions/scout/remove-agents"))[0], 404, "a subagent is no target");
+    assert.equal((await fetch(`${h.base}${path}`)).status, 404, "never by GET");
+    assert.equal(h.calls.length, 3);
+  }, [asking(), { ...CHILD }, over("scout", 700), over("mapper", 800), over("planner", 850), over("theirs", 900, "other")]);
 });
