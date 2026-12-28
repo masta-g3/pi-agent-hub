@@ -158,6 +158,13 @@ async function startManagedSessionImpl(
     return;
   }
   assertSavedFork(session);
+  // Only a dashboard's refresh records the conversation: without one, Pi's last heartbeat is the only place that names it.
+  // Pi names the file before it saves one, and opens a missing file as another conversation.
+  const heartbeat = fresh || session.sessionFile ? undefined : await readHeartbeat(session.id);
+  const unrecorded = heartbeat?.piSessionFile && heartbeat.piSessionId && heartbeat.piSessionId !== session.rejectedWorktreePiSessionId
+    && (session.piSessionId ?? heartbeat.piSessionId) === heartbeat.piSessionId
+    && await access(heartbeat.piSessionFile, constants.R_OK).then(() => true, () => false)
+    ? { sessionFile: heartbeat.piSessionFile, piSessionId: heartbeat.piSessionId } : undefined;
   const prepared = await materializeWorkspace(session);
   const committed = await updateRegistry((latest) => {
     assertExpectedSession(latest, session.id, expected, false);
@@ -166,9 +173,11 @@ async function startManagedSessionImpl(
       || (session.forkOrigin && (session.piSessionId !== current.piSessionId || session.sessionFile !== current.sessionFile))) {
       throw new Error("Session changed while starting; retry");
     }
-    if (sameWorkspaceIdentity(current, prepared) && current.workspaceCwd === prepared.workspaceCwd) return latest;
+    const conversation = !current.sessionFile && current.piSessionId === session.piSessionId ? unrecorded : undefined;
+    if (!conversation && sameWorkspaceIdentity(current, prepared) && current.workspaceCwd === prepared.workspaceCwd) return latest;
     return upsertSession(latest, {
       ...current,
+      ...conversation,
       cwd: prepared.cwd,
       additionalCwds: prepared.additionalCwds,
       workspaceCwd: prepared.workspaceCwd,
@@ -177,14 +186,15 @@ async function startManagedSessionImpl(
   });
   session = targetSession(committed, session.id, expected);
   // New conversations start unnamed in Pi so producers can name them; the Hub title stays a local fallback.
-  // A guarded fresh start never resumes: a late heartbeat may have written the old conversation file back to the row.
+  // A fresh start never resumes: a late heartbeat may have written the old conversation file back to the row.
   const piArgs = buildPiArgs({ extensionPath: extensionPath(), sessionFile: fresh ? undefined : session.sessionFile });
   const worktreeGuidance = renderWorktreeGuidance(session);
   const prelude = await effectiveSessionPrelude();
   // Last check before the launch: a row deleted or replaced since the stop gets no Pi.
   if (expected || session.forkOrigin) {
     const latest = await loadRegistry();
-    assertExpectedSession(latest, session.id, expected ?? session, false);
+    // `session` passed the `expected` check in the write above, which may also have recorded its conversation.
+    assertExpectedSession(latest, session.id, session, false);
     if (session.forkOrigin) {
       const current = targetSession(latest, session.id, session);
       if (current.pendingFork || current.sessionFile !== session.sessionFile || !sameWorkspaceIdentity(current, session)) throw new SessionTargetChanged(SESSION_CHANGED);
@@ -273,7 +283,7 @@ async function restartManagedSessionFreshImpl(id: string, expected?: ExpectedSes
     };
   });
   // The conversation is cleared on purpose: the start checks for that cleared row, not the old Pi id.
-  await startManagedSessionImpl(id, ensureMultiRepoWorkspace, expected && { piSessionId: undefined }, Boolean(expected));
+  await startManagedSessionImpl(id, ensureMultiRepoWorkspace, expected && { piSessionId: undefined }, true);
 }
 
 function assertNotPending(session: ManagedSession): void {

@@ -386,6 +386,43 @@ test("Restart kills a kept exited pane before it launches the same conversation"
   }
 });
 
+test("start and restart resume the conversation only Pi's heartbeat has recorded; a fresh restart does not", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-restart-unrecorded-"));
+  const log = join(root, "tmux.log");
+  const alive = join(root, "alive");
+  const bin = await fakeBin(root, { tmux: aliveTmux(log, alive) });
+  const restore = overrideEnv({ PI_AGENT_HUB_DIR: root, PATH: pathWith(bin) });
+  const file = join(root, "saved.jsonl");
+  const launch = async (action: (id: string) => Promise<void>, row: Partial<ManagedSession> = {}) => {
+    await updateRegistry(() => ({ version: 1, sessions: [session(row)] }));
+    await mkdir(join(root, "heartbeats"), { recursive: true });
+    await writeFile(heartbeatPath("source-session"), JSON.stringify({ managedSessionId: "source-session", cwd: "/tmp", state: "shutdown", stateSince: 1, updatedAt: 1, piSessionId: "pi-1", piSessionFile: file }), "utf8");
+    await rm(alive, { force: true });
+    await writeFile(log, "", "utf8");
+    await action("source-session");
+    const launched = (await readFile(log, "utf8")).split("\n").find((line) => line.startsWith("new-session"));
+    assert.ok(launched);
+    return launched.includes("saved.jsonl");
+  };
+  try {
+    assert.equal(await launch(restartManagedSession), false, "Pi has not saved the conversation yet");
+    assert.equal((await loadRegistry()).sessions[0]!.piSessionId, undefined);
+    await writeFile(file, "{}\n", "utf8");
+    assert.equal(await launch(restartManagedSession), true);
+    const saved = (await loadRegistry()).sessions[0]!;
+    assert.deepEqual([saved.sessionFile, saved.piSessionId], [file, "pi-1"]);
+    assert.equal(await launch(startManagedSession), true);
+    assert.equal(await launch((id) => restartManagedSession(id, { piSessionId: undefined })), true, "the web's guarded restart");
+    assert.equal(await launch((id) => restartManagedSessionFresh(id, { piSessionId: undefined })), false);
+    assert.equal(await launch(restartManagedSessionFresh), false);
+    assert.equal(await launch(startManagedSession, { rejectedWorktreePiSessionId: "pi-1" }), false, "a conversation left by a fresh restart stays left");
+    assert.equal(await launch(startManagedSession, { piSessionId: "pi-2" }), false, "another conversation's file is not this row's");
+  } finally {
+    restore();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("restartManagedSessionFresh clears saved Pi state and starts a new tmux session", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-restart-fresh-"));
   const log = join(root, "tmux.log");

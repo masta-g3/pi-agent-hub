@@ -109,6 +109,7 @@ Use this section while developing. Move entries into a versioned section before 
 
 ### Fixed
 
+- `pi-hub restart`, and `stop` then `start`, resume the conversation of a session that ran without a dashboard or the web app, instead of starting a new one.
 - `pi-hub explain` with the ID of a subagent or an older archived session explains that session, not the first one in the list.
 - Keep the text of an answer in the web app when its question closes before you send it: it stays above the reply box with **Copy** and **Clear**, and is never sent by itself.
 - Keep answers, notes and replies you typed in the dashboard when their question closes or Pi reloads, stops or starts another conversation. They stay on the card as `KEPT`, and `:` puts them in the reply box or clears them. A key typed as that happens no longer acts on the session list.
