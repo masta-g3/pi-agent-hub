@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { constants } from "node:fs";
 import { access, mkdir } from "node:fs/promises";
+import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import { cliTuiCommand, hasTmux, inspectSidebarReturnBinding, inspectSwitchReturnBinding } from "./core/tmux.js";
 import { configPath, effectiveMcpCatalogPath, effectiveSessionPrelude, effectiveSkillPoolDirs, loadSessionsConfig, setSessionPrelude, setWorktreeDefault, unsetSessionPrelude, unsetWorktreeDefault } from "./core/config.js";
@@ -13,6 +14,7 @@ import { dashboardEnv, openDashboard } from "./app/dashboard.js";
 import { deleteManagedSession } from "./app/delete-session.js";
 import { explainSession } from "./app/explain-session.js";
 import { addManagedSession, forkManagedSession, restartManagedSession, startManagedSession, stopManagedSession } from "./app/session-lifecycle.js";
+import { sendMessage } from "./app/send-message.js";
 import { inspectState } from "./app/state-doctor.js";
 import { DEFAULT_WEB_PORT } from "./web/port.js";
 
@@ -43,6 +45,9 @@ async function main() {
       return;
     case "explain":
       await explain(args[0]);
+      return;
+    case "send":
+      await send(args);
       return;
     case "add":
       await add(args);
@@ -84,6 +89,7 @@ Usage:
   ${CLI_COMMAND} tui          run TUI directly
   ${CLI_COMMAND} list
   ${CLI_COMMAND} explain <session-id-or-prefix>
+  ${CLI_COMMAND} send <session-id-or-prefix> [--steer|--queue] <message>   without a message, reads stdin
   ${CLI_COMMAND} add <cwd> [-g group] [--add-cwd path ...]
   ${CLI_COMMAND} start <session-id>
   ${CLI_COMMAND} stop <session-id>
@@ -132,6 +138,20 @@ async function list() {
 async function explain(query: string | undefined) {
   if (!query) throw new Error(`Usage: ${CLI_COMMAND} explain <session-id-or-prefix>`);
   console.log(await explainSession(query));
+}
+
+async function send(argv: string[]) {
+  const [query, ...rest] = argv;
+  const steer = rest.includes("--steer");
+  const queue = rest.includes("--queue");
+  const words = rest.filter((arg) => arg !== "--steer" && arg !== "--queue");
+  const usage = `Usage: ${CLI_COMMAND} send <session-id-or-prefix> [--steer|--queue] <message>\nQuote the message, or pass it on stdin.`;
+  // A lone unknown option is a typo, not a message.
+  if (!query || steer && queue || words.length > 1 || /^--\S+$/u.test(words[0] ?? "")) throw new Error(usage);
+  const message = words[0] ?? (process.stdin.isTTY ? "" : (await text(process.stdin)).trimEnd());
+  if (!message.trim()) throw new Error(usage);
+  await sendMessage(query, message, steer ? "steer" : queue ? "followUp" : "send");
+  console.log("accepted");
 }
 
 async function add(argv: string[]) {

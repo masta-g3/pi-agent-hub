@@ -96,6 +96,11 @@ export async function sessionPresence(name: string, exec: TmuxExec = realTmuxExe
   }
 }
 
+/** When tmux made the session, in whole seconds as milliseconds. */
+export async function sessionCreatedAt(name: string, exec: TmuxExec = realTmuxExec): Promise<number> {
+  return Number((await exec.exec("tmux", ["display-message", "-p", "-t", `=${name}:`, "#{session_created}"])).stdout) * 1000;
+}
+
 export async function sessionExists(name: string, exec: TmuxExec = realTmuxExec): Promise<boolean> {
   return await sessionPresence(name, exec) === "present";
 }

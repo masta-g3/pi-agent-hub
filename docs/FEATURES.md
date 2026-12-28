@@ -35,8 +35,8 @@ Pins and follow view are opt-in. Use `P` to keep a live session beside the list,
 | Task context | Fleet cards keep the task and request separate, with workflow position and selected-session actions. |
 | Card answers | `Tab` answers supported questions without opening Pi. |
 | Conversation | `c` shows read-only completed messages and question/answer history below the fleet. |
-| Explainable status | `i` or `pi-hub explain <id-or-prefix>` shows the evidence behind status and placement. |
-| Reply | `p` edits a reply on the card: Send while idle, or Steer/Queue while busy. `/` completes the agent's skills; workflow steps appear as chips. |
+| Explainable status | `i` or `pi-hub explain <id-or-prefix>` shows the evidence behind status and placement. The command also prints the agent's latest message. |
+| Reply | `p` edits a reply on the card: Send while idle, or Steer/Queue while busy. `pi-hub send <id-or-prefix> "message"` does the same from a script. `/` completes the agent's skills; workflow steps appear as chips. |
 | Next skill | `>` sends the next workflow step's skill once the current step is complete. |
 | Stop turn and Compact | **Stop turn** interrupts a working agent's turn and leaves Pi open; **Compact** sends `/compact` to an idle agent and shows when it ends. Both are in `:` and Help, with no key; **Stop turn** can also appear on a working parent's card. |
 | Web app | `pi-hub web` serves a web app for phone, tablet and desktop: answer, reply with skills, read the session summary, change model and effort, read and steer subagents, find actions, sessions and filters with `⌘K`, compact or reload, advance workflows, archive or backlog, resume or start sessions, and get notifications. Start or stop it from the dashboard's `:` palette; the header shows `web` while it runs. |

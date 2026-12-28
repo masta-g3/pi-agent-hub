@@ -1,15 +1,34 @@
+import { errorMessage } from "../core/atomic-json.js";
+import { shownMessage, type LastWords } from "../core/conversation.js";
+import type { InteractionTarget } from "../core/session-interaction.js";
+import { conversationText, plainTerminalText } from "../core/terminal-text.js";
 import { unfinishedTurn } from "../core/turn.js";
 import { loadRegistry } from "../core/registry.js";
 import { applyComputedStatus, computeStatus, isFreshHeartbeat } from "../core/status.js";
 import type { ManagedSession, RuntimeSession, SessionsRegistry, WorkflowModeDisplay } from "../core/types.js";
 import { buildRenderModel, type RenderSession } from "../tui/render-model.js";
 import { statusEvidenceFields, type StatusEvidenceField } from "../tui/status-evidence.js";
+import { interactionTarget, loadSessionInteractionState } from "./session-interaction.js";
 import { observeSessions, type SessionObservation } from "./session-observation.js";
 
 export interface ExplainSessionDeps {
   load?: () => Promise<SessionsRegistry>;
   observe?: (sessions: readonly ManagedSession[]) => Promise<Map<string, SessionObservation>>;
+  words?: (target: InteractionTarget) => Promise<LastWords>;
   now?: () => number;
+}
+
+/** The agent's latest message, read live from its bridge, under the labels the session card uses. */
+async function latestMessage(session: RuntimeSession, words: NonNullable<ExplainSessionDeps["words"]>): Promise<string | undefined> {
+  const target = interactionTarget(session);
+  if (!target) return;
+  try {
+    const state = await words(target);
+    const shown = shownMessage(state);
+    return shown && `${shown.earlier ? "EARLIER" : state.writing ? "SAID (still writing)" : "SAID"}  ${conversationText(shown.text)}`;
+  } catch (error) {
+    return `SAID  unavailable: ${plainTerminalText(errorMessage(error))}`;
+  }
 }
 
 export async function explainSession(query: string, deps: ExplainSessionDeps = {}): Promise<string> {
@@ -24,12 +43,13 @@ export async function explainSession(query: string, deps: ExplainSessionDeps = {
     expandedProjectParentIds: new Set(runtime.map((session) => session.id)), width: 120, now,
   }).selected;
   if (rendered?.id !== selected.id) throw new Error(`Session disappeared during inspection: ${selected.id}`);
-  return formatSessionExplanation(rendered, now);
+  const said = await latestMessage(runtime.find((session) => session.id === selected.id)!, deps.words ?? loadSessionInteractionState);
+  return [formatSessionExplanation(rendered, now), ...(said ? [said] : [])].join("\n");
 }
 
 export function resolveSessionId(sessions: readonly ManagedSession[], query: string): ManagedSession {
   const value = query.trim();
-  if (!value) throw new Error("Usage: pi-hub explain <session-id-or-prefix>");
+  if (!value) throw new Error("Session id is empty");
   const exact = sessions.find((session) => session.id === value);
   if (exact) return exact;
   const matches = sessions.filter((session) => session.id.startsWith(value));
@@ -70,11 +90,13 @@ function observedRuntimeSession(session: ManagedSession, observation: SessionObs
     : undefined;
   const workflow = activeMode && updated.workflow ? { ...updated.workflow, activeMode } : updated.workflow;
   const turnEnd = observation.presence === "present" && isFreshHeartbeat(observation.heartbeat, now) ? unfinishedTurn(observation.heartbeat.turn) : undefined;
+  const interaction = observation.presence === "present" && isFreshHeartbeat(observation.heartbeat, now) ? observation.heartbeat.interaction : undefined;
   const piName = isFreshHeartbeat(observation.heartbeat, now) ? observation.heartbeat.piSessionName?.trim() : undefined;
   return {
     ...updated,
     ...(piName ? { title: piName } : {}),
     ...(context ? { context } : {}),
+    ...(interaction ? { interaction } : {}),
     ...(turnEnd ? { turnEnd } : {}),
     workflow,
     statusEvidence: computed.evidence,

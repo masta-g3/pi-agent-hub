@@ -163,6 +163,7 @@ pi-hub tui          # run directly in the current terminal
 pi-hub doctor
 pi-hub list
 pi-hub explain <session-id-or-unique-prefix>
+pi-hub send <session-id-or-unique-prefix> "Read TASK.md and start"
 pi-hub add . -g default
 pi-hub add ./api --add-cwd ../web --add-cwd ../shared
 pi-hub start|stop|restart|delete <session-id>
@@ -176,7 +177,17 @@ pi-hub config set worktree-default true|false
 pi-hub config unset worktree-default
 ```
 
-`explain` shows why a session has its status and section. It changes nothing.
+`explain` shows why a session has its status and section, then the agent's latest message (up to 2,000 characters). It changes nothing.
+
+`send` gives a session one message, as Reply does, and prints `accepted` once Pi takes it. It waits up to 30 seconds for a session that is still starting, so a script can start one with a task:
+
+```bash
+id=$(pi-hub add . -g default)
+pi-hub send "$id" < TASK.md
+pi-hub send "$id" --queue "Then run the tests"
+```
+
+While the agent works, choose `--steer` to send now or `--queue` to send when it finishes. An unsent draft in Pi stays as it is. A message sent from inside a Hub session starts with a line naming that session, and cannot be a Pi command such as `/reload`. For agents that ask each other questions and wait for answers, use an extension such as [pi-intercom](https://github.com/nicobailon/pi-intercom).
 
 `web` serves the [web app](#web-app) on localhost.
 

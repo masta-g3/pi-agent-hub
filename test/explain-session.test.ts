@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { explainSession, resolveSessionId } from "../src/app/explain-session.js";
 import type { Heartbeat, ManagedSession, SessionsRegistry } from "../src/core/types.js";
+import type { LastWords } from "../src/core/conversation.js";
 import type { SessionObservation } from "../src/app/session-observation.js";
 import { managedSession } from "./helpers.js";
 
@@ -130,4 +131,20 @@ test("the explanation places a failed turn in Health, as the dashboard and the w
   });
   assert.match(await explain({ kind: "failed", reason: "Overloaded" }), /waiting · HEALTH · .*last turn failed/);
   assert.doesNotMatch(await explain({ kind: "open" }), /HEALTH/);
+});
+
+test("the explanation ends with the agent's latest message, whole and without terminal commands", async () => {
+  const now = 100_000;
+  const item = session("said");
+  const explain = (words: () => Promise<LastWords>, interaction: Heartbeat["interaction"] = { version: 1, instanceId: "one" }) => explainSession("said", {
+    load: async () => ({ version: 1, sessions: [item] }),
+    observe: async () => new Map([[item.id, { tmuxSession: item.tmuxSession, observedUpdatedAt: item.updatedAt, presence: "present" as const,
+      heartbeat: { managedSessionId: item.id, piSessionId: "pi", cwd: item.cwd, state: "waiting" as const, stateSince: now, updatedAt: now, interaction } }]]),
+    words, now: () => now,
+  });
+  assert.match(await explain(async () => ({ lastMessage: "Three wins:\n\x1b[31m- cache" })), /\nSAID {2}Three wins:\n- cache$/);
+  assert.match(await explain(async () => ({ lastMessage: "Thr", writing: true })), /\nSAID \(still writing\) {2}Thr$/);
+  assert.match(await explain(async () => ({ previousMessage: { text: "Old" } })), /\nEARLIER {2}Old$/);
+  assert.match(await explain(async () => { throw new Error("Session interaction timed out"); }), /\nSAID {2}unavailable: Session interaction timed out$/);
+  assert.doesNotMatch(await explain(async () => ({})), /SAID/);
 });
