@@ -8118,7 +8118,7 @@ check("a subagent's failed read keeps its page, its reply box and what is typed;
   writableKids();
   await open(page, "/#/s/a/a/k1");
   say("k1", "assistant", "And in list.ts.");
-  await page.locator(".helper-page").getByText("latest of 2").waitFor();
+  await page.locator(".helper-page").getByText("1 earlier message").waitFor();
   await page.locator(".helper-page .earlier-key").click();
   await page.locator(".earlier-said", { hasText: "I look in k1." }).waitFor();
   await reply(page).fill("half a thought");
@@ -18814,7 +18814,7 @@ check("preview: a running call reads at a glance, and its key opens the whole te
 /** The ordinary overview's labels, top to bottom. */
 const factLabels = (page) => page.locator(".preview-facts > .card-field > .card-label").allInnerTexts();
 const agentOf = (page) => page.locator(".agent-said");
-const metaOf = (page) => page.locator(".agent-said > .said-meta").allInnerTexts();
+const metaOf = (page) => page.locator(".agent-said > .said-head").allInnerTexts().then((all) => all.map((text) => text.replace(/\s+/gu, " ").trim()));
 const earlierKey = (page) => page.locator(".earlier-key");
 const earlierTexts = (page) => page.locator(".earlier-said .preview-said .md").allInnerTexts().then((all) => all.map((text) => text.trim()));
 const MIN = 60_000;
@@ -18841,8 +18841,8 @@ check("overview: goal, you, the agent, now and what waits read in the order they
     await earlierKey(page).waitFor();
     assert.deepEqual(await factLabels(page), ["Goal", "You", "Agent", "Now", "Queued"]);
     assert.deepEqual((await factOf(page, "You").innerText()).split("\n").filter(Boolean), ["5m ago", "can you fix the queue too?"]);
-    assert.deepEqual(await metaOf(page), ["1m ago · latest of 4"]);
-    assert.equal(await earlierKey(page).innerText(), "3 earlier");
+    assert.deepEqual(await metaOf(page), ["1m ago · 3 earlier messages"]);
+    assert.equal(await earlierKey(page).innerText(), "3 earlier messages");
     assert.match((await factOf(page, "Now").innerText()).replace(/\s+/gu, " "), /^Running npm test 1\ds Step 2 of 3: Execute$/u);
     assert.equal(await page.locator(".preview-body > :is(.preview-goal, .preview-said, .preview-copy)").count(), 0, "nothing without a name");
     const place = await page.evaluate(() => ({ now: document.querySelector(".run-line").getBoundingClientRect().bottom, dock: document.querySelector(".preview-dock").getBoundingClientRect().top, wide: document.documentElement.scrollWidth <= innerWidth }));
@@ -19016,7 +19016,7 @@ check("in a narrow window with a mouse, a press beside the reply box takes the f
   await p.locator(".said-key").click();
   assert.equal(await p.locator(".said-key").innerText(), "Show less");
   await p.keyboard.press("Enter");
-  await assertSoon(async () => assert.equal(await p.locator(".said-key").innerText(), "Show all"));
+  await assertSoon(async () => assert.equal(await p.locator(".said-key").innerText(), "Show full message"));
   assert.deepEqual(sends(), [], "Enter acts on the key, never on the draft");
   // The first press on text leaves the box and brings the status line back; a drag then selects.
   await reply(p).focus();
@@ -19139,29 +19139,32 @@ for (const width of [390, 1440]) check(`overview: the earlier messages open in p
   await open(p, "/#/preview/a");
   await earlierKey(p).waitFor();
   const reads = world.reads.length;
-  // By keyboard: the key keeps focus as it moves above the list.
+  // By keyboard: the key keeps focus and its place.
   await earlierKey(p).focus();
+  const keyTop = () => earlierKey(p).evaluate((el) => el.getBoundingClientRect().top);
+  const keyWas = await keyTop();
   await p.keyboard.press("Enter");
   await assertSoon(async () => assert.deepEqual(await earlierTexts(p), ["Note 1 about the queue.", "Note 2 about the queue.", "Note 3 about the queue."]));
   assert.deepEqual(await p.locator(".earlier-said .said-meta").allInnerTexts(), ["4m ago", "4m ago", "4m ago"]);
   assert.equal(world.reads.length, reads + 1, "one read, and none while it stays open");
-  assert.equal(await earlierKey(p).innerText(), "3 earlier · Show fewer");
+  assert.equal(await earlierKey(p).innerText(), "Hide 3 earlier messages");
+  assert.ok(Math.abs(await keyTop() - keyWas) <= 1, "the key stays where it was pressed");
+  assert.equal(await agentOf(p).locator("> .said-meta").innerText(), "1m ago · latest");
   assert.equal(await earlierKey(p).evaluate((el) => el === document.activeElement && el.getAttribute("aria-expanded")), "true");
   assert.equal(await p.getByRole("button", { name: "Show older" }).count(), 0);
   // A message being written is the latest; once recorded it is not counted again, and the one before it joins the list.
   world.writing.set("a", { role: "assistant", timestamp: 77, content: [{ type: "text", text: "Checking the pho" }] });
-  await assertSoon(async () => assert.match((await metaOf(p))[0], /latest of 5$/u));
+  await assertSoon(async () => assert.equal((await metaOf(p))[0], "Hide 4 earlier messages"));
   await assertSoon(async () => assert.equal((await earlierTexts(p)).at(-1), "Found it. The list was cut at two."));
   const done = say("a", "assistant", "Checking the phone layout.");
   done.message.timestamp = 77;
   await agentOf(p).locator("> .preview-said", { hasText: "Checking the phone layout." }).waitFor();
-  assert.match((await metaOf(p))[0], /latest of 5$/u);
   assert.equal((await earlierTexts(p)).length, 4);
-  assert.equal(await earlierKey(p).evaluate((el) => el === document.activeElement && el.textContent), "4 earlier · Show fewer", "the key keeps focus as the count grows");
+  assert.equal(await earlierKey(p).evaluate((el) => el === document.activeElement && el.textContent), "Hide 4 earlier messages", "the key keeps focus as the count grows");
   assert.equal(await p.evaluate(() => location.hash), "#/preview/a", "nothing jumps to the conversation");
   await earlierKey(p).click();
   assert.equal(await p.locator(".earlier-said").count(), 0);
-  assert.equal(await earlierKey(p).innerText(), "4 earlier");
+  assert.equal(await earlierKey(p).innerText(), "4 earlier messages");
   await earlierKey(p).click();
   await assertSoon(async () => assert.equal((await earlierTexts(p)).length, 4));
   // Another branch closes it.
@@ -19171,7 +19174,7 @@ for (const width of [390, 1440]) check(`overview: the earlier messages open in p
   say("a", "user", "Another branch");
   work("a", "Branch one.");
   work("a", "Branch two.");
-  await assertSoon(async () => assert.equal(await earlierKey(p).innerText(), "1 earlier"));
+  await assertSoon(async () => assert.equal(await earlierKey(p).innerText(), "1 earlier message"));
   assert.equal(await p.locator(".earlier-said").count(), 0);
   assert.equal(JSON.stringify(await p.evaluate(() => ({ ...localStorage, ...sessionStorage }))).includes("Branch one"), false, "never stored");
 }));
@@ -19262,7 +19265,7 @@ check("preview: a working agent's message is open and cut to about four lines; i
     const text = page.locator(".preview-said .md");
     const lines = () => text.evaluate((el) => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight));
     assert.ok(await lines() <= 4.6, `about four lines at ${width}: ${await lines()}`);
-    assert.deepEqual([await key.innerText(), await key.getAttribute("aria-expanded")], ["Show all", "false"]);
+    assert.deepEqual([await key.innerText(), await key.getAttribute("aria-expanded")], ["Show full message", "false"]);
     await key.click();
     assert.ok(await lines() > 20);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "wide code and tables scroll inside themselves");

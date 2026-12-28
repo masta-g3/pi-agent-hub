@@ -6856,7 +6856,7 @@ function saidSection(memo, label = "Latest message") {
     const cut = root.hubCut && !memo.said;
     text.classList.toggle("short", Boolean(cut));
     key.hidden = !root.hubCut || !memo.said && text.scrollHeight <= text.clientHeight + 1;
-    key.textContent = memo.said ? "Show less" : "Show all";
+    key.textContent = memo.said ? "Show less" : "Show full message";
     key.setAttribute("aria-expanded", String(Boolean(memo.said)));
   };
   // A link past the cut is never focused out of sight.
@@ -6921,35 +6921,36 @@ async function readEarlier(session, memo, words, older = false) {
   }
 }
 
-/** Open or fold them. The key moves from under the message to above the list, and takes keyboard focus with it. */
+/** Open or fold them. */
 function toggleEarlier(session, memo, words) {
-  const focused = document.activeElement?.matches(".earlier-key");
   const { branchId, user } = words.turn;
   const earlier = memo.earlier ??= { chat: newTranscript(), turn: { branchId, user }, said: new Map() };
   earlier.open = !earlier.open;
   if (earlier.open) void readEarlier(session, memo, words); else render(false);
-  if (focused) document.querySelector(".preview-body .earlier-key")?.focus();
 }
 
-/** Agent: when it spoke, its latest message, and how many it wrote since yours, which open above it, oldest first. */
+/** Agent: when it spoke with the key to what it wrote before that since yours, then its latest message. They open between the two, oldest first. */
 function syncAgent(root, session, memo, words, cut) {
   const count = words.turn ? words.turn.messages - 1 : 0;
   const earlier = count > 0 && memo.earlier?.open ? memo.earlier : undefined;
-  const key = () => h("button", { class: "fold-key earlier-key", type: "button", "aria-expanded": String(Boolean(earlier)), onpointerdown: (event) => event.preventDefault(),
-    onclick: () => toggleEarlier(session, memo, root.hubWords) });
+  const age = words.lastMessageAt !== undefined;
   // The keys outlive a poll: they act on the words shown when they are pressed.
   root.hubWords = words;
   sync(root, [
-    ["fewer", true, earlier && key],
+    ["head", true, (count > 0 || age) && (() => h("div", { class: "said-head" }))],
     ["earlier", true, earlier && (() => h("ul", { class: "earlier-said", "aria-label": "Earlier messages" }))],
-    ["meta", [words.lastMessageAt, count], (words.lastMessageAt !== undefined || count > 0) && (() => h("p", { class: "said-meta" }, words.lastMessageAt !== undefined && agoSpan(words.lastMessageAt),
-      count > 0 && `${words.lastMessageAt === undefined ? "" : " · "}latest of ${count + 1}`))],
+    ["meta", words.lastMessageAt, earlier && (() => h("p", { class: "said-meta" }, age && [agoSpan(words.lastMessageAt), " · "], "latest"))],
     ["said", true, () => saidSection(memo)],
-    ["more", true, count > 0 && !earlier && key],
   ]);
-  const toggle = root.querySelector(":scope > .earlier-key");
-  const label = `${count} earlier${earlier ? " · Show fewer" : ""}`;
+  const head = root.hubParts.get("head")?.el;
+  if (head) sync(head, [
+    ["age", [words.lastMessageAt, count > 0], age && !earlier && (() => h("p", { class: "said-meta" }, agoSpan(words.lastMessageAt), count > 0 && " ·"))],
+    ["key", true, count > 0 && (() => h("button", { class: "fold-key earlier-key", type: "button", onpointerdown: (event) => event.preventDefault(), onclick: () => toggleEarlier(session, memo, root.hubWords) }))],
+  ]);
+  const toggle = head?.querySelector(".earlier-key");
+  const label = `${earlier ? "Hide " : ""}${count} earlier message${count === 1 ? "" : "s"}`;
   if (toggle && toggle.textContent !== label) toggle.textContent = label;
+  toggle?.setAttribute("aria-expanded", String(Boolean(earlier)));
   showSaid(root.hubParts.get("said").el, words.lastMessage, Boolean(words.writing), cut);
   if (!earlier) return;
   const { loading, error, older } = earlier;
@@ -6975,8 +6976,8 @@ function previewPlace(body, header) {
   const pane = body.closest(".board-pane");
   const focus = document.activeElement;
   const box = focus?.getBoundingClientRect();
-  // Not a key under a message, which its growing text pushes down, nor a control scrolled out of view.
-  const held = body.contains(focus) && focus !== body && !focus.matches(".said-key, .earlier-key[aria-expanded=false]") && box.bottom > header.getBoundingClientRect().bottom && box.top < innerHeight;
+  // Not the key under a message, which its growing text pushes down, nor a control scrolled out of view.
+  const held = body.contains(focus) && focus !== body && !focus.matches(".said-key") && box.bottom > header.getBoundingClientRect().bottom && box.top < innerHeight;
   // The smallest part: of the agent's words its message, and of the earlier ones the one being read.
   const parts = (el) => el.matches(".preview-facts, .agent-said, .earlier-said") ? [...el.children].flatMap(parts) : el.querySelector(":scope > .card-value > .agent-said") ? parts(el.querySelector(".agent-said")) : [el];
   const at = held ? focus
