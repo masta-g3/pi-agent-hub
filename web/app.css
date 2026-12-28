@@ -1313,7 +1313,33 @@ body.split .back { display: none; }
 /* These keys keep their 44px box and add one line. */
 .timeline .said-key { margin-block: calc((1lh - var(--tap)) / 2); }
 .tasks-key { align-self: flex-start; margin-block: calc((1lh - var(--tap)) / 2); padding: 0; font-size: var(--small); font-weight: 500; }
-.earlier-said { display: flex; flex-direction: column; gap: var(--s3); width: 100%; margin-bottom: var(--s2); }
+/* The agent's earlier messages: one line each, its age and title; a rule parts them from the latest one. */
+.earlier-said { width: 100%; padding-bottom: var(--s2); border-bottom: var(--hairline) solid var(--rule); }
+.earlier-row { display: grid; grid-template-columns: max-content minmax(0, 1fr); }
+.earlier-head {
+  display: flex; align-items: center; grid-column: 1 / -1; min-width: 0; min-height: var(--earlier-line); padding: 0; border: 0; background: none;
+  color: var(--text); font: var(--small)/var(--lh) var(--mono); text-align: left;
+}
+.earlier-said { --earlier-line: var(--tap); }
+.earlier-head > .log-age { flex: none; min-width: 4ch; color: var(--muted); font-size: inherit; font-variant-numeric: tabular-nums; }
+.earlier-mark { flex: none; width: 2ch; color: var(--accent); }
+.earlier-mark::before { content: "\25B8" / ""; }
+.open > .earlier-head > .earlier-mark::before { content: "\25BE" / ""; }
+.earlier-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Open, the message starts where its title was, and its key stays beside it down a long one. */
+.earlier-row.open > .earlier-head { grid-column: 1; align-self: start; position: sticky; top: var(--band-h); padding-right: var(--s1); }
+.open > .earlier-head > .earlier-title { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+.earlier-row > .md { grid-column: 2; min-width: 0; margin-bottom: var(--s3); padding: calc((var(--earlier-line) - 1lh) / 2) 0 0 var(--s3); border-left: var(--hairline) solid var(--line); font-size: var(--t-prose); }
+.earlier-older { min-height: var(--earlier-line); padding: 0; font-size: var(--small); font-weight: 500; }
+.earlier-older[aria-disabled=true] { color: var(--muted); cursor: default; }
+@container stage (width < 38rem) {
+  .earlier-row.open > .earlier-head { grid-column: 1 / -1; background: var(--paper); }
+  .earlier-row > .md { grid-column: 1 / -1; padding-top: 0; }
+}
+@media (hover: hover) and (pointer: fine) {
+  .earlier-said { --earlier-line: 28px; }
+  .earlier-head:hover .earlier-title { color: var(--accent); }
+}
 .said-head { display: flex; flex-wrap: wrap; align-items: center; column-gap: 1ch; }
 /* A 44px key that adds one line. */
 .said-head > .earlier-key { margin-block: calc((1lh - var(--tap)) / 2); }

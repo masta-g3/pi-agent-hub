@@ -210,6 +210,8 @@ test("serves the page with a strict content security policy and rejects foreign 
     assert.equal(shared.status, 200);
     assert.match(shared.headers.get("content-type") ?? "", /^text\/javascript/u);
     assert.match(await shared.text(), /export function acceptPage/u);
+    const earlier = await fetch(`${h.base}/earlier.js`);
+    assert.match(await earlier.text(), /export function messageTitle/u);
     // So is the prompt parser, which the bridge also uses for the overview's prompt line.
     const parser = await fetch(`${h.base}/prompt.js`);
     assert.equal(parser.status, 200);

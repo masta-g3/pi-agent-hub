@@ -3762,3 +3762,13 @@
   created_at: '2026-12-27'
   plan_file: agent-work/history/20261227_shared-preview-001_shared_preview.md
   completed_at: '2026-12-27'
+- id: earlier-rows-001
+  status: done
+  title: Earlier messages
+  subtitle: Skim earlier agent messages as rows
+  description: User skims an agent's earlier messages as rows, on the web and in the
+    terminal.
+  priority: 1
+  created_at: '2026-12-27'
+  plan_file: agent-work/history/20261227_earlier-rows-001_earlier_messages.md
+  completed_at: '2026-12-27'

@@ -367,9 +367,13 @@ test("workspace selection keeps guidance exceptional and aligns the primary acti
   }
 });
 
-test("configured shortcuts cannot claim any built-in catalog key", () => {
+test("configured shortcuts cannot claim a built-in catalog key, except E, which yields", () => {
   const selected = session("keys", { status: "idle" });
   const keys = new Set(buildDashboardCommands({ sessions: [selected], selectedId: selected.id }).flatMap((command) => command.bindings.map((binding) => binding.key)));
+  assert.ok(keys.delete("E"));
+  const [shortcut] = validateDashboardShortcuts([{ key: "E", send: "x" }]);
+  const taken = buildDashboardCommands({ sessions: [selected], selectedId: selected.id, configuredShortcuts: [shortcut!] }).filter((command) => command.bindings.some((binding) => binding.key === "E"));
+  assert.deepEqual(taken.map((command) => command.action), ["shortcut"]);
   for (const key of keys) assert.throws(() => validateDashboardShortcuts([{ key, send: "x" }]), /conflicts/, key);
 });
 

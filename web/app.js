@@ -1,5 +1,6 @@
 // Web app for pi-agent-hub. Producer text only ever reaches the page through text nodes.
 import { acceptPage, callParts, callResult, clearTranscript, newTranscript, runSummary, shownItems, sizeLabel, toolCount, hunkLabel, otherChanges, groupSummary, partsSummary, runParts, runningLabel } from "/transcript.js";
+import { earlierLabel, earlierRows, messageTitle, newEarlier, readEarlier, sameTurn, showNewest } from "/earlier.js";
 import { editRefusal, settleSent, settleWaiting, storedEdit, waitingTurns } from "/chat.js";
 import { editablePrompt, promptHistory, promptLabel, readBack, QUEUED_SENT, queuedLabel, queuedLines, queuedRest, repeatsText, splitPrompt } from "/prompt.js";
 import { closeOpenMarks, diffNodes, renderMarkdown } from "/markdown.js";
@@ -3702,7 +3703,7 @@ function heldWords(body) {
     const box = el.getBoundingClientRect();
     if (box.bottom <= top || el.matches(".earlier, .more-lines, .cut")) continue;
     if (box.top >= window.innerHeight || seen.length > 40) break;
-    for (const block of el.querySelectorAll(".turn-body > *, .call-head, .call-part, .preview-copy > *, .card-field, .fold-key")) {
+    for (const block of el.querySelectorAll(".turn-body > *, .call-head, .call-part, .preview-copy > *, .card-field:not(:has(.earlier-said)), .fold-key, .earlier-head")) {
       const line = block.getBoundingClientRect();
       if (line.bottom > top && line.top < window.innerHeight) seen.push({ el: block, top: line.top });
     }
@@ -5318,7 +5319,7 @@ function syncHelper(root, session, data, chat, asks) {
   const answer = live ? undefined : result?.text !== undefined ? result : chat?.answer && { text: chat.answer.text, at: chat.answer.at, said: true };
   // Its bridge's words, with their time and count; an older one leaves the transcript's.
   const said = answer ? undefined : interaction?.lastMessage ? interaction : live ? wordsRead(chat) : undefined;
-  if (memo.earlier && !(said?.turn?.branchId === memo.earlier.turn.branchId && said.turn.user === memo.earlier.turn.user)) memo.earlier = undefined;
+  if (memo.earlier && !sameTurn(memo.earlier, said?.turn)) memo.earlier = undefined;
   // With its conversation open they stand there, where they will be recorded.
   const waiting = waitingField(session, interaction?.queued, memo, []);
   const running = card.running;
@@ -6967,24 +6968,10 @@ function showSaid(root, message, writing, cut) {
 const agoSpan = (at) => h("span", { class: "ago", "data-at": String(at) }, agoText(at));
 
 /**
- * The agent's messages of this turn before its latest one, as far as they are read: the conversation's own items after
- * your message, by id. A message still being written has none yet; once recorded it is known by its own time.
+ * Read them through the conversation's own pages, for this preview's body (`memo`) alone: an answer that comes after the
+ * turn changed finds `memo.earlier` replaced and is dropped.
  */
-function earlierMessages({ chat, turn }, { writing, lastMessageAt, turn: { latest } }) {
-  const from = chat.items.slice(chat.items.findIndex((item) => item.id === turn.user) + 1);
-  // A page can already hold your next message: what follows it is another turn's.
-  const next = from.findIndex((item) => item.role === "user");
-  const said = (next < 0 ? from : from.slice(0, next)).filter((item) => item.role === "assistant" && item.text.trim());
-  const end = said.findIndex((item) => writing ? item.started === lastMessageAt : item.id === latest);
-  return end < 0 ? said : said.slice(0, end);
-}
-const earlierLeft = ({ chat, turn }) => chat.before !== undefined && !chat.items.some((item) => item.id === turn.user);
-
-/**
- * Read them through the conversation's own pages: the newest page, or one more older page with `older`. Kept only with
- * this preview's body (`memo`); an answer that comes after the turn changed finds `memo.earlier` replaced and is dropped.
- */
-async function readEarlier(session, memo, words, older = false) {
+async function loadEarlierRows(session, memo, words, older = false) {
   const { earlier } = memo;
   if (earlier.loading) return;
   const { chat, turn } = earlier;
@@ -6992,21 +6979,15 @@ async function readEarlier(session, memo, words, older = false) {
   render(false);
   const expected = session.parentId ? new URLSearchParams(target(session)) : `expectedPi=${encodeURIComponent(session.piSessionId)}`;
   try {
-    if (!older) {
-      const { session: row, conversation, unavailable } = await getJson(`${apiOf(session)}?${expected}${chat.revision === undefined ? "" : `&since=${encodeURIComponent(`${chat.branchId}:${chat.revision}`)}`}`);
-      if (memo.earlier !== earlier) return;
-      if (!conversation) throw new Error(unavailable ?? "Session is not running");
-      if (row.piSessionId !== session.piSessionId || row.instanceId !== session.instanceId || conversation.branchId !== turn.branchId) throw new Error("The conversation changed");
-      if (!conversation.unchanged) acceptPage(chat, conversation);
-    }
-    // A page can hold tool calls alone, or only a newer turn: read on until this turn's latest is there and a message came
-    // before it, or your own is reached.
-    const { latest } = words.turn;
-    for (const had = older ? earlierMessages(earlier, words).length : 0; earlierLeft(earlier) && (earlierMessages(earlier, words).length <= had || latest && !chat.items.some((item) => item.id === latest));) {
-      const page = await getJson(`${apiOf(session)}/conversation?before=${encodeURIComponent(chat.before)}&branch=${encodeURIComponent(turn.branchId)}&${expected}`);
-      if (memo.earlier !== earlier) return;
-      acceptPage(chat, page, true);
-    }
+    await readEarlier(earlier, words, older, () => memo.earlier === earlier, {
+      newest: async () => {
+        const { session: row, conversation, unavailable } = await getJson(`${apiOf(session)}?${expected}${chat.revision === undefined ? "" : `&since=${encodeURIComponent(`${chat.branchId}:${chat.revision}`)}`}`);
+        if (!conversation) throw new Error(unavailable ?? "Session is not running");
+        if (row.piSessionId !== session.piSessionId || row.instanceId !== session.instanceId || conversation.branchId !== turn.branchId) throw new Error("The conversation changed");
+        return conversation.unchanged ? undefined : conversation;
+      },
+      before: (cursor) => getJson(`${apiOf(session)}/conversation?before=${encodeURIComponent(cursor)}&branch=${encodeURIComponent(turn.branchId)}&${expected}`),
+    });
   } catch (error) { earlier.error = `Could not load · ${error.message}`; }
   finally {
     earlier.loading = false;
@@ -7014,12 +6995,45 @@ async function readEarlier(session, memo, words, older = false) {
   }
 }
 
-/** Open or fold them. */
+/** Open or fold them; they open at the newest ones, each closed. */
 function toggleEarlier(session, memo, words) {
-  const { branchId, user } = words.turn;
-  const earlier = memo.earlier ??= { chat: newTranscript(), turn: { branchId, user }, said: new Map() };
+  const earlier = memo.earlier ??= newEarlier(words.turn);
   earlier.open = !earlier.open;
-  if (earlier.open) void readEarlier(session, memo, words); else render(false);
+  earlier.row = undefined;
+  showNewest(earlier, words);
+  if (earlier.open) void loadEarlierRows(session, memo, words); else render(false);
+}
+
+/** The pressed row stays under the pointer while one above it closes, as far as the page can scroll back; at its top the row moves up. */
+function keepRow(row, change) {
+  const pane = row.closest(".board-pane") ?? window;
+  const top = row.getBoundingClientRect().top;
+  // A subagent's conversation open below would follow its end instead.
+  const chat = childRoute() ? state.chat : undefined;
+  if (chat) { chat.following = false; chat.hold = { id: "call", y: window.scrollY, quiet: !chat.hold || chat.hold.quiet }; }
+  change();
+  // Twice: a page that became shorter than its scroll is moved by the browser only with the first.
+  for (let pass = 0; pass < 2; pass += 1) pane.scrollBy(0, row.getBoundingClientRect().top - top);
+  if (chat?.hold) chat.hold.y = window.scrollY;
+}
+
+/** One earlier message: its age and title on a line. Opened, its whole text stands where the title was. */
+function earlierRow(item, memo) {
+  const head = h("button", { class: "earlier-head", type: "button", onpointerdown: (event) => event.preventDefault(), onclick: () => {
+    const { earlier } = memo;
+    keepRow(head, () => { earlier.row = earlier.row === item.id ? undefined : item.id; render(false); });
+  } }, item.at !== undefined && h("span", { class: "log-age", "data-at": String(item.at) }, ageShort(item.at)), h("span", { class: "earlier-mark" }), h("span", { class: "earlier-title" }));
+  return h("li", { class: "earlier-row" }, head);
+}
+function showEarlierRow(li, { text }, open) {
+  const [head, body] = li.children;
+  if (li.hubTitled !== text) head.lastChild.textContent = messageTitle(li.hubTitled = text);
+  li.classList.toggle("open", open);
+  head.setAttribute("aria-expanded", String(open));
+  if (!open) { body?.remove(); return; }
+  const copy = body ?? h("div", { class: "preview-copy md" });
+  if (!body || li.hubText !== text) patchMarkdown(copy, li.hubText = text, false);
+  if (!body) li.append(copy);
 }
 
 /** Agent: when it spoke with the key to what it wrote before that since yours, then its latest message. They open between the two, oldest first. */
@@ -7041,27 +7055,33 @@ function syncAgent(root, session, memo, words, cut) {
     ["key", true, count > 0 && (() => h("button", { class: "fold-key earlier-key", type: "button", onpointerdown: (event) => event.preventDefault(), onclick: () => toggleEarlier(session, memo, root.hubWords) }))],
   ]);
   const toggle = head?.querySelector(".earlier-key");
-  const label = `${earlier ? "Hide " : ""}${count} earlier message${count === 1 ? "" : "s"}`;
+  const label = `${earlier ? "Hide " : ""}${earlierLabel(count)}`;
   if (toggle && toggle.textContent !== label) toggle.textContent = label;
   toggle?.setAttribute("aria-expanded", String(Boolean(earlier)));
   showSaid(root.hubParts.get("said").el, words.lastMessage, Boolean(words.writing), cut);
   if (!earlier) return;
-  const { loading, error, older } = earlier;
-  const items = earlierMessages(earlier, words);
+  const { loading, error } = earlier;
+  const { rows, older } = earlierRows(earlier, words);
   const list = root.hubParts.get("earlier").el;
-  const read = (more) => () => void readEarlier(session, memo, root.hubWords, more);
+  const read = (more) => () => void loadEarlierRows(session, memo, root.hubWords, more);
+  const onOlder = document.activeElement?.matches(".earlier-older") && list.contains(document.activeElement);
   sync(list, [
-    ["older", loading, items.length > 0 && earlierLeft(earlier) && (() => h("li", {}, h("button", { class: "link-btn", type: "button", disabled: loading, onclick: read(true) }, loading && older ? "Loading…" : "Show older")))],
-    ...items.map((item) => [`m:${item.id}`, true, () => {
-      if (!earlier.said.has(item.id)) earlier.said.set(item.id, {});
-      return h("li", {}, item.at !== undefined && h("p", { class: "said-meta" }, agoSpan(item.at)), saidSection(earlier.said.get(item.id), "Earlier message"));
-    }]),
-    ["state", error ?? "", error ? () => h("li", { class: "muted" }, error, " ", h("button", { class: "link-btn", type: "button", onclick: read(older) }, "Retry"))
-      : loading && !items.length && (() => h("li", { class: "muted" }, "Loading…"))],
+    ["older", true, older && (() => h("li", {}, h("button", { class: "link-btn earlier-older", type: "button", onclick: read(true) })))],
+    ...rows.map((item) => [`m:${item.id}`, true, () => earlierRow(item, memo)]),
+    ["state", error ?? "", error ? () => h("li", { class: "muted" }, error, " ", h("button", { class: "link-btn", type: "button", onclick: read(earlier.older) }, "Retry"))
+      : loading && !rows.length && (() => h("li", { class: "muted" }, "Loading…"))],
   ]);
-  for (const item of items) showSaid(list.hubParts.get(`m:${item.id}`).el.lastChild, item.text, false, true);
+  const more = list.querySelector(".earlier-older");
+  if (more) {
+    const said = loading && earlier.older ? "Loading…" : "Show older";
+    if (more.textContent !== said) more.textContent = said;
+    more.setAttribute("aria-disabled", String(Boolean(loading)));
+  }
+  for (const item of rows) showEarlierRow(list.hubParts.get(`m:${item.id}`).el, item, earlier.row === item.id);
+  // The last of them came: the key is gone, and the keyboard goes on from the first row.
+  if (onOlder && !more) list.querySelector(".earlier-head")?.focus({ preventScroll: true });
   // The message that was the latest joins the list.
-  if (!loading && !error && earlier.seen !== words.turn.messages) queueMicrotask(() => { if (memo.earlier === earlier) void readEarlier(session, memo, words); });
+  if (!loading && !error && earlier.seen !== words.turn.messages) queueMicrotask(() => { if (memo.earlier === earlier) void loadEarlierRows(session, memo, words); });
 }
 
 /** What the reader is at: the control in focus, else the first part below the header once they scrolled. */
@@ -7333,7 +7353,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   if (part("request")) sync(part("request"), [["next", [next, blocked], next && (() => nextSkillButton(session, next, blocked, true))], ...(request?.parts ?? [])]);
   if (part("quiet")) { const text = quietLine(session); if (part("quiet").textContent !== text) part("quiet").textContent = text; }
   // Another turn, branch or bridge never shows the messages read for this one.
-  if (memo.earlier && !(ordinary && message && words.turn?.branchId === memo.earlier.turn.branchId && words.turn.user === memo.earlier.turn.user)) memo.earlier = undefined;
+  if (memo.earlier && !(ordinary && message && sameTurn(memo.earlier, words.turn))) memo.earlier = undefined;
   if (part("facts")) {
     part("facts").classList.toggle("timeline", ordinary);
     sync(part("facts"), facts);

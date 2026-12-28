@@ -324,6 +324,7 @@ const STATIC_FILES: Record<string, { file: string; type: string; cache?: string 
   "/glyph-sets.js": { file: fileURLToPath(new URL("../core/glyph-sets.js", import.meta.url)), type: "text/javascript; charset=utf-8" },
   // Shared with the dashboard: the compiled module next to this compiled server, not a file in `web/`.
   "/transcript.js": { file: fileURLToPath(new URL("../core/transcript.js", import.meta.url)), type: "text/javascript; charset=utf-8" },
+  "/earlier.js": { file: fileURLToPath(new URL("../core/earlier.js", import.meta.url)), type: "text/javascript; charset=utf-8" },
   // The prompt parser, shared with the bridge that sends the overview's prompt line.
   "/prompt.js": { file: fileURLToPath(new URL("../core/prompt.js", import.meta.url)), type: "text/javascript; charset=utf-8" },
   // The image reply's limits and header reader, shared with the server and the bridge.

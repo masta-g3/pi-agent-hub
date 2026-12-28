@@ -71,7 +71,8 @@ export interface LaneArea { top: number; bottom: number; x: number; width: numbe
 
 export interface CardCommandHit { row: number; x: number; width: number; commandId: string }
 
-export interface PanelViewport { pageSize: number; maxOffset: number; fallback?: boolean }
+/** `offset` is where the body was drawn from, once `reveal` and the last row are taken into account. */
+export interface PanelViewport { pageSize: number; maxOffset: number; offset?: number; fallback?: boolean }
 
 export interface SessionsLayout {
   usageHit?: { row: number; x: number; width: number };
@@ -548,6 +549,10 @@ function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, r
     ...linesOf(blocks, "evidence"),
   ].map((line) => truncate(line, inner)) : [];
 
+  if (!head && panel) {
+    const rendered = renderFocusedPanel(renderSessionRow(session, width, plated, { repoMode: false, terminalWidth: model.width, childLast: lastChild(session, siblings!) }), panel, width, rows, plated, indent);
+    return card(rendered.lines.map((line) => ({ line, ...(rendered.fallback ? { commands: [{ x: 0, width: 16, commandId: `action:${session.id}:open` }] } : {}) })), rendered.panelViewport);
+  }
   if (!head) {
     // A subagent's card is its micro row with its fields under it, without a plate; its keys stay in view as it scrolls.
     const title = { line: renderSessionRow(session, width, plated, { repoMode: false, terminalWidth: model.width, childLast: lastChild(session, siblings!) }) };
@@ -562,7 +567,7 @@ function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, r
 
   // The card is a panel: its fields scroll between the identity rows and the keys. An open Answer or Reply
   // panel follows the fields, which give way from their end when the pane is short.
-  const context = panel?.kind === "diff" || panel?.kind === "site" || panel?.kind === "files" ? [] : [...body, ...details];
+  const context = panel?.kind && panel.kind !== "answer" && panel.kind !== "reply" ? [] : [...body, ...details];
   if (panel && context.length && model.height) {
     const own = renderFocusedPanel("", panel, width, undefined, plated, indent).lines.length;
     context.length = Math.min(context.length, Math.max(0, model.height - 3 - own - (head.metadata ? 1 : 0)));
@@ -1754,8 +1759,13 @@ function renderFocusedPanel(title: string, panel: NonNullable<RenderWorkspace["p
   const contentWidth = Math.max(1, width - indent.length);
   // Before the first hunk, `---` and `+++` name the file; from there each sign is a removed or added line.
   const firstHunk = panel.kind === "diff" ? panel.body.findIndex((line) => typeof line === "string" && line.startsWith("@@")) : -1;
-  const body = panel.body.flatMap((line, index) => {
+  const rows = panel.body.map((line, index): string[] => {
     if (typeof line !== "string") {
+      if ("markdown" in line) {
+        const room = Math.max(1, Math.min(PROSE_MEASURE, contentWidth - displayWidth(line.lead)));
+        const under = `${" ".repeat(Math.max(0, displayWidth(line.lead) - 2))}${styles.border(glyphs.vertical)} `;
+        return renderMarkdown(line.markdown, room, styles.theme, true).map((part, at) => `${indent}${at ? under : line.lead}${part}`);
+      }
       if ("siteLink" in line) {
         return wrapTextWithAnsi(line.siteLink, contentWidth).map(part => indent + styles.accent(hyperlink(part, line.siteLink)));
       }
@@ -1773,7 +1783,10 @@ function renderFocusedPanel(title: string, panel: NonNullable<RenderWorkspace["p
         : line.startsWith("+") ? styles.diffAdded : line.startsWith("-") ? styles.diffRemoved : styles.text;
       return wrapTextWithAnsi(line, contentWidth).map(part => indent + tone(part));
     }
-    if (panel.clipRows?.includes(index)) return [indent + truncate(line, contentWidth)];
+    if (panel.clipRows?.includes(index)) {
+      const row = truncate(line, contentWidth);
+      return [indent + (panel.focusRows?.includes(index) ? styles.option(pad(row, contentWidth)) : row)];
+    }
     const hangingIndent = Math.max(0, Math.min(contentWidth - 1, panel.hangingIndents?.[index] ?? 0));
     const prefix = hangingIndent ? sliceByColumn(line, 0, hangingIndent) : "";
     const text = hangingIndent ? sliceByColumn(line, hangingIndent, displayWidth(line)) : line;
@@ -1783,6 +1796,7 @@ function renderFocusedPanel(title: string, panel: NonNullable<RenderWorkspace["p
       .map((part, partIndex) => (partIndex ? " ".repeat(hangingIndent) : prefix) + part);
     return parts.map(part => indent + (panel.focusRows?.includes(index) ? styles.option(pad(part, contentWidth)) : part));
   });
+  const body = rows.flat();
   const keyLines = completeKeyLines(panel.keyLine, contentWidth, styles).map(line => indent + line);
   // A blank row sets the keys apart from the last option when the panel has rows to spare.
   const spare = maxRows === undefined || body.length + retained.length + keyLines.length + 2 + (panel.statusLine ? 1 : 0) <= maxRows;
@@ -1794,9 +1808,12 @@ function renderFocusedPanel(title: string, panel: NonNullable<RenderWorkspace["p
   const status = panel.statusLine && capacity > reserved + 1 ? [indent + styles.muted(truncate(plainAttentionText(panel.statusLine), contentWidth))] : [];
   const bodyCapacity = Math.max(0, capacity - reserved - status.length);
   const maxOffset = Math.max(0, body.length - bodyCapacity);
-  const offset = Math.max(0, Math.min(panel.offset, maxOffset));
+  const start = (index: number) => rows.slice(0, index).reduce((sum, part) => sum + part.length, 0);
+  // As little as brings the wanted rows into view; one taller than the pane is read from its start.
+  const wanted = panel.reveal ? Math.min(start(panel.reveal.from), Math.max(panel.offset, start(panel.reveal.to + 1) - bodyCapacity)) : panel.offset;
+  const offset = Math.max(0, Math.min(wanted, maxOffset));
   return { lines: [truncate(title, width), ...retainedLines, ...status, ...body.slice(offset, offset + bodyCapacity), ...keys],
-    panelViewport: { pageSize: Math.max(1, bodyCapacity), maxOffset }, fallback: false };
+    panelViewport: { pageSize: Math.max(1, bodyCapacity), maxOffset, offset }, fallback: false };
 }
 
 function actionWorkspaceBlocks(workspace: RenderWorkspace, width: number, now: number, styles: LayoutStyles, pinned = false, shownRecent = 0): WorkspaceBlock[] {
@@ -2441,7 +2458,7 @@ function sessionIdentity(session: RenderSession, width: number, styles: LayoutSt
 const FIELD_LABEL_WIDTH = 7;
 /** A field icon and its space lead the label, so the value column moves right with them. */
 const FIELD_ICON_WIDTH = icons ? 2 : 0;
-const FIELD_INDENT = " ".repeat(FIELD_ICON_WIDTH + FIELD_LABEL_WIDTH + 2);
+export const FIELD_INDENT = " ".repeat(FIELD_ICON_WIDTH + FIELD_LABEL_WIDTH + 2);
 
 function fieldIcon(label: string): string {
   return icons ? `${icons.fields[label] ?? icons.fieldDefault} ` : "";
@@ -2456,7 +2473,7 @@ function requestLabel(kind: NonNullable<RenderSession["attention"]>["kind"]): st
 }
 
 /** Producer labels can be wider than the column; they keep one space before the value instead of throwing. */
-function fieldLabel(label: string, tone: (text: string) => string): string {
+export function fieldLabel(label: string, tone: (text: string) => string): string {
   return `${tone(`${fieldIcon(label)}${label}`)}${" ".repeat(Math.max(1, FIELD_LABEL_WIDTH + 2 - displayWidth(label)))}`;
 }
 
@@ -2942,11 +2959,17 @@ const BLOCK_START = /^\s*(?:#{1,6}\s|[-*+]\s|\d+[.)]\s|>|\||```|~~~)|^ {4}|^[^\n
 
 /** The agent's message as AGENT: its age leads the first line, or takes its own over a heading, list, quote, table or code. */
 function messageLines(session: RenderSession, { text, at }: { text: string; at?: number }, width: number, styles: LayoutStyles, options: DetailFieldOptions, cap: number): FieldLine[] {
-  const room = options.open ? Infinity : options.room ?? Infinity;
-  if (room < 1) return [];
+  const all = options.open ? Infinity : options.room ?? Infinity;
+  if (all < 1) return [];
+  const before = options.replying ? "" : earlierNote(session);
+  const measure = Math.min(width, PROSE_MEASURE);
+  // The count has a row of its own; a message cut to one line ends with it where both can be read.
+  const single = !options.open && (cap === 1 || all === 1);
+  const beside = before && single && measure - displayWidth(before) - 2 >= TITLE_MIN * 2;
+  const above = before && !beside && all > 1 ? [styles.muted(before)] : [];
+  const room = all - above.length;
   const age = at === undefined ? "" : agoLabel(options.now - at);
   const lead = `${age} ${glyphs.pendingStep} `;
-  const measure = Math.min(width, PROSE_MEASURE);
   const drawn = (source: string) => renderMarkdown(source, measure, styles.theme, true)
     .filter((line, index, all) => stripAnsi(line).trim() || stripAnsi(all[index - 1] ?? "").trim())
     // Markdown pads its lines to the full width.
@@ -2962,12 +2985,13 @@ function messageLines(session: RenderSession, { text, at }: { text: string; at?:
   const isText = (line: string) => Boolean(stripAnsi(line).trim());
   // Paragraph breaks do not count towards the fold, and one line more than it is shown rather than counted.
   const total = said.filter(isText).length;
-  const all = options.open || said.length <= rows && (total <= cap || total === cap + 1 && cap > 1);
+  const whole = options.open || said.length <= rows && (total <= cap || total === cap + 1 && cap > 1);
   let shown = said;
-  if (!all && (rows < 2 || cap === 1)) {
+  if (beside && (whole ? displayWidth(said[0]!) + displayWidth(before) + 2 > measure : true) || !whole && (rows < 2 || cap === 1)) {
     const first = said[0]!;
-    shown = [`${displayWidth(first) < measure ? first : sliceByColumn(first, 0, measure - 1)}${styles.muted(glyphs.ellipsis)}`];
-  } else if (!all) {
+    const fits = measure - (beside ? displayWidth(before) + 2 : 0);
+    shown = [`${displayWidth(first) < fits ? first : sliceByColumn(first, 0, fits - 1)}${styles.muted(glyphs.ellipsis)}`];
+  } else if (!whole) {
     let texts = 0;
     const past = said.findIndex((line) => isText(line) && ++texts > cap);
     shown = said.slice(0, Math.min(past < 0 ? said.length : past, rows - 1));
@@ -2980,8 +3004,12 @@ function messageLines(session: RenderSession, { text, at }: { text: string; at?:
     if (session.writing && displayWidth(said.at(-1)!) < measure) shown = [...said.slice(0, -1), `${said.at(-1)}${styles.muted(glyphs.cursor)}`];
     if (options.open) shown = [...shown, styles.muted(`C Fold ${glyphs.pendingStep} c Conversation`)];
   }
-  return fieldLines("AGENT", styles.muted, [...ageRow, ...shown], [3]);
+  if (beside) shown = [twoColumn(shown[0]!, styles.muted(before), measure), ...shown.slice(1)];
+  return fieldLines("AGENT", styles.muted, [...above, ...ageRow, ...shown], [3]);
 }
+
+/** How many messages came before the latest one in this turn, with the key that lists them. */
+const earlierNote = ({ earlier }: RenderSession): string => earlier ? [`${earlier.count} earlier`, earlier.key].filter(Boolean).join(` ${glyphs.pendingStep} `) : "";
 
 /**
  * `head`: the request (READY/ASKS/BLOCKED), the receipt, ERROR or TURN, the ticket line or GOAL. `talk`: YOU and the
@@ -3035,7 +3063,9 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   const live = session.displayStatus === "running";
   const message = latest?.text !== lastOutcome && latest?.text !== request?.text ? latest : undefined;
   const cap = options.replying ? MESSAGE_LINES_WORKING : options.alone ? Infinity : live ? compact ? 1 : MESSAGE_LINES_WORKING : MESSAGE_LINES;
-  const said = message ? messageLines(session, message, valueWidth, styles, options, cap) : [];
+  // The request can say the same as the latest message, which then does not show; what came before it still counts.
+  const said = message ? messageLines(session, message, valueWidth, styles, options, cap)
+    : session.earlier && !options.replying ? fieldLines("AGENT", styles.muted, [styles.muted(earlierNote(session))], [3]) : [];
   const beside = [session.title, goal, session.ticketSubtitle, session.ticketDescription, request?.text, attention?.title, attention?.recommendation, question?.question, lastOutcome, lensOf(session)?.doing];
   const prompt = session.lastPrompt;
   const you: FieldLine[] = [];

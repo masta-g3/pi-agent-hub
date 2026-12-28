@@ -76,6 +76,7 @@ Hub works without the optional integrations. See [Configuration](CONFIG.md#optio
 | `?` | Show help and status legend |
 | `q` | Quit the dashboard |
 | `C` | Show or fold the whole message on the selected card (`AGENT`) and all of `KEPT`, also while the agent writes it |
+| `E` | List what the agent wrote before its latest message since yours: `↑` / `↓` choose, `Enter` reads one in place, `PgUp` / `PgDn` scroll, `Esc` goes back. Also on a live subagent. A shortcut you configured on `E` keeps the key; use `:` then |
 | `i` | Toggle Details in the selected card or pinned strip |
 | `↑↓` / `j` / `k` | Move selection |
 | `←` / `→` | Collapse / expand the selected subagent tree; `→` again shows its finished subagents |
@@ -337,7 +338,7 @@ The selected agent's card sits beside the list at 100+ columns and in a fixed st
 | `ERROR` | The runtime error, or why the last turn failed |
 | `GOAL` | The intended outcome when there is no ticket subtitle or description. Hidden while answering or replying |
 | `YOU` | Your latest prompt with its age, two lines at most, when the card has rows to spare |
-| `AGENT` | What the agent has said since your last message, with its age and its bold text kept, also the text so far of a message it is still writing, with a cursor after the last word. When you wrote last, the message from before yours, or the handoff you read before it, stands above `YOU`. `C` shows it whole or folds it, `c` opens the whole conversation |
+| `AGENT` | What the agent has said since your last message, with its age and its bold text kept, also the text so far of a message it is still writing, with a cursor after the last word. When you wrote last, the message from before yours, or the handoff you read before it, stands above `YOU`. `C` shows it whole or folds it, `c` opens the whole conversation. `15 earlier` counts the messages it wrote before this one since yours, and `E` lists them; a session with an older extension shows no count until `/reload` |
 | `WHERE` | Workflow position (`PL✓ EX◉ RV·`), the task meter and count, and any mode. Narrow windows drop the mode, meter and count in that order |
 | `FROM` | The session this one was forked from with [Fork from message](#fork-from-message) |
 | `EXECUTE`, `REVIEW`, … | The steps inside the current workflow step, under that step's name: `✓` done, `◉` underway with its count, `·` to come, and a diamond (`◇` waiting, `◈` underway, `◆` passed) for the check that ends the step. Execute shows the plan's phases. Review shows `audit`, `fix` with the settled findings, and `accept` when the plan has acceptance criteria. `pass N` follows the step underway. Narrow cards drop names before counts |

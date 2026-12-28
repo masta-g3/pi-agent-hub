@@ -99,6 +99,8 @@ export interface RenderSession {
   /** That conversation's last event as its live bridge gives it; see `lastEventAt()`. */
   eventAt?: number;
   messageExpanded?: boolean;
+  /** The agent's messages of this turn before its latest one, when its bridge counts them and there are any. */
+  earlier?: { count: number; key?: string };
   /** What you typed for a question or conversation that is gone; see `keptDrafts()` in the view. */
   kept?: readonly KeptText[];
   /** Where it will work, while nothing was said in it. */
@@ -214,9 +216,9 @@ export interface BoardHiddenCounts {
 }
 
 export interface RenderCardPanel {
-  kind?: "answer" | "reply" | "diff" | "site" | "files";
-  /** A `path` row stays one line: its start gives way, so the file name and the tail always show. */
-  body: (string | { value: string; cursor: number } | { siteLink: string } | { lead: string; path: string; tail: string })[];
+  kind?: "answer" | "reply" | "diff" | "site" | "files" | "earlier";
+  /** A `path` row stays one line: its start gives way, so the file name and the tail always show. `markdown` starts beside its `lead`. */
+  body: (string | { value: string; cursor: number } | { siteLink: string } | { lead: string; path: string; tail: string } | { lead: string; markdown: string })[];
   /** Body-row continuation indentation, applied by the shared panel wrapper. */
   hangingIndents?: number[];
   /** Body rows cut to the panel width instead of wrapping, such as one-line skill completions. */
@@ -228,6 +230,8 @@ export interface RenderCardPanel {
   /** Explicit newlines reserve separate local-key rows outside the scrollable body. */
   keyLine: string;
   offset: number;
+  /** Body rows to bring into view from `offset`, as their wrapped heights are known only where they are drawn. */
+  reveal?: { from: number; to: number };
   /** Action messages stay inside the focused surface, never over its local keys. */
   statusLine?: string;
 }
@@ -679,6 +683,7 @@ export interface BuildRenderModelInput {
   deliveryResults?: ReadonlyMap<string, string>;
   deliveryEmphasis?: ReadonlySet<string>;
   cardPanel?: RenderCardPanel;
+  selectedEarlier?: RenderSession["earlier"];
   grouping?: "project" | "stage";
   fleetGrouping?: "status" | "repo";
   now?: number;
@@ -771,6 +776,7 @@ export function buildRenderModel(input: BuildRenderModelInput): RenderModel {
       session.queued = session.kind === "subagent" ? undefined : input.selectedQueued;
       session.eventAt = session.kind === "subagent" ? undefined : input.selectedEventAt;
       session.messageExpanded = input.selectedMessageExpanded;
+      session.earlier = input.selectedEarlier;
       session.start = input.selectedStart;
       session.kept = input.selectedKept?.length ? input.selectedKept : undefined;
     }

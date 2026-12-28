@@ -78,6 +78,8 @@ export interface DashboardCommandCapabilities {
   answerQuestion?: boolean;
   evidence?: boolean;
   changedFiles?: boolean;
+  /** The selected agent's conversation can be read from here. */
+  earlierMessages?: boolean;
   copyPath?: boolean;
 }
 
@@ -100,6 +102,8 @@ export interface DashboardCommandInput {
   heldForkEdit?: boolean;
   /** Set while the selected session keeps typed text; names exactly that text, so a stale command never acts on another. */
   keptText?: string;
+  /** The selected agent's turn: what names it, or why no earlier message can be read. */
+  earlier?: { turn?: string; reason?: string };
   filter?: string;
   grouping?: "project" | "stage";
   fleetGrouping?: "status" | "repo";
@@ -135,6 +139,8 @@ interface ActionSpec {
   keys: string[];
   /** The command ID carries the Pi conversation and bridge instance, so a stale submission never reaches a restarted Pi. */
   bridgeBound?: boolean;
+  /** Its key is not reserved: a configured shortcut on it keeps it, and the action stays in the palette. */
+  yields?: true;
   available(session: RuntimeSession, input: DashboardCommandInput): Availability;
 }
 
@@ -208,6 +214,7 @@ const wakeAvailability = guards(notSubagent, (session) => session.deferred && ef
 const markReadAvailability = guards((session) => isUnread(session) ? undefined : "session has no unread attention", capable("acknowledge", "acknowledge unavailable"));
 const evidenceAvailability = guards((session) => handoffEvidence(session) ? undefined : "no actionable handoff evidence", capable("evidence", "evidence unavailable"));
 const changesAvailability = guards(notSubagent, capable("changedFiles", "changed files unavailable"));
+const earlierAvailability = guards(capable("earlierMessages", "conversation unavailable"), (_session, input) => input.earlier?.turn ? undefined : input.earlier?.reason ?? "no earlier messages in this turn");
 const copyPathAvailability = guards((session) => visibleAttention(session)?.artifact ? undefined : "no handoff evidence path", capable("copyPath", "clipboard unavailable"));
 const focusFollowAvailability = guards((session, input) => input.pinState?.following && isLive(session) ? undefined : "follow view is off",
   capable("focusFollow", "follow focus transport unavailable"));
@@ -269,6 +276,7 @@ const actionSpecs: ActionSpec[] = [
   { name: "size-decrease", label: "Size -", footerLabel: "Size", hint: "decrease the main pinned-pane split", keys: ["-"], available: resizeAvailability },
   { name: "info", label: "Details", hint: "show runtime and placement evidence", keys: ["i"], available: () => enabled() },
   { name: "message", label: "Full message", hint: "show or fold the agent's whole latest message in its card", keys: ["C"], available: mainAvailability },
+  { name: "earlier", label: "Earlier messages", hint: "list what the agent wrote before its latest message since yours, and read one in place", keys: ["E"], yields: true, available: earlierAvailability },
   { name: "evidence", label: "Evidence", hint: "inspect the exact evidence from this handoff", keys: ["V"], available: evidenceAvailability },
   // Keyless for the same reason as Later below.
   { name: "ticket-map", label: "View ticket map", hint: "inspect run tickets, problems and runners", keys: [], available: guards(notSubagent, session => declaredRun(session) ? undefined : "no ticket run") },
@@ -309,7 +317,7 @@ export interface DashboardHelpSection {
 export function dashboardHelpSections(shortcuts: readonly DashboardShortcut[] = []): DashboardHelpSection[] {
   const isFollowFocus = (spec: ActionSpec) => spec.name === "focus-follow";
   const isPin = (spec: ActionSpec) => spec.name === "pin" || spec.name === "close-pin" || spec.name.startsWith("slot-") || spec.name.startsWith("size-");
-  const reference = (spec: ActionSpec) => ({ label: spec.label, hint: spec.hint, displayKey: spec.keys[0] === undefined ? undefined : formatKey(spec.keys[0]) });
+  const reference = (spec: ActionSpec) => { const [key] = keysOf(spec, shortcuts); return { label: spec.label, hint: spec.hint, displayKey: key === undefined ? undefined : formatKey(key) }; };
   const views = viewCommands({ sessions: [], configuredShortcuts: shortcuts }).map(command => ({
     ...command, label: command.helpLabel ?? command.label, hint: command.helpHint ?? command.hint,
   }));
@@ -551,6 +559,8 @@ export function dashboardFooter(width: number, options: { coaching?: boolean; re
   return items.join(` ${glyphs.pendingStep} `);
 }
 
+const keysOf = (spec: ActionSpec, shortcuts: readonly DashboardShortcut[] = []) => spec.yields ? spec.keys.filter((key) => !shortcuts.some((shortcut) => shortcut.key === key)) : spec.keys;
+
 /** Card writes that share one exact-target receipt; a second one waits for the first to settle. */
 const BRIDGE_WRITES = new Set(["send", "put-kept", "stop-turn", "compact"]);
 
@@ -598,6 +608,7 @@ function actionCommand(spec: ActionSpec, session: RuntimeSession, input: Dashboa
   const requestSuffix = spec.name === "delete" && session.ended ? `:${session.ended.at}`
     : spec.name === "evidence" ? `:${evidence?.token ?? ""}`
     : spec.name === "put-kept" || spec.name === "clear-kept" ? `:${input.keptText}`
+    : spec.name === "earlier" ? `:${encodeURIComponent(input.earlier?.turn ?? "")}`
     : spec.name === "ticket-map" ? `:${encodeURIComponent(session.piSessionId ?? "")}`
     : spec.name === "copy-path" ? `:${encodeURIComponent(visibleAttention(session)?.requestId ?? "")}`
     // The exact conversation, request and snooze revision listed: a stale entry never defers or wakes a later one.
@@ -605,18 +616,19 @@ function actionCommand(spec: ActionSpec, session: RuntimeSession, input: Dashboa
     : links ? [session, ...(link ? [link] : [])].map((row) => `:${encodeURIComponent(row.id)}:${encodeURIComponent(row.piSessionId ?? "")}`).join("")
     // Bridge-bound IDs keep a stale palette or card submission from reaching a restarted Pi under the same row.
     : spec.bridgeBound ? `:${encodeURIComponent(session.piSessionId ?? "")}:${encodeURIComponent(session.interaction?.instanceId ?? "")}` : "";
+  const keys = keysOf(spec, input.configuredShortcuts);
   return makeCommand({
     id: `action:${session.id}:${spec.name}${requestSuffix}`,
     group: "actions",
     label,
     hint,
     // While following a live row, Enter belongs to focus-follow; Open stays a palette/workspace action.
-    ...(spec.name === "open" && input.pinState?.following && isLive(session) ? { bindings: [] } : { displayKey: spec.keys[0], bindings: spec.keys.map((key) => ({ key })) }),
+    ...(spec.name === "open" && input.pinState?.following && isLive(session) ? { bindings: [] } : { displayKey: keys[0], bindings: keys.map((key) => ({ key })) }),
     targetSessionId: session.id,
     action: spec.name,
     enabled: availability.enabled,
     disabledReason: availability.reason,
-    searchText: `${spec.keys.join(" ")} ${label} ${hint}`,
+    searchText: `${keys.join(" ")} ${label} ${hint}`,
   });
 }
 

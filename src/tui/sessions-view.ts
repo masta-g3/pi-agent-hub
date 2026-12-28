@@ -10,7 +10,8 @@ import { createUsageView, handleUsageInput, renderUsageView } from "./usage-view
 import { mergeUsageSnapshots } from "../core/usage.js";
 import { failedTurn } from "../core/turn.js";
 import { ConversationReader, inGlyphs, type LiveNow, renderConversationPane, SelectedInteractionObserver } from "./conversation.js";
-import { BRANCH_GONE, conversationToken } from "../core/conversation.js";
+import { BRANCH_GONE, conversationToken, type ConversationRead } from "../core/conversation.js";
+import { earlierCount, readEarlier, sameTurn, type TurnWords } from "../core/earlier.js";
 import { callWords, SHELL_COMMAND } from "../core/tool-action.js";
 import { ageLabel } from "./age.js";
 import { isFinalAnswer, type HelperResult } from "../app/helper-result.js";
@@ -40,10 +41,11 @@ import {
   type CommandPaletteState,
 } from "./command-palette-dialog.js";
 import { isUnread, visibleAttention } from "../core/unread.js";
-import { alwaysExpanded, buildDashboardProjection, COCKPIT_ROW_LABELS, buildRenderModel, needsYouOwners, type AttentionAnnouncement, type CockpitTier, type DashboardProjection, type FilterDisclosure, type RenderCardPanel } from "./render-model.js";
+import { alwaysExpanded, buildDashboardProjection, COCKPIT_ROW_LABELS, buildRenderModel, needsYouOwners, type AttentionAnnouncement, type CockpitTier, type DashboardProjection, type FilterDisclosure, type RenderCardPanel, type RenderSession } from "./render-model.js";
 import { boardShape } from "./board-geometry.js";
 import { meterGlyph, MIN_LAYOUT_WIDTH, NARROW_LAYOUT_MAX_WIDTH, pad, renderSessions, truncate, wrapWords, type PanelViewport, type SessionListTarget, type SessionsLayout } from "./layout.js";
 import { isMouseSequence, parseMouseEvent, type MouseEvent } from "./mouse.js";
+import { createEarlierPanel, earlierLoaded, handleEarlierInput, oldestShown, renderEarlierPanel, type EarlierPanel } from "./earlier-panel.js";
 import { changesLoaded, createChangesPanel, handleChangesInput, renderChangesPanel, type ChangesPanel } from "./changes-panel.js";
 import { DOWN, PAGE_DOWN, PAGE_UP, UP, hitAt, type DialogHit } from "./dialog-mouse.js";
 import { noColor, quietTheme, stripAnsi, styleToken, type SessionsTheme } from "./theme.js";
@@ -58,8 +60,9 @@ import { isPromise, type CloseSidePaneResult, type DialogContext, type ResizeSid
 type EvidenceTarget = { managedId: string; evidenceToken: string };
 type ChangesTarget = { managedId: string; changes: ChangesPanel };
 /** What a card panel is bound to; the last two only read and need no bridge. */
-type PanelTarget = InteractionTarget | EvidenceTarget | ChangesTarget;
-const readsOnly = (target: PanelTarget): target is EvidenceTarget | ChangesTarget => "evidenceToken" in target || "changes" in target;
+type EarlierTarget = { managedId: string; earlier: EarlierPanel };
+type PanelTarget = InteractionTarget | EvidenceTarget | ChangesTarget | EarlierTarget;
+const readsOnly = (target: PanelTarget): target is EvidenceTarget | ChangesTarget | EarlierTarget => "evidenceToken" in target || "changes" in target || "earlier" in target;
 
 /** List rows that fold: the archive disclosure, tier sections, repo headers and the lines of ended subagents. */
 type ListHeader = Extract<SessionListTarget, { kind: "archive-disclosure" | "section-header" | "repo-header" | "ended-fold" }>;
@@ -481,6 +484,7 @@ export class SessionsView implements Component {
       if (!choosing && (matchesKey(data, Key.pageUp) || matchesKey(data, Key.pageDown))) {
         const step = this.panelViewport.pageSize;
         this.cardPanel.panel.offset = Math.max(0, Math.min(this.panelViewport.maxOffset, this.cardPanel.panel.offset + (matchesKey(data, Key.pageUp) ? -step : step)));
+        if ("earlier" in this.cardPanel.target) this.cardPanel.target.earlier.reveal = undefined;
       } else this.cardPanel.handleInput(data);
       return;
     }
@@ -690,8 +694,14 @@ export class SessionsView implements Component {
       this.cardPanel.panel = panel;
     }
     if (this.cardPanel && "changes" in this.cardPanel.target) this.cardPanel.panel = renderChangesPanel(this.cardPanel.target.changes, this.cardPanel.panel.offset, this.theme);
+    if (this.cardPanel && "earlier" in this.cardPanel.target) {
+      const { earlier } = this.cardPanel.target;
+      earlier.words = this.earlierNow(selected).words ?? earlier.words;
+      this.cardPanel.panel = renderEarlierPanel(earlier, this.cardPanel.panel.offset, width, now, this.theme);
+    }
     const panelHeight = this.conversationOpen ? Math.max(0, Math.min(Math.ceil((height || 24) * 0.65), (height || 24) - 4)) : 0;
     const fleetHeight = this.conversationOpen ? Math.max(4, (height || 24) - panelHeight) : height;
+    const commands = workspaceSelected && !this.selectedHeader ? this.dashboardCommands() : undefined;
     const model = buildRenderModel({
       sessions: snapshot.sessions,
       usage: snapshot.usage,
@@ -704,8 +714,8 @@ export class SessionsView implements Component {
       filter,
       filterDisclosure: this.filterDisclosure,
       filterEditing: this.dialog?.kind === "prompt" && this.dialog.purpose === "filter" ? this.dialog.draft : undefined,
-      workspaceCommands: workspaceSelected && !this.selectedHeader
-        ? { ...selectWorkspaceCommands(workspaceSelected, this.dashboardCommands(), 3),
+      workspaceCommands: workspaceSelected && commands
+        ? { ...selectWorkspaceCommands(workspaceSelected, commands, 3),
           ...(sameInteractionTarget(this.interaction.target, this.actions.interactionTarget?.(workspaceSelected)) && this.interaction.state?.questionUnavailableReason ? { guidance: `${this.interaction.state.questionUnavailableReason}; Open in Pi` } : {}) }
         : undefined,
       workspaceEvidenceVisible: !!workspaceSelected && this.detailsVisible(workspaceSelected),
@@ -714,6 +724,7 @@ export class SessionsView implements Component {
       deliveryResults: new Map([...this.deliveryResults].map(([id, result]) => [id, result.text])),
       deliveryEmphasis: new Set([...this.deliveryResults].flatMap(([id, result]) => result.emphasis ? [id] : [])),
       selectedQuestion: this.interaction.state?.questionProtocol && sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? questionSummary(this.interaction.state.pending[0]?.params.questions[0]) : undefined,
+      selectedEarlier: this.earlierNote(selected, commands),
       selectedMessageExpanded: selected?.id === this.messageExpandedSessionId,
       selectedKept: this.keptDrafts(selected).texts,
       selectedStart: this.start && this.interaction.state && nothingSaid(this.interaction.state) && sameInteractionTarget(this.start.target, this.interaction.target)
@@ -767,6 +778,10 @@ export class SessionsView implements Component {
     // The footer stays untappable under a dialog or the conversation.
     this.hits = this.dialog || this.conversationOpen ? { ...layout, footerRow: undefined, footerItems: [] } : noticeRow ? withoutLastRowHits(layout) : layout;
     this.panelViewport = layout.panelViewport ?? { pageSize: 1, maxOffset: 0 };
+    if (this.cardPanel && "earlier" in this.cardPanel.target && this.panelViewport.offset !== undefined) {
+      this.cardPanel.panel.offset = this.panelViewport.offset;
+      this.cardPanel.target.earlier.reveal = undefined;
+    }
     this.selectedRowAnimating = !this.selectedHeader && !this.releaseCueSelected
       && (selected?.status === "running" || selected?.status === "starting")
       && sessionRow(layout, selected.id) >= 0;
@@ -851,6 +866,14 @@ export class SessionsView implements Component {
       if (this.interaction.state) this.questionDrafts = this.questionDrafts.filter((draft) => !sameInteractionTarget(draft.target, target)
         || draft.submitting || listed.has(draft.request.toolCallId) || typedTexts(draft).length > 0);
       void this.readStart(selected, target);
+    }
+    this.reconcileCardPanel();
+    // The message that was the latest joins the rows; a failed read waits for its Retry.
+    if (this.cardPanel && "earlier" in this.cardPanel.target) {
+      const { earlier } = this.cardPanel.target;
+      const { words } = this.earlierNow(selected);
+      if (words) earlier.words = words;
+      if (words && !earlier.loading && !earlier.error && earlier.seen !== words.turn.messages) void this.loadEarlier(earlier);
     }
     if (question && this.inlineQuestion === question && sameInteractionTarget(question.target, target) && !question.submitting) {
       const current = this.controller.snapshot().sessions.find(session => session.id === question.target.managedId);
@@ -1394,6 +1417,7 @@ export class SessionsView implements Component {
       evidence: Boolean(selectedVisible && this.selectedSessionTarget === selectedVisible.id &&
         (handoffEvidence(selectedVisible)?.kind === "site" ? this.actions.openHandoffSite : this.actions.readHandoffDiff)),
       changedFiles: Boolean(this.actions.changedFiles),
+      earlierMessages: Boolean(this.actions.loadConversation),
       copyPath: Boolean(this.actions.copy),
       skills: Boolean(this.actions.skills),
       mcp: Boolean(this.actions.mcpServers),
@@ -1424,6 +1448,7 @@ export class SessionsView implements Component {
       configuredShortcuts: this.actions.dashboardShortcuts,
       conversation: this.conversationOpen,
       heldForkEdit: selectedVisible !== undefined && heldForkEdit(this.messageForks.get(selectedVisible.id)),
+      earlier: selectedVisible && this.earlierNow(selectedVisible),
       keptText: keptKey(this.keptDrafts(selectedVisible).texts),
       interactionState: sameInteractionTarget(this.interaction.target, selectedVisible && this.actions.interactionTarget?.(selectedVisible)) ? this.interaction.state : undefined,
       capabilities,
@@ -1624,6 +1649,7 @@ export class SessionsView implements Component {
         case "answer": this.openQuestion(); return;
         case "evidence": void this.inspectHandoff(command, command.id.slice(`action:${command.targetSessionId}:evidence:`.length)); return;
         case "ticket-map": this.openDialog(ctx => openTicketMap(ctx, command.targetSessionId!)); return;
+        case "earlier": this.openEarlier(); return;
         case "changes": void this.openChanges(command.targetSessionId); return;
         case "copy-path": this.copyHandoffPath(command.targetSessionId); return;
         case "stop-turn": this.writeBound(command, "Stop requested", target => this.actions.stopTurn!(target)); return;
@@ -1866,6 +1892,70 @@ export class SessionsView implements Component {
     await load();
   }
 
+  /** The selected agent's turn as its bridge gives it: `words` and `turn` when messages came before the latest, else the `reason`. */
+  private earlierNow(session: RuntimeSession | undefined): { words?: TurnWords; turn?: string; reason?: string } {
+    const target = this.readTarget(session);
+    if (!session || !target) return { reason: !session || session.status === "stopped" || session.status === "error" ? "session is not live"
+      : session.kind === "subagent" ? "Checking this subagent; try again shortly" : "Reload Pi in this session to read earlier messages" };
+    const state = sameInteractionTarget(this.interaction.target, target) ? this.interaction.state : undefined;
+    if (!state) return { reason: this.interaction.error ?? "Checking this session; try again shortly" };
+    const { turn, writing, lastMessage, lastMessageAt } = state;
+    // An older extension sends the message without its time or the count.
+    if (!turn && lastMessage && lastMessageAt === undefined) return { reason: "This session cannot count its messages yet; run /reload in Pi" };
+    if (!turn || !earlierCount(turn)) return {};
+    return { words: { turn, writing, lastMessageAt }, turn: `${target.piSessionId}:${target.instanceId}:${turn.branchId}:${turn.user}` };
+  }
+
+  /** The count for the card, with the key that lists them. */
+  private earlierNote(session: RuntimeSession | undefined, commands: readonly DashboardCommand[] | undefined): RenderSession["earlier"] {
+    const turn = this.earlierNow(session).words?.turn;
+    const key = turn && commands?.find((command) => command.action === "earlier")?.displayKey;
+    return turn && { count: earlierCount(turn)!, ...(key ? { key } : {}) };
+  }
+
+  /** The agent's earlier messages of this turn as rows on its card. Each read is asked for by a key, or by a message that joined. */
+  private openEarlier(): void {
+    const session = this.selectedInteractionSession();
+    const { words } = this.earlierNow(session);
+    const target = this.readTarget(session);
+    if (!session || !words || !target) return;
+    if (this.conversationOpen) this.closeConversation();
+    const earlier = createEarlierPanel(target, words);
+    const now = this.actions.now?.() ?? Date.now();
+    const own = this.dashboardCommands().filter((command) => command.action === "earlier");
+    this.setCardPanel({ managedId: session.id, earlier }, renderEarlierPanel(earlier, 0, this.lastWidth, now, this.theme), (data) => {
+      // Its own key closes it too, as `C` and `c` do.
+      const asked = commandForKey(own, data) ? "close" : handleEarlierInput(earlier, data);
+      if (asked === "close") { this.clearCardPanel(); return; }
+      if (asked) void this.loadEarlier(earlier, asked === "older" || earlier.error?.older);
+      this.actions.requestRender?.();
+    });
+    void this.loadEarlier(earlier);
+  }
+
+  private async loadEarlier(state: EarlierPanel, older = false): Promise<void> {
+    const load = this.actions.loadConversation!;
+    if (state.loading) return;
+    const { target, words, earlier } = state;
+    const { branchId } = words.turn;
+    const current = () => { this.reconcileCardPanel(); return this.cardPanel !== undefined && "earlier" in this.cardPanel.target && this.cardPanel.target.earlier === state; };
+    const page = (read: ConversationRead) => {
+      if (read.branchId !== branchId) throw new Error("The conversation changed");
+      return "unchanged" in read ? undefined : read;
+    };
+    Object.assign(state, { loading: older ? "older" : "newest", error: undefined, seen: words.turn.messages });
+    const first = oldestShown(state);
+    try {
+      await readEarlier(earlier, words, older, current, {
+        newest: async () => page(await load(target, earlier.chat.revision === undefined ? undefined : { since: conversationToken({ branchId, revision: earlier.chat.revision }) })),
+        before: async (before) => page(await load(target, { before, branchId }))!,
+      });
+      earlierLoaded(state, older ? first : undefined);
+    } catch (error) { state.error = { text: `Could not load ${glyphs.pendingStep} ${plainTerminalText(errorMessage(error))}`, older }; }
+    state.loading = undefined;
+    if (current()) this.actions.requestRender?.();
+  }
+
   private reconcileCardPanel(): void {
     const sessions = this.controller.snapshot().sessions;
     const targets = new Map(sessions.map((session) => [session.id, this.actions.interactionTarget?.(session)]));
@@ -1876,7 +1966,13 @@ export class SessionsView implements Component {
     if (!this.cardPanel) return;
     const target = this.cardPanel.target;
     const selected = this.selectedInteractionSession();
-    const matches = "changes" in target ? selected?.id === target.managedId
+    const rows = "earlier" in target ? target.earlier : undefined;
+    const sameBridge = rows && selected?.id === target.managedId && sameInteractionTarget(rows.target, this.readTarget(selected));
+    // Only a state that was read says that you wrote since, or that the branch is another one.
+    const turnOver = sameBridge && sameInteractionTarget(this.interaction.target, rows.target) && this.interaction.state && !sameTurn(rows.earlier, this.interaction.state.turn);
+    if (turnOver) this.flashMessage(`A new turn began ${glyphs.dash} its earlier messages start again`);
+    const matches = "earlier" in target ? sameBridge && !turnOver
+      : "changes" in target ? selected?.id === target.managedId
       : "evidenceToken" in target ? selected && selected.id === target.managedId && handoffEvidence(selected)?.token === target.evidenceToken
       : sameInteractionTarget(target, selected && this.actions.interactionTarget?.(selected));
     if (!matches) {

@@ -18859,7 +18859,7 @@ const factLabels = (page) => page.locator(".preview-facts > .card-field > .card-
 const agentOf = (page) => page.locator(".agent-said");
 const metaOf = (page) => page.locator(".agent-said > .said-head").allInnerTexts().then((all) => all.map((text) => text.replace(/\s+/gu, " ").trim()));
 const earlierKey = (page) => page.locator(".earlier-key");
-const earlierTexts = (page) => page.locator(".earlier-said .preview-said .md").allInnerTexts().then((all) => all.map((text) => text.trim()));
+const earlierTexts = (page) => page.locator(".earlier-said .earlier-title").allTextContents().then((all) => all.map((text) => text.trim()));
 const MIN = 60_000;
 /** A working agent that said four things since your prompt, with a branch the page can read back. */
 function talk(count = 4, extra = {}) {
@@ -19417,7 +19417,7 @@ for (const width of [390, 1440]) check(`overview: the earlier messages open in p
   const keyWas = await keyTop();
   await p.keyboard.press("Enter");
   await assertSoon(async () => assert.deepEqual(await earlierTexts(p), ["Note 1 about the queue.", "Note 2 about the queue.", "Note 3 about the queue."]));
-  assert.deepEqual(await p.locator(".earlier-said .said-meta").allInnerTexts(), ["4m ago", "4m ago", "4m ago"]);
+  assert.deepEqual(await p.locator(".earlier-said .log-age").allInnerTexts(), ["4m", "4m", "4m"]);
   assert.equal(world.reads.length, reads + 1, "one read, and none while it stays open");
   assert.equal(await earlierKey(p).innerText(), "Hide 3 earlier messages");
   assert.ok(Math.abs(await keyTop() - keyWas) <= 1, "the key stays where it was pressed");
@@ -19451,23 +19451,216 @@ for (const width of [390, 1440]) check(`overview: the earlier messages open in p
   assert.equal(JSON.stringify(await p.evaluate(() => ({ ...localStorage, ...sessionStorage }))).includes("Branch one"), false, "never stored");
 }));
 
+const REPORT = ["The browser agent found a 9x win, but only for slow devices.", "", "## What it measured", "", ...Array.from({ length: 30 }, (_, index) => `- **Run ${index + 1}** took \`${index * 3 + 40} ms\` on the slow phone, with a [trace](https://example.com/${index})`), "", "| Device | Before | After |", "|---|---|---|", "| slow | 900 ms | 100 ms |", "", "```sh", "npm run bench -- --device slow --repeat 30 --compare main --with-a-flag-that-is-long", "```"].join("\n");
+/** Earlier messages of every shape a title has to read, around a long report. */
+const SHAPES = ["We have the first **real** 10x candidate, and it holds on every machine I tried it on so far.", "## Memory agent: done\n\nNo 10x there.", REPORT, "- `cache.ts` is the slow part\n- the rest is fine", "```sh\nnpm test\n```\nAll tests pass now.", "This could change several of [our plans](https://example.com)."];
+const SHAPE_TITLES = ["We have the first real 10x candidate, and it holds on every machine I tried it on so far.", "Memory agent: done", "The browser agent found a 9x win, but only for slow devices.", "cache.ts is the slow part", "All tests pass now.", "This could change several of our plans."];
+/** `talk()` with these texts before the latest one, on the main agent `a` or the subagent `kid`. */
+function tell(texts, id = "a") {
+  bothPages(planFlow());
+  const now = Date.now();
+  world.branches.set(id, []);
+  say(id, "user", id === "kid" ? HELPER_TASK : "make it ten times faster", now - 200 * MIN);
+  texts.forEach((text, index) => work(id, text, undefined, now - (texts.length - index) * 9 * MIN));
+  work(id, "The database is in Virginia, and every request crosses the ocean twice.\n\nMoving the read replica is next.", undefined, now - 2_000);
+}
+const rowHead = (page, title) => page.locator(".earlier-head", { hasText: title });
+const topOfRow = (page, title) => rowHead(page, title).evaluate((el) => el.getBoundingClientRect().top);
+
+for (const [id, path] of [["a", "/#/preview/a"], ["kid", "/#/s/a/a/kid"]]) for (const width of [390, 820, 1440]) check(`earlier rows: each message is one line, one opens in place, and the pressed row stays put, for ${id} at ${width}`, async (page) => withPage(page, { viewport: { width, height: 600 }, hasTouch: width < 1000, isMobile: width === 390 }, async (p) => {
+  tell(SHAPES, id);
+  await open(p, path);
+  await earlierKey(p).click();
+  await assertSoon(async () => assert.deepEqual(await earlierTexts(p), SHAPE_TITLES));
+  // One line each, and tall enough to press.
+  for (const height of await p.locator(".earlier-head").evaluateAll((all) => all.map((el) => el.getBoundingClientRect().height))) assert.equal(height, width < 1000 ? 44 : 28);
+  assert.ok((await agentOf(p).locator("> .said-meta").innerText()).endsWith("latest"));
+  const wide = () => p.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+  assert.equal(await wide(), true);
+  // The report opens whole, in place of its title.
+  const report = rowHead(p, "The browser agent");
+  const was = await topOfRow(p, "The browser agent");
+  await report.click();
+  const body = p.locator(".earlier-row > .md");
+  await body.getByText("Run 30", { exact: true }).waitFor();
+  assert.equal(await report.getAttribute("aria-expanded"), "true");
+  assert.equal(await body.getByText("The browser agent found a 9x win").count(), 1);
+  assert.ok((await report.locator(".earlier-title").boundingBox()).width <= 1, "its title gives way to the text");
+  assert.ok(Math.abs(await topOfRow(p, "The browser agent") - was) <= 1);
+  assert.equal(await wide(), true, "a wide table and code scroll inside their own box");
+  // Another one below it: the report closes above, and the pressed row stays.
+  const below = rowHead(p, "This could change");
+  await below.evaluate((el) => (el.closest(".board-pane") ?? window).scrollBy(0, el.getBoundingClientRect().top - 250));
+  const pressed = await topOfRow(p, "This could change");
+  await below.click();
+  await assertSoon(async () => assert.equal(await body.count(), 1));
+  await body.getByText("This could change several of our plans.").waitFor();
+  assert.ok(Math.abs(await topOfRow(p, "This could change") - pressed) <= 1, `moved from ${pressed} to ${await topOfRow(p, "This could change")}`);
+  assert.equal(await p.locator('.earlier-head[aria-expanded="true"]').count(), 1);
+  // By keyboard, and through a poll that brings a new message.
+  await below.focus();
+  await p.keyboard.press("Enter");
+  assert.equal(await body.count(), 0);
+  await p.keyboard.press("Space");
+  assert.equal(await body.count(), 1);
+  const at = await topOfRow(p, "This could change");
+  world.writing.set(id, { role: "assistant", timestamp: 77, content: [{ type: "text", text: "Moving the rep" }] });
+  await assertSoon(async () => assert.equal((await earlierTexts(p)).length, 7));
+  assert.equal((await earlierTexts(p))[0], SHAPE_TITLES[0], "a message that joins drops none");
+  assert.equal((await earlierTexts(p)).at(-1), "The database is in Virginia, and every request crosses the ocean twice.");
+  world.writing.set(id, { role: "assistant", timestamp: 77, content: [{ type: "text", text: "Moving the replica takes an hour.\n\nThen the numbers follow." }] });
+  await agentOf(p).locator("> .preview-said", { hasText: "takes an hour" }).waitFor();
+  assert.equal(await below.evaluate((el) => el === document.activeElement && el.getAttribute("aria-expanded")), "true", "focus and the open row stay");
+  assert.ok(Math.abs(await topOfRow(p, "This could change") - at) <= 1);
+}));
+
+/** The whole head of a row is on screen, below the sticky header and above the reply box. */
+const rowInView = (page, title) => rowHead(page, title).evaluate((el) => {
+  const box = el.getBoundingClientRect();
+  const top = document.querySelector("#app .band").getBoundingClientRect().bottom;
+  const bottom = document.querySelector("#app .dock")?.getBoundingClientRect().top ?? innerHeight;
+  return box.top >= top - 1 && box.bottom <= bottom + 1 ? "in view" : JSON.stringify([box.top, box.bottom, top, bottom]);
+});
+for (const [width, height] of [[390, 844], [1440, 900], [1440, 1500]]) check(`earlier rows: opened in turn near the top they add no space, and the pressed one stays in view, at ${width}x${height}`, async (page) => withPage(page, { viewport: { width, height }, hasTouch: width === 390 }, async (p) => {
+  const shot = async (name) => { if (process.env.SHOTS) { await hubFonts(p); await p.waitForTimeout(200); await p.screenshot({ path: join(process.env.SHOTS, `keeprow-fixed-${name}-${width}x${height}.png`) }); } };
+  tell(SHAPES);
+  await open(p, "/#/preview/a");
+  await earlierKey(p).click();
+  await rowHead(p, "Memory agent").waitFor();
+  const start = () => p.evaluate(() => Math.round(document.querySelector(".preview-body .card-field").getBoundingClientRect().top + scrollY));
+  const was = await start();
+  for (let round = 0; round < 3; round += 1) for (const title of ["Memory agent", "The browser agent", "cache.ts"]) {
+    const head = rowHead(p, title);
+    // Bring it above the reply box as a reader would, no further.
+    await head.evaluate((el) => { const by = el.getBoundingClientRect().bottom + 40 - document.querySelector("#app .dock").getBoundingClientRect().top; if (by > 0) window.scrollBy(0, by); });
+    await p.waitForTimeout(100);
+    if (round === 2 && title === "cache.ts") await shot("before");
+    const box = await head.boundingBox();
+    await p.mouse.click(box.x + 10, box.y + box.height / 2);
+    assert.equal(await head.getAttribute("aria-expanded"), "true");
+    assert.equal(await rowInView(p, title), "in view", `round ${round}: ${title}`);
+    assert.equal(await start(), was, `round ${round}: no space above after ${title}`);
+  }
+  await shot("after");
+  // By keyboard too.
+  await p.keyboard.press("Shift+Tab");
+  await p.keyboard.press("Enter");
+  assert.equal(await rowInView(p, "The browser agent"), "in view");
+  assert.equal(await start(), was);
+}));
+
+check("earlier rows: with a subagent's conversation open and followed to its end, the pressed row keeps its place", async (page) => withPage(page, { viewport: { width: 1440, height: 1850 } }, async (p) => {
+  tell(SHAPES.filter((text) => text !== REPORT), "kid");
+  await open(p, "/#/s/a/a/kid");
+  await p.locator(".conversation-key").click();
+  await earlierKey(p).click();
+  await rowHead(p, "Memory agent").click();
+  // At its very end the page follows the conversation.
+  await p.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await p.waitForTimeout(300);
+  assert.ok(await p.evaluate(() => scrollY) > 60, "there is something to scroll back");
+  assert.equal(await rowInView(p, "This could change"), "in view");
+  const pressed = await topOfRow(p, "This could change");
+  await rowHead(p, "This could change").click();
+  assert.ok(Math.abs(await topOfRow(p, "This could change") - pressed) <= 1, `at once: ${pressed} to ${await topOfRow(p, "This could change")}`);
+  work("kid", "One more finding.");
+  await assertSoon(async () => assert.equal((await earlierTexts(p)).length, 6));
+  await p.waitForTimeout(500);
+  assert.ok(Math.abs(await topOfRow(p, "This could change") - pressed) <= 1, `later: ${pressed} to ${await topOfRow(p, "This could change")}`);
+}));
+
+check("earlier rows: a walk back from a newer turn that failed shows none of that turn, also when opened again", async (page) => {
+  talk(4);
+  await open(page, "/#/preview/a");
+  await earlierKey(page).waitFor();
+  // The page keeps the words it has, while the conversation already holds the next turn.
+  await page.evaluate(() => { const real = fetch; window.fetch = async (path, ...rest) => { if (String(path).includes("conversation=0")) await new Promise(() => {}); return real(path, ...rest); }; });
+  await page.waitForTimeout(1_600);
+  say("a", "user", "Next thing");
+  for (let n = 0; n < 25; n += 1) work("a", "An answer to the next thing.");
+  world.failEarlier = new Error("Bridge busy");
+  await earlierKey(page).click();
+  await page.locator(".earlier-said").getByText("Could not load").waitFor();
+  assert.deepEqual(await earlierTexts(page), []);
+  await earlierKey(page).click();
+  world.readDelayMs = 700;
+  await earlierKey(page).click();
+  assert.deepEqual(await earlierTexts(page), [], "while it reads again");
+  world.failEarlier = undefined;
+  await assertSoon(async () => assert.ok(await earlierKey(page).isVisible()));
+  world.readDelayMs = 0;
+  const retry = page.locator(".earlier-said").getByRole("button", { name: "Retry" });
+  await assertSoon(async () => { if (await retry.count()) await retry.click(); assert.equal((await earlierTexts(page)).length, 3); });
+  assert.match((await earlierTexts(page))[0], /^Note 1/u);
+});
+
+check("earlier rows: a reader inside a long opened message stays at their words while messages arrive, and its key stays in reach", async (page) => withPage(page, { viewport: { width: 1440, height: 700 } }, async (p) => {
+  tell(SHAPES);
+  await open(p, "/#/preview/a");
+  await earlierKey(p).click();
+  await rowHead(p, "The browser agent").click();
+  const line = p.locator(".earlier-row > .md li").nth(20);
+  await line.evaluate((el) => (el.closest(".board-pane") ?? window).scrollBy(0, el.getBoundingClientRect().top - 300));
+  const top = () => line.evaluate((el) => el.getBoundingClientRect().top);
+  const was = await top();
+  work("a", "One more finding.");
+  await assertSoon(async () => assert.equal((await earlierTexts(p)).length, 7));
+  assert.ok(Math.abs(await top() - was) <= 1);
+  const key = await rowHead(p, "The browser agent").boundingBox();
+  const band = await p.locator(".preview-band").boundingBox();
+  assert.ok(key.y >= band.y + band.height - 1 && key.y < was, `the key is in view: ${JSON.stringify([key, band])}`);
+  await rowHead(p, "The browser agent").click();
+  assert.ok(Math.abs((await rowHead(p, "The browser agent").boundingBox()).y - key.y) <= 1, "folded from inside, its row is where the key was");
+}));
+
+if (process.env.SHOTS) for (const scheme of ["light", "dark"]) for (const width of [390, 820, 1440]) check(`earlier rows pictures ${scheme} ${width}`, async (page) => withPage(page, { viewport: { width, height: 950 }, colorScheme: scheme, hasTouch: width < 1000 }, async (p) => {
+  const shot = async (name) => { await hubFonts(p); await p.waitForTimeout(150); await p.screenshot({ path: join(process.env.SHOTS, `earlier-${name}-${width}-${scheme}.png`), fullPage: true }); };
+  for (const count of [2, 15, 50]) {
+    tell(Array.from({ length: count }, (_, index) => SHAPES[index % SHAPES.length]));
+    await open(p, "/#/preview/a");
+    await earlierKey(p).waitFor();
+    if (count === 15) await shot("closed");
+    await earlierKey(p).click();
+    await p.locator(".earlier-head").first().waitFor();
+    await shot(`${count}`);
+  }
+  await rowHead(p, "This could change").last().click();
+  await shot("open-short");
+  await rowHead(p, "The browser agent").last().click();
+  await shot("open-report");
+  await p.evaluate(() => { document.documentElement.style.fontSize = "150%"; });
+  await shot("open-report-large");
+  tell(SHAPES, "kid");
+  await open(p, "/#/s/a/a/kid");
+  await earlierKey(p).click();
+  await rowHead(p, "Memory agent").click();
+  await shot("subagent");
+}));
+
 check("overview: many earlier messages come a page at a time, a failed read says so on its line, and a late one is dropped", async (page) => {
   talk(50);
   await open(page, "/#/preview/a");
   await earlierKey(page).click();
   const older = page.getByRole("button", { name: "Show older" });
   await older.waitFor();
-  assert.equal((await earlierTexts(page)).length, 19);
-  assert.equal((await earlierTexts(page))[0], "Note 31 about the queue.");
+  assert.deepEqual([(await earlierTexts(page)).length, (await earlierTexts(page))[0]], [6, "Note 44 about the queue."]);
+  // Those already read come first, without a read.
   world.failEarlier = new Error("Bridge busy");
+  await older.click();
+  await assertSoon(async () => assert.equal((await earlierTexts(page)).length, 16));
+  await older.click();
+  await assertSoon(async () => assert.equal((await earlierTexts(page))[0], "Note 31 about the queue."));
   await older.click();
   await page.locator(".earlier-said").getByText("Could not load · HTTP 503").waitFor();
   assert.equal((await earlierTexts(page)).length, 19, "the rest stays");
   world.failEarlier = undefined;
   await page.locator(".earlier-said").getByRole("button", { name: "Retry" }).click();
-  await assertSoon(async () => assert.equal((await earlierTexts(page)).length, 39));
-  await older.click();
-  await assertSoon(async () => assert.equal((await earlierTexts(page)).length, 49));
+  for (const count of [29, 39, 49]) {
+    await assertSoon(async () => assert.equal((await earlierTexts(page)).length, count));
+    if (count < 49) await older.press("Enter");
+  }
+  // The key is gone with the last ones: the keyboard goes on from the first row.
+  assert.equal(await page.evaluate(() => document.activeElement.querySelector(".earlier-title")?.textContent), "Note 1 about the queue.");
   assert.equal((await earlierTexts(page))[0], "Note 1 about the queue.");
   assert.equal(await older.count(), 0, "your message ends it");
   assert.doesNotMatch(await agentOf(page).innerText(), /older answer/u);
@@ -19487,7 +19680,7 @@ check("overview: many earlier messages come a page at a time, a failed read says
   work("a", "And another.");
   await earlierKey(page).waitFor();
   await earlierKey(page).click();
-  await assertSoon(async () => assert.equal((await earlierTexts(page)).length, 19));
+  await assertSoon(async () => assert.equal((await earlierTexts(page)).length, 6));
   // A read still out when you write again shows nothing of the turn before.
   await earlierKey(page).click();
   world.readDelayMs = 1_800;
@@ -19505,14 +19698,14 @@ check("overview: polling keeps the place read among the earlier messages, also w
     talk(12);
     await open(page, "/#/preview/a");
     await earlierKey(page).click();
-    await assertSoon(async () => assert.equal((await earlierTexts(page)).length, 11));
+    await assertSoon(async () => assert.equal((await earlierTexts(page)).length, 6));
     const latest = agentOf(page).locator("> .said-meta");
     await latest.evaluate((el) => window.scrollBy(0, el.getBoundingClientRect().top - 250));
     const read = page.locator(".earlier-said li", { hasText: "Note 10 about" });
     const top = () => read.evaluate((el) => el.getBoundingClientRect().top);
     const was = await top();
     work("a", "One more thing.");
-    await assertSoon(async () => assert.equal((await earlierTexts(page)).length, 12));
+    await assertSoon(async () => assert.equal((await earlierTexts(page)).length, 7));
     await page.waitForTimeout(300);
     assert.ok(Math.abs(await top() - was) <= 1.5, `${width}: ${was} to ${await top()}`);
   }
