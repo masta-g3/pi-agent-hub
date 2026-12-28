@@ -144,8 +144,8 @@ export type InboxLineKind = `request-${SessionAttentionKind}` | "error" | "faile
 /** The dashboard's stepper, already fitted: a row of toned text parts, each node starting at a `start` part. */
 export interface InboxStepper { kind: "step" | "run"; label: string; parts: StepperPart[] }
 
-/** `endedAt` tells its ending from a later one. `ticket` names a runner of one of the parent's run tickets (`⊛ <ticket>`); `attention` is the child's own visible request, or the question it waits on while it runs; that question is the `text`. `task` is its launch task for the page's filter, never drawn, and only where `text` says something else. `under` is the subagent a nested one hangs under. */
-export interface InboxListChild { id: string; name: string; under?: string; status: SessionStatus; ended?: HelperEnd; endedAt?: number; step?: string; mode?: string; stepDone?: true; text?: string; task?: string; ticket?: string; attention?: SessionAttentionKind; compacting?: true; callAge?: string }
+/** `endedAt` tells its ending from a later one. `ticket` names a runner of one of the parent's run tickets (`⊛ <ticket>`); `attention` is the child's own visible request, or the question it waits on while it runs; that question is the `text`. `asks` is what its request says. `task` is its launch task for the page's filter, never drawn, and only where `text` says something else. `under` is the subagent a nested one hangs under. */
+export interface InboxListChild { id: string; name: string; under?: string; status: SessionStatus; ended?: HelperEnd; endedAt?: number; step?: string; mode?: string; stepDone?: true; text?: string; task?: string; ticket?: string; attention?: SessionAttentionKind; asks?: string; compacting?: true; callAge?: string }
 /** The worktree marker's state, as the dashboard draws it: `⎇` active, `⇡` awaiting merge, `⚠` check. */
 export type WorktreeKind = "active" | "merge" | "check";
 const WORKTREE_KINDS = { "⎇": "active", "⇡": "merge", "⚠": "check" } as const;
@@ -154,7 +154,7 @@ const worktreeKind = (row: RuntimeSession): WorktreeKind | undefined => { const 
 const repoCountOf = (row: RuntimeSession) => { const count = 1 + (row.additionalCwds?.length ?? 0); return count > 1 ? { repoCount: count } : {}; };
 
 /** One child in the card's subagent list: what its producer publishes, plain and bounded. `run` is its current run or, once it ended, its last one; `last` its DOING, else its live or last tool call. `under` is as in the list. */
-export interface InboxChild { id: string; name: string; under?: string; status: SessionStatus; ended?: HelperEnd; task?: string; step?: string; age?: string; run?: { since: number; until?: number }; doing?: string; last?: string; compacting?: true }
+export interface InboxChild { id: string; name: string; ticket?: string; under?: string; status: SessionStatus; ended?: HelperEnd; task?: string; step?: string; age?: string; run?: { since: number; until?: number }; doing?: string; last?: string; compacting?: true }
 
 /** What only a helper's page shows: who it is, what it was asked, its run, what it used, and its neighbours under the same one. */
 export interface InboxHelper {
@@ -457,9 +457,10 @@ function listChild(child: RuntimeSession, parent: RuntimeSession, now: number): 
   const text = boundedText(question ? outcomeHeadline(question) : lead?.kind === "now" ? nowWords(lead.action) : lead?.text, ITEM_CHARS);
   const task = boundedText(child.taskPreview, ITEM_CHARS);
   const ticket = boundedText(runnerTicket(child, parent), 60);
-  const attention = (visibleAttention(child) ?? question)?.kind;
+  const request = visibleAttention(child) ?? question;
+  const asks = request && boundedText(outcomeHeadline(request), ITEM_CHARS);
   return { id: child.id, name: childName(child), ...underAs(child, parent), status: child.status, ...endedAs(child), ...(child.ended ? { endedAt: child.ended.at } : {}), ...(question ? {} : compactingAs(child)), ...(step ? { step, ...stepFacts(child) } : {}), ...(text ? { text } : {}), ...(task && task !== text ? { task } : {}),
-    ...(ticket ? { ticket } : {}), ...(attention ? { attention } : {}), ...callAgeAs(child, now) };
+    ...(ticket ? { ticket } : {}), ...(request ? { attention: request.kind } : {}), ...(asks ? { asks } : {}), ...callAgeAs(child, now) };
 }
 
 const callAgeAs = (row: RuntimeSession, now: number) => { const age = longCall(row, now); return age === undefined ? {} : { callAge: ageLabel(age) }; };
@@ -582,6 +583,7 @@ function inboxChildRow(child: RuntimeSession, owner: RuntimeSession, now: number
   return {
     id: child.id,
     name: childName(child),
+    ...optional("ticket", runnerTicket(child, owner), 60),
     ...underAs(child, owner),
     status: child.status,
     ...endedAs(child),

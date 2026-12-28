@@ -48,7 +48,7 @@ test("a running subagent's question takes its row's glyph and task on both lists
     assert.doesNotMatch(rowLine(layout, "c"), /Map the auth|npm test|●/u);
     for (const line of layout.lines) assert.ok(visibleWidth(line) <= width);
   }
-  assert.deepEqual(webParent(rows).children, [{ id: "c", name: "scout-auth", status: "running", text: "Auth · Which provider?", task: "Map the auth flow", attention: "question" }]);
+  assert.deepEqual(webParent(rows).children, [{ id: "c", name: "scout-auth", status: "running", text: "Auth · Which provider?", task: "Map the auth flow", attention: "question", asks: "Auth · Which provider?" }]);
   // `ask_question` publishes no title when the text already is the question.
   const plain = await observed({ context: { ...QUESTION, attention: { requestId: "r2", kind: "question", text: "Proceed?" } } });
   assert.match(rowLine(renderFleet(plain, { selectedId: "p", now: NOW, ...EXPANDED }), "c"), /\? scout-auth Proceed\?/u);

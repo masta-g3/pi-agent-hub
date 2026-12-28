@@ -61,6 +61,7 @@ Use this section while developing. Move entries into a versioned section before 
 
 ### Changed
 
+- Web app: clearer request and command keys. **Reply instead** stands beside **Send answer**, commands go by their own name with the next step brighter, evidence comes before the advice, and keys that move on say **& next**. **Restart…** names the session and warns when it stops a turn, and Board headings count questions, blockers and handoffs apart.
 - Web app: read or compare option previews without choosing an answer. Questions show how many are left, and the conversation puts your answers and notes first, with the options one tap away.
 - Web app: the model panel opens with its search ready over every model, and lists the current model first, then the ones you used most in the last 30 days.
 - Fold finished subagents under one line, such as `18 finished`, in the web list and the dashboard. Running, waiting and failed ones stay in view.
@@ -114,6 +115,8 @@ Use this section while developing. Move entries into a versioned section before 
 
 ### Fixed
 
+- Web app: a double tap on **Steer** no longer stops the turn, and a second Enter no longer sends the next step. While comparing option previews no key can send another choice, and text that a choice or **Use as reply** replaced comes back with **Undo**.
+- Web app: a preview shows what a subagent asks with a link to it, **Resume** and **Restart…** keep you on the session, and typing a command's whole name in **All actions** picks it before sessions that mention it.
 - `pi-hub restart`, and `stop` then `start`, resume the conversation of a session that ran without a dashboard or the web app, instead of starting a new one.
 - `pi-hub explain` with the ID of a subagent or an older archived session explains that session, not the first one in the list.
 - Keep the text of an answer in the web app when its question closes before you send it: it stays above the reply box with **Copy** and **Clear**, and is never sent by itself.

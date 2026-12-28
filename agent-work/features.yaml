@@ -3782,3 +3782,13 @@
   created_at: '2026-12-27'
   plan_file: agent-work/history/20261227_row-text-001_useful_row_text.md
   completed_at: '2026-12-27'
+- id: web-fixes-001
+  status: done
+  title: Web design bugs
+  subtitle: Fix 18 confusing web controls
+  description: User answers, replies and resumes on the web without a press sending,
+    stopping or losing the wrong thing.
+  priority: 1
+  created_at: '2026-12-27'
+  plan_file: agent-work/history/20261228_web-fixes-001_web_design_bugs.md
+  completed_at: '2026-12-28'

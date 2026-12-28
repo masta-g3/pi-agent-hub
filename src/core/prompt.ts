@@ -169,7 +169,8 @@ export const QUEUED_MAX = 8;
 const QUEUED_SHOWN = 2;
 /** When Pi takes a waiting message, as the dashboard's card and the web preview say it. */
 export const QUEUED_WHEN = { steer: "after this step", followUp: "when the agent finishes" } as const;
-export const QUEUED_SENT = { steer: "Sent after the current step", followUp: "Sent when the agent finishes" } as const;
+/** The same on the web, in full: under its message in the conversation, the preview and a subagent's page. */
+export const QUEUED_SENT = { steer: `Waiting · goes in ${QUEUED_WHEN.steer}`, followUp: `Waiting · goes in ${QUEUED_WHEN.followUp}` } as const;
 
 /** A waiting message's one line. Pi records a `/skill:<name>` expanded; both forms give the same line. */
 export const queuedLabel = (text: string): string | undefined => promptHeadline(text.replace(/^\/skill:(?=\S)/u, "/"));

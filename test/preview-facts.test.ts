@@ -81,7 +81,7 @@ test("evidence is named by what it opens", () => {
 
 test("a waiting message says when it is sent", () => {
   assert.deepEqual(QUEUED_WHEN, { steer: "after this step", followUp: "when the agent finishes" });
-  assert.deepEqual(QUEUED_SENT, { steer: "Sent after the current step", followUp: "Sent when the agent finishes" });
+  assert.deepEqual(QUEUED_SENT, { steer: "Waiting · goes in after this step", followUp: "Waiting · goes in when the agent finishes" });
 });
 
 const steps = [["plan-md", "PL", "Plan"], ["execute", "EX", "Execute"], ["review", "RV", undefined]].map(([id, short, label]) => ({ id: id!, short: short!, ...(label ? { label } : {}) }));
