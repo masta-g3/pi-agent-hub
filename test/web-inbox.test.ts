@@ -484,6 +484,17 @@ test("a child's view opens only under its current live parent, and never for a p
   assert.equal(shown.card.helper!.under, undefined, "the main session itself started it");
 });
 
+test("the card says what the active node counts: a phase, with the sum only when every phase is counted, or a gate's own", () => {
+  const count = (completed: number, total: number) => ({ progress: { completed, total } });
+  const read = (stages: NonNullable<NonNullable<RuntimeSession["lens"]>["stages"]>) => inboxDetail([session("p", { workflow: { steps: [{ id: "execute", short: "EX" }], activeIndex: 0, updatedAt: 1, lens: { stages } } })], "p", NOW)!.card.nodeCount;
+  const done = { label: "A", state: "done" as const, ...count(3, 3) };
+  const active = { label: "B", state: "active" as const, ...count(1, 4) };
+  assert.deepEqual(read([done, active, { label: "Check", state: "pending", gate: true, ...count(0, 5) }]), { text: "1/4", phase: true, all: { completed: 4, total: 7 } });
+  assert.deepEqual(read([{ label: "A", state: "done" }, active]), { text: "1/4", phase: true });
+  assert.deepEqual(read([done, { ...active, gate: true }]), { text: "1/4" });
+  assert.equal(read([done, { label: "B", state: "active" }]), undefined);
+});
+
 test("a nested child opens under the main session its chain leads to, and nowhere else", () => {
   const kid = (id: string, parentId: string, overrides: Partial<RuntimeSession> = {}) => session(id, { kind: "subagent", parentId, status: "running", agentName: `n-${id}`, ...overrides });
   const parent = session("p", { status: "running" });
@@ -493,6 +504,10 @@ test("a nested child opens under the main session its chain leads to, and nowher
   assert.deepEqual(shown.card.helper!.under, { id: "c", name: "n-c" });
   assert.deepEqual(shown.card.helper!.place, { at: 1, of: 2, next: { id: "g2", name: "n-g2" } }, "only those of the same one");
   assert.deepEqual(inboxChild(rows, "p", "d", NOW)!.card.helper!.under, { id: "g", name: "n-g" }, "at any depth");
+  // Who launched it and when; one a removal moved up a level names nobody, as the row above it did not start it.
+  const launch = (list: RuntimeSession[], id: string) => { const { startedAt, startedBy } = inboxChild(list, "p", id, NOW)!.card.helper!; return [startedAt, startedBy]; };
+  assert.deepEqual([launch(rows, "g2"), launch(rows, "c2")], [[9, "n-c"], [1, "P"]]);
+  assert.deepEqual(launch(rows.filter((row) => row.id !== "c").map((row) => row.parentId === "c" ? { ...row, listedUnder: "p" } : row), "g2"), [9, undefined]);
   assert.equal(inboxChild(rows, "q", "g", NOW), undefined, "another main session");
   assert.equal(inboxChild(rows, "c", "g", NOW), undefined, "the one in between is no owner");
   assert.equal(inboxChild(rows.map((row) => row.id === "p" ? { ...row, bucket: "archived" as const } : row), "p", "g", NOW), undefined, "archived");

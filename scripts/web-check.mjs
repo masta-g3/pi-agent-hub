@@ -1360,22 +1360,18 @@ check("desktop handoff keeps its actions with the request, folds a finished list
   await run.focus();
   for (const name of ["Use as reply", "Mark read", "Later…", "Open example.org"]) { await page.keyboard.press("Tab"); assert.equal(await page.evaluate(() => document.activeElement.textContent), name); }
   await assertSoon(async () => assert.deepEqual(await filled(page), ["Conversation"]));
-  assert.deepEqual(await foldKeys(page), ["4 of 4 complete", "Details"]);
+  assert.deepEqual(await foldKeys(page), ["Details"]);
   for (const width of [900, 1274]) {
     await page.setViewportSize({ width, height: 850 });
     await page.evaluate(() => document.fonts.ready);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
     if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `handoff-${width}.png`) });
   }
-  await unfoldIn(page, "4 of 4 complete");
-  assert.equal(await pane.locator(".preview-tasks li:visible").count(), 4);
+  await unfoldIn(page, "Details");
+  assert.equal(await pane.locator(".preview-details .card-list li:visible").count(), 4);
   // A producer can list all the items without reporting a separate total.
   change(() => { delete list.progress; list.items.pop(); });
-  await assertSoon(async () => assert.deepEqual(await foldKeys(page), ["3 of 3 complete", "Details"]));
-  for (const mutate of [() => { list.before = 1; }, () => { list.before = 0; list.progress = { completed: 3, total: 3 }; list.items[0].state = "attention"; }]) {
-    change(mutate);
-    await assertSoon(async () => assert.deepEqual(await foldKeys(page), ["All tasks", "Details"]));
-  }
+  await assertSoon(async () => assert.equal(await pane.locator(".preview-details .card-list li").count(), 3));
   assert.deepEqual(sends(), []);
   await run.click();
   await assertSoon(() => assert.deepEqual(sends(), ["send:a:send:/skill:reflect"]));
@@ -1653,9 +1649,9 @@ check("preview keeps an answer, highlights planning and prioritizes a blocker", 
   change(() => { Object.assign(world.sessions[0], { status: "running", workflow: { ...FLOW(0), lens: { doing: "Writing plan",
     stages: [{ label: "inspect", state: "done" }, { label: "draft", state: "active" }] } } }); });
   await factOf(page, "Doing").getByText("Writing plan").waitFor();
-  assert.match(await factOf(page, "Now").innerText(), /Step 1 of /);
+  assert.match(await factOf(page, "Plan").innerText(), /inspect[^]*draft/, "the step's row names it, so Now does not");
+  assert.doesNotMatch(await factOf(page, "Now").innerText(), /Step/);
   assert.match(await body.innerText(), /covers the pier/, "a working agent's own words stay open");
-  assert.doesNotMatch(await body.innerText(), /inspect/);
   change(() => { world.sessions[0] = session("a", { status: "waiting", ...attention("blocked", "r1", "Missing phone view") }); });
   await body.locator(".preview-headline").waitFor();
   await assertSoon(async () => assert.deepEqual(await foldKeys(page), ["Latest message", "Details"]));
@@ -7897,9 +7893,9 @@ check("a working helper's page says what it was asked, by which agent, for how l
     await open(page, "/#/s/a/a/h1");
     await helperField(page, "Now").getByText("Running").waitFor();
     // In reading order: what it was asked, its latest words, what it does now; the rest is folded.
-    const tops = await page.evaluate(() => [".task-text", ".preview-said", ".run-line", ".fold-key"].map((name) => document.querySelector(`.helper-page ${name}`).getBoundingClientRect().top));
+    const tops = await page.evaluate(() => [".asked .task-text", ".preview-said", ".run-line", ".fold-key"].map((name) => document.querySelector(`.helper-page ${name}`).getBoundingClientRect().top));
     assert.deepEqual(tops, tops.toSorted((a, b) => a - b), `order at ${width}`);
-    assert.deepEqual(await page.locator(".helper-page .fold-key").allTextContents(), ["Conversation", "Details"]);
+    assert.deepEqual(await page.locator(".helper-page .fold-key").allTextContents(), ["Conversation", "Commands", "Details"]);
     assert.equal(await page.locator(".transcript > :is(.turn, .turn-line)").count(), 0, "the conversation is folded");
     assert.deepEqual([await reply(page).count(), await page.locator(".conversation-key.btn").count()], [0, 0], "read only, on one page");
     await page.locator(".helper-page .preview-said", { hasText: "Checked file 7" }).waitFor();
@@ -7908,13 +7904,14 @@ check("a working helper's page says what it was asked, by which agent, for how l
     await helperField(page, "Agent").getByText("code-critic").waitFor();
     assert.match(await helperField(page, "Time").innerText(), /^Started .*, running for 4m/u);
     assert.equal(await helperField(page, "Used").innerText(), "$0.42, 61k tokens");
-    assert.match(await helperField(page, "Commands").innerText(), /git diff main/u);
+    await helperFold(page, "Commands").click();
+    assert.match(await page.locator("#fold-commands").innerText(), /git diff main/u);
     assert.match(await helperField(page, "Where").innerText(), /shop.*checkout-004/su);
     await page.locator(".readout .ro-model", { hasText: "opus4.5 high" }).waitFor();
-    const task = helperField(page, "Task");
+    const task = helperField(page, "Checkout flow");
     assert.match(await task.locator(".task-text").innerText(), /^Review the address validation diff/u);
     const folded = (await task.locator(".task-text").boundingBox()).height;
-    await task.getByRole("button", { name: "Show all" }).click();
+    await task.getByRole("button", { name: "Show full message" }).click();
     await assertSoon(async () => assert.ok((await task.locator(".task-text").boundingBox()).height > folded));
     assert.match(await task.innerText(), /6\. Check file 6/u);
     assert.doesNotMatch(await task.innerText(), /Parent session id/u, "without the contract its producer adds");
@@ -7944,7 +7941,7 @@ check("a helper that ended shows its answer as text that acts on nothing; next a
   await helperFold(page, "Task").click();
   await page.locator("#fold-task .task-text").waitFor();
   assert.ok((await answer.boundingBox()).y < (await page.locator(".preview-folds").boundingBox()).y);
-  assert.equal(await page.locator(".helper-page").getByRole("button", { name: "Show all" }).count(), 0, "a short task has no key");
+  assert.equal(await page.locator(".helper-page").getByRole("button", { name: "Show full message" }).count(), 0, "a short task has no key");
   // An answer from before a failure is not called final.
   await page.getByRole("button", { name: /^Previous subagent: /u }).click();
   await answer.getByRole("heading", { name: /^Last saved answer/u }).waitFor();
@@ -8449,7 +8446,7 @@ check("a helper's live calls never move the words being read or drop the keyboar
     await openHelperChat(page);
     await turnWith(page, "Checked file 13").waitFor({ state: "attached" });
     await helperField(page, "Now").locator(".live", { hasText: "one.ts" }).waitFor();
-    const key = page.locator(".helper-page").getByRole("button", { name: "Show all" }).first();
+    const key = page.locator(".helper-page").getByRole("button", { name: "Show full message" }).first();
     await key.focus();
     act({ recent });
     await helperField(page, "Now").getByText("Waiting for the model").waitFor();
@@ -18778,7 +18775,7 @@ check("preview: each state has its own order and words at 390, 820 and 1440", as
     const activity = (age) => width < 760 ? ` Last activity ${age} ago` : `, last activity ${age} ago`;
     const line = (state, age) => width < 760 ? `${state}${age ? activity(age) : ""}` : `${state}${age ? activity(age) : ""}`;
     for (const [id, state, project, order] of [
-      ["work", line("Working", "20s"), "storefront", ["Goal", "Guest checkout for shoppers", "You", "Agent", "Words of work.", "Now", "Tasks", "Subagents", "Queued", "All tasks", "Commands", "Details"]],
+      ["work", line("Working", "20s"), "storefront", ["Goal", "Guest checkout for shoppers", "You", "Agent", "Words of work.", "Now", "Tasks", "Subagents", "Queued", "Commands", "Details"]],
       ["silent", line("Working", "3h"), "moonland", ["Goal", "Audit the game", "You", "Agent", "Words of silent.", "Now", "Details"]],
       ["ask", "Asks you", "data", ["Which layout?", "Mark read|Later…", "You", "Latest message", "Details"]],
       ["ready", "Ready", "homepage", ["PRs merged", "Both are live.", "Sign in once.", "Use as reply|Mark read|Later…", "Evidence", "Goal", "You", "Latest message", "Details"]],
@@ -18799,7 +18796,7 @@ check("preview: each state has its own order and words at 390, 820 and 1440", as
     }
     await open(page, "/#/preview/work");
     assert.match(await factOf(page, "Now").innerText(), /^Running npm run test -- payment\s+2\ds\s+Step 2 of 3: Execute$/u);
-    assert.match(await factOf(page, "Tasks").innerText(), /6\/15\s+Wire the form$/u);
+    assert.match(await factOf(page, "Tasks").innerText(), /6\/15\s+\S?\s*Wire the form\s+Show 1 more$/u);
     assert.equal(await factOf(page, "Doing").count(), 0, "the current item is said once");
     assert.equal((await factOf(page, "Subagents").innerText()).replace(/\s+/gu, " "), "critic-1 Check part 1 critic-2 Check part 2 1 more");
     assert.deepEqual((await factOf(page, "Queued").locator("li").allInnerTexts()).map((text) => text.replace(/\s+/gu, " ")), ["Use the sandbox key Sent after the current step", "Then the changelog Sent when the agent finishes", "1 more"]);
@@ -19150,6 +19147,235 @@ if (process.env.SHOTS) for (const scheme of ["light", "dark"]) for (const [width
   say("a", "assistant", "The docs are in, and the queue shows every message.");
   await assertSoon(async () => assert.deepEqual(await factLabels(p), ["Goal", "You", "Agent", "Outcome"]));
   await shot("resting");
+}));
+
+/** A plan in Execute: the active phase counts the list's own tasks, as its producer sends them, inside a whole plan of nine. */
+const PLAN_TASKS = ["Server route", "Show both messages", "Test at phone width", "Update the docs"];
+const planFlow = (at = 1, { progress = { completed: at, total: 4 }, texts = PLAN_TASKS } = {}) => ({ steps: STEPS_PEX, activeIndex: 1, updatedAt: 1, lens: {
+  progress: { completed: 3 + at, total: 9, unit: "tasks" },
+  stages: [{ label: "Server", state: "done", progress: { completed: 3, total: 3 } }, { label: "Page", state: "active", progress: { completed: at, total: 4 } }, { label: "Docs", state: "pending", progress: { completed: 0, total: 2 } }],
+  list: { label: "TASKS", before: 0, after: 0, progress, items: texts.map((text, index) => ({ text, state: index < at ? "done" : index === at ? "active" : "pending" })) } } });
+const plain = (text) => text.replace(/[\u{E000}-\u{F8FF}]/gu, "").replace(/\s+/gu, " ").trim();
+const taskItems = (page) => factOf(page, "Tasks").locator("li > span:last-child").allInnerTexts();
+/** The same exchange and plan on a main agent's preview and on a subagent's page. */
+function bothPages(workflow) {
+  talk(4, { workflow });
+  const [a] = world.sessions;
+  world.sessions.push(session("kid", { kind: "subagent", parentId: "a", agentName: "runner-page", title: "runner-page", status: "running", piSessionId: undefined, interaction: undefined, createdAt: Date.now() - 12 * MIN, workflow,
+    activity: { ...a.activity, recent: [{ tool: "read", detail: "a.ts", at: Date.now() - 40_000 }] } }));
+  world.bridges.set("kid", "inst-kid");
+  world.writable = new Set(["kid"]);
+  world.busy.add("kid");
+  world.spoken.add("kid");
+  say("kid", "user", HELPER_TASK, Date.now() - 12 * MIN);
+  for (let n = 1; n < 4; n += 1) work("kid", `Note ${n} about the queue.`, undefined, Date.now() - 4 * MIN);
+  work("kid", "Found it. The list was cut at two.", undefined, Date.now() - MIN - 5_000);
+}
+const planChange = (workflow, more = {}) => change(() => { world.sessions = world.sessions.map((row) => row.id === "b" ? row : { ...row, workflow, ...more }); });
+
+for (const [width, height] of PREVIEW_WIDTHS) check(`one format: a main agent and a subagent show messages, then step and tasks without a fold, at ${width}`, async (page) => withPage(page, { viewport: { width, height }, hasTouch: width === 390 }, async (p) => {
+  bothPages(planFlow());
+  for (const [path, first, folds] of [["/#/preview/a", ["Goal", "You"], ["Details"]], ["/#/s/a/a/kid", ["Queue fix"], ["Conversation", "Commands", "Details"]]]) {
+    await open(p, path);
+    await earlierKey(p).waitFor();
+    // The subagents row is the main agent's own.
+    assert.deepEqual((await factLabels(p)).filter((label) => label !== "Subagent"), [...first, "Agent", "Now", "Execute", "Tasks"]);
+    assert.deepEqual(await metaOf(p), ["1m ago · 3 earlier messages"]);
+    assert.match(plain(await factOf(p, "Now").innerText()), /^Running npm test 1\ds$/u, "the named row says the step");
+    // Both count this phase's four tasks: only the meter says it.
+    assert.doesNotMatch(await factOf(p, "Execute").innerText(), /\d/u);
+    assert.match(await factOf(p, "Execute").innerText(), /Server[^]*Page[^]*Docs/u);
+    const tasks = factOf(p, "Tasks");
+    assert.equal(await tasks.locator(".meter").count(), 1);
+    assert.equal(await tasks.locator(".count").innerText(), "1/4");
+    assert.deepEqual(await taskItems(p), PLAN_TASKS.slice(1, 3));
+    assert.deepEqual(await foldKeys(p), folds);
+    // By keyboard: the key opens the rest, keeps focus through an update, and closes it.
+    const key = tasks.locator(".tasks-key");
+    assert.equal(await key.innerText(), "Show 2 more");
+    const box = await key.boundingBox();
+    assert.ok(box.width >= 44 && box.height >= 44);
+    await key.focus();
+    await p.keyboard.press("Enter");
+    await assertSoon(async () => assert.deepEqual(await taskItems(p), PLAN_TASKS));
+    planChange(planFlow(2));
+    await assertSoon(async () => assert.equal(await tasks.locator(".count").innerText(), "2/4"));
+    assert.deepEqual([await key.innerText(), await key.getAttribute("aria-expanded"), await key.evaluate((el) => el === document.activeElement)], ["Show fewer", "true", true]);
+    await p.keyboard.press("Enter");
+    await assertSoon(async () => assert.deepEqual(await taskItems(p), PLAN_TASKS.slice(2)));
+    // A meter that counts more than the phase says so.
+    planChange(planFlow(1, { progress: { completed: 4, total: 9 } }));
+    await assertSoon(async () => assert.equal(await tasks.locator(".count").innerText(), "4/9 in all"));
+    assert.match(plain(await factOf(p, "Execute").innerText()), /Page 1\/4/u);
+    planChange(planFlow());
+    // Details keeps the step's place, and neither the nodes nor the list again.
+    await unfoldIn(p, "Details");
+    const details = p.locator("#fold-details");
+    assert.match(await details.innerText(), /Step\s+2 of 3: Execute/u);
+    assert.equal(await details.locator(".step-nodes, .card-list").count(), 0);
+    assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  }
+}));
+
+check("one format: a finished list takes no space, and at rest an unfinished one is its count and open item", async (page) => {
+  bothPages(planFlow(4));
+  for (const path of ["/#/preview/a", "/#/s/a/a/kid"]) {
+    await open(page, path);
+    await factOf(page, "Tasks").waitFor();
+    // This phase is done and the plan is not: the whole count alone.
+    assert.equal(plain(await factOf(page, "Tasks").innerText()), "7/9 in all");
+    planChange({ ...planFlow(4), lens: { ...planFlow(4).lens, progress: { completed: 4, total: 4 } } });
+    await factOf(page, "Tasks").waitFor({ state: "detached" });
+    await unfoldIn(page, "Details");
+    assert.equal(await page.locator("#fold-details .card-list li").count(), 4);
+    planChange(planFlow(4));
+    await factOf(page, "Tasks").waitFor();
+  }
+  await open(page, "/#/preview/a");
+  world.busy.delete("a");
+  change(() => { world.sessions = world.sessions.filter((row) => row.id !== "kid").map((row) => row.id === "a" ? { ...row, status: "idle", activity: undefined, workflow: planFlow() } : row); });
+  await assertSoon(async () => assert.deepEqual(await factLabels(page), ["Goal", "You", "Agent", "Tasks"]));
+  assert.deepEqual([await factOf(page, "Tasks").locator(".count").innerText(), await taskItems(page)], ["1/4", ["Show both messages"]]);
+  await unfoldIn(page, "Details");
+  assert.match(plain(await page.locator("#fold-details").innerText()), /Step 2 of 3: Execute Execute .*Page/u);
+});
+
+check("one format: the meter says `in all` only for a count known to hold the phase's, and a number that means something else stays on both", async (page) => {
+  const lensOf = (stages, progress) => { const flow = planFlow(1, { progress }); return { ...flow, lens: { ...flow.lens, stages } }; };
+  const done = { label: "Page", state: "done", progress: { completed: 4, total: 4 } };
+  const gate = (completed, total) => ({ label: "Acceptance", state: "active", gate: true, progress: { completed, total } });
+  bothPages(planFlow());
+  for (const path of ["/#/preview/a", "/#/s/a/a/kid"]) {
+    await open(page, path);
+    for (const [stages, progress, node, count] of [
+      // A gate counts criteria, not tasks: more than the list, fewer, or as many.
+      [[done, gate(3, 5)], { completed: 1, total: 4 }, /Acceptance 3\/5/u, "1/4"],
+      [[done, gate(1, 3)], { completed: 1, total: 4 }, /Acceptance 1\/3/u, "1/4"],
+      [[done, gate(1, 4)], { completed: 1, total: 4 }, /Acceptance 1\/4/u, "1/4"],
+      // A larger count that is not the phases' sum, and a phase that sends no count.
+      [[done, { label: "Docs", state: "active", progress: { completed: 1, total: 2 } }], { completed: 1, total: 9 }, /Docs 1\/2/u, "1/9"],
+      [[{ label: "Page", state: "done" }, { label: "Docs", state: "active", progress: { completed: 1, total: 2 } }], { completed: 5, total: 6 }, /Docs 1\/2/u, "5/6"],
+      [[done, { label: "Docs", state: "active", progress: { completed: 1, total: 2 } }], { completed: 5, total: 6 }, /Docs 1\/2/u, "5/6 in all"],
+    ]) {
+      planChange(lensOf(stages, progress));
+      await assertSoon(async () => { assert.equal(await factOf(page, "Tasks").locator(".count").innerText(), count); assert.match(plain(await factOf(page, "Execute").innerText()), node); });
+    }
+    planChange(planFlow());
+  }
+});
+
+check("one format: a subagent at rest keeps its phase's count, which no meter on its page says", async (page) => {
+  const flow = planFlow();
+  bothPages({ ...flow, lens: { stages: flow.lens.stages, progress: { completed: 1, total: 4 } } });
+  world.busy.delete("kid");
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "kid" ? { ...row, status: "idle", activity: undefined } : row); });
+  await open(page, "/#/s/a/a/kid");
+  await unfoldIn(page, "Details");
+  assert.equal(await page.locator(".helper-page .meter").count(), 0);
+  assert.match(plain(await page.locator("#fold-details").innerText()), /Page 1\/4/u);
+});
+
+for (const [width, size] of [[390, "150%"], [320, "100%"], [320, "150%"]]) check(`one format: a long phase name wraps with its count, at ${width} and ${size}`, async (page) => withPage(page, { viewport: { width, height: 844 }, hasTouch: true }, async (p) => {
+  const flow = planFlow();
+  const stages = [{ label: "Server", state: "done", progress: { completed: 3, total: 3 } }, { label: "Reading place and focus kept", state: "active", progress: { completed: 1, total: 6 } }];
+  bothPages({ ...flow, lens: { ...flow.lens, stages } });
+  for (const path of ["/#/preview/a", "/#/s/a/a/kid"]) {
+    await open(p, path);
+    await p.evaluate((value) => { document.documentElement.style.fontSize = value; }, size);
+    const nodes = factOf(p, "Execute").locator(".step-nodes");
+    await nodes.waitFor();
+    await hubFonts(p);
+    assert.match(plain(await nodes.innerText()), /kept 1\/6/u);
+    const [room, ...ends] = await nodes.evaluate((el) => [el.getBoundingClientRect().right, ...[...el.querySelectorAll(".sp-node > span")].flatMap((part) => {
+      // Without the space before a count, which hangs past a line's end.
+      const text = part.firstChild, range = document.createRange();
+      range.setStart(text, text.data.length - text.data.trimStart().length);
+      range.setEnd(text, text.data.length);
+      return [...range.getClientRects()].map((box) => box.right);
+    })]);
+    assert.ok(ends.every((end) => end <= room + 1), `${path}: ${JSON.stringify([room, ends])}`);
+    if (process.env.SHOTS) await p.screenshot({ path: join(process.env.SHOTS, `phase-${path.endsWith("kid") ? "subagent" : "main"}-${width}-${parseInt(size)}.png`) });
+  }
+}));
+
+check("one format: a subagent's task is named by who started it, and an older bridge or a missing fact leaves no row", async (page) => {
+  bothPages(undefined);
+  await open(page, "/#/s/a/a/kid");
+  const asked = factOf(page, "Queue fix");
+  await asked.waitFor();
+  assert.deepEqual(await factLabels(page), ["Queue fix", "Agent", "Now"]);
+  assert.match(plain(await asked.innerText()), /^12m ago Review the address/u);
+  const text = asked.locator(".task-text");
+  const line = await text.evaluate((el) => parseFloat(getComputedStyle(el).lineHeight));
+  assert.ok((await text.boundingBox()).height <= 2 * line + 1, "two lines");
+  await asked.getByRole("button", { name: "Show full message" }).click();
+  assert.match(await text.innerText(), /6\. Check file 6/u);
+  await asked.getByRole("button", { name: "Show less" }).click();
+  await assertSoon(async () => assert.ok((await text.boundingBox()).height <= 2 * line + 1));
+  // An older bridge: the transcript's own words, with their time and no count.
+  world.writable.delete("kid");
+  await assertSoon(async () => assert.deepEqual(await metaOf(page), ["1m ago"]));
+  assert.deepEqual(await factLabels(page), ["Queue fix", "Agent", "Now"]);
+  // A nested one is named by the subagent that started it; a long name keeps the column.
+  change(() => { world.sessions.push(session("deep", { kind: "subagent", parentId: "kid", agentName: "reader", status: "running", createdAt: Date.now(), taskPreview: "Read it", piSessionId: undefined, interaction: undefined })); world.sessions.find((row) => row.id === "kid").agentName = "supervisor-of-the-shared-preview-screens"; });
+  await open(page, "/#/s/a/a/deep");
+  await factOf(page, "supervisor-of-the-shared-preview-screens").getByText("Read it").waitFor();
+  assert.deepEqual(await factLabels(page), ["supervisor-of-the-shared-preview-screens", "Now"]);
+  const columns = await page.locator(".asked").evaluate((el) => [...el.children].map((child) => { const box = child.getBoundingClientRect(); return [box.left, box.right]; }));
+  assert.ok(columns[0][1] <= columns[1][0] && columns[0][1] - columns[0][0] < 100, "the name wraps in its column");
+});
+
+check("one format: long tasks and enlarged text fit, and a step or task that changes does not move what is read", async (page) => {
+  const long = PLAN_TASKS.map((text) => `${text}, also for a subagent whose name and task are long, with averyveryverylongidentifierwithoutanybreakinit_${"x".repeat(40)}`);
+  bothPages(planFlow(1, { texts: long }));
+  for (const path of ["/#/preview/a", "/#/s/a/a/kid"]) for (const [width, size] of [[340, "150%"], [390, "200%"], [820, "150%"]]) {
+    await page.setViewportSize({ width, height: 600 });
+    await open(page, path);
+    await page.evaluate((value) => { document.documentElement.style.fontSize = value; }, size);
+    await factOf(page, "Tasks").locator(".tasks-key").click();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${path} at ${width}, ${size}`);
+    // Reading the tasks, just under the header, while the message above them grows and a task ends.
+    await hubFonts(page);
+    const top = () => factOf(page, "Tasks").evaluate((el) => el.getBoundingClientRect().top - document.querySelector(".band").getBoundingClientRect().bottom);
+    await page.evaluate((by) => window.scrollBy(0, by), await top() - 4);
+    assert.ok(Math.abs(await top() - 4) <= 1, "the tasks can be read from the top");
+    const id = path.endsWith("kid") ? "kid" : "a";
+    const said = page.locator(".agent-said > .preview-said");
+    const height = (await said.boundingBox()).height;
+    say(id, "assistant", LONG_MESSAGE);
+    planChange(planFlow(2, { texts: long }));
+    await assertSoon(async () => { assert.ok((await said.boundingBox()).height > height + 20); assert.equal(await factOf(page, "Tasks").locator(".count").innerText(), "2/4"); });
+    assert.ok(Math.abs(await top() - 4) <= 1, `${path} at ${width}: moved to ${await top()}`);
+    bothPages(planFlow(1, { texts: long }));
+    await page.reload();
+  }
+});
+
+if (process.env.SHOTS) for (const scheme of ["light", "dark"]) for (const [width, height] of PREVIEW_WIDTHS) check(`one format pictures ${scheme} ${width}`, async (page) => withPage(page, { viewport: { width, height }, colorScheme: scheme, hasTouch: width < 1000, deviceScaleFactor: 2 }, async (p) => {
+  const shot = async (name) => { await hubFonts(p); await p.waitForTimeout(200); await p.screenshot({ path: join(process.env.SHOTS, `shared-${name}-${width}-${scheme}.png`) }); };
+  bothPages(planFlow());
+  for (const [name, path] of [["main", "/#/preview/a"], ["subagent", "/#/s/a/a/kid"]]) {
+    planChange(planFlow());
+    await open(p, path);
+    await factOf(p, "Tasks").waitFor();
+    await shot(name);
+    planChange(planFlow(1, { progress: { completed: 4, total: 9 }, texts: PLAN_TASKS.map((text) => `${text}, also for a subagent whose name and whose own task are long enough to wrap`) }));
+    await factOf(p, "Tasks").getByText("in all").waitFor();
+    await factOf(p, "Tasks").locator(".tasks-key").click();
+    await shot(`${name}-long`);
+    await p.evaluate(() => { document.documentElement.style.fontSize = "150%"; });
+    await shot(`${name}-large`);
+  }
+  await open(p, "/#/preview/a");
+  world.busy.delete("a");
+  change(() => { world.sessions = world.sessions.filter((row) => row.id !== "kid").map((row) => row.id === "a" ? { ...row, status: "idle", activity: undefined, workflow: planFlow() } : row); });
+  await assertSoon(async () => assert.deepEqual(await factLabels(p), ["Goal", "You", "Agent", "Tasks"]));
+  await shot("main-rest");
+  bothPages(planFlow());
+  world.sessions[0].title = "Orchestrate the shared preview for both pages";
+  await open(p, "/#/s/a/a/kid");
+  await factOf(p, "Tasks").waitFor();
+  await shot("subagent-long-name");
 }));
 
 check("overview: an older bridge shows its words in the same order with no age and no count", async (page) => {

@@ -6,7 +6,7 @@ import type { SessionSection } from "../core/session-bucket.js";
 import { listedParent } from "../core/session-tree.js";
 import { artifactText } from "../core/session-context.js";
 import { plainTerminalText } from "../core/terminal-text.js";
-import type { HelperEnd, HelperEnding, RuntimeSession, SessionAction, SessionAttentionKind, SessionSpend, SessionCompaction, SessionClosure, SessionStatus, WorkflowLensState } from "../core/types.js";
+import type { HelperEnd, HelperEnding, RuntimeSession, SessionAction, SessionAttentionKind, SessionSpend, SessionCompaction, SessionClosure, SessionStatus, WorkflowLensCount, WorkflowLensState } from "../core/types.js";
 import { evidenceAction, foldedWord, foldsAway, handoffEvidence, declaredRun, helperSplit, isCompacting, leadTakesCount, orchestrates, outcomeHeadline, rowDoing, rowLead, runCount, sameName, waitedFor, waitingForHelpers, waitingWord, waitWords, type HandoffEvidence, type HelperWait, type RowLead, type RowLeadFacts } from "../core/row-lead.js";
 import { activityLabel, fitRun, fitStepper, runParts, workflowStepper, type StepperPart } from "../core/stepper.js";
 import { searchableValues } from "../core/dashboard-filter.js";
@@ -156,6 +156,9 @@ export interface InboxChild { id: string; name: string; under?: string; status: 
 export interface InboxHelper {
   /** The subagent a nested one is listed under; absent when that is the main session. */
   under?: HelperLink;
+  /** When its producer launched it with its task, and the agent that did; no name once a removal moved it under another. */
+  startedAt: number;
+  startedBy?: string;
   agent?: string;
   /** The whole task when `whole`, with its line breaks; else the producer's short preview. */
   task?: { text: string; whole?: true };
@@ -191,6 +194,8 @@ export interface InboxCard {
   errorAt?: number;
   /** The current workflow step's nodes with every label, as the dashboard card draws them. */
   stepper?: InboxStepper;
+  /** The active node's own count. `all` adds up every phase, only when each sends its count. A gate counts something else, so it has no `phase`. */
+  nodeCount?: { text: string; phase?: true; all?: WorkflowLensCount };
   /** A lens without a stepper keeps its stages, pass and summary on WHERE. */
   stages?: { label: string; state: "done" | "active" | "pending" }[];
   pass?: number;
@@ -588,6 +593,8 @@ function inboxHelper(child: RuntimeSession, starter: RuntimeSession, family: rea
   const preview = boundedText(child.taskPreview, CARD_CHARS);
   return {
     ...(starter.kind === "subagent" ? { under: link(starter)! } : {}),
+    startedAt: child.createdAt,
+    ...(child.parentId === starter.id ? { startedBy: starter.kind === "subagent" ? childName(starter) : displayTitle(starter) } : {}),
     ...optional("agent", child.agentType, 60),
     // The bridge bounded it and took its terminal codes out.
     ...(child.task ? { task: { text: child.task, whole: true as const } } : preview ? { task: { text: preview } } : {}),
@@ -620,6 +627,18 @@ export function inboxChild(sessions: RuntimeSession[], parentId: string, childId
     card: { ...inboxCard(child, descendants, "active", now), helper: inboxHelper(child, projection.allTree.get(listedParent(child)!)!, family) },
     ...(details ? { details } : {}),
   };
+}
+
+function nodeCount(row: RuntimeSession): InboxCard["nodeCount"] {
+  const stages = workflowStepper(row.workflow)?.stages ?? [];
+  const active = stages.find((stage) => stage.state === "active");
+  if (!active?.progress) return undefined;
+  const text = `${active.progress.completed}/${active.progress.total}`;
+  if (active.gate) return { text };
+  const phases = stages.filter((stage) => !stage.gate);
+  if (phases.length < 2 || !phases.every((stage) => stage.progress)) return { text, phase: true };
+  const sum = (key: keyof WorkflowLensCount) => phases.reduce((total, stage) => total + stage.progress![key], 0);
+  return { text, phase: true, all: { completed: sum("completed"), total: sum("total") } };
 }
 
 /** `2 of 5: Execute`, in the producer's own steps and labels; a session without a position only when one stage is active. */
@@ -669,6 +688,7 @@ function inboxCard(row: RuntimeSession, descendants: readonly RuntimeSession[], 
     ...(failedTurn(row) ? { error: turnEndWords(failedTurn(row)!).detail } : {}),
     ...((row.status === "error" || failedTurn(row)) && faultAt(row) !== undefined ? { errorAt: faultAt(row) } : {}),
     ...(step ? { step } : {}),
+    ...(nodeCount(row) ? { nodeCount: nodeCount(row)! } : {}),
     ...(stepper ? { stepper } : {
       ...(lens?.stages?.length ? { stages: lens.stages.map((stage) => ({ label: text(stage.label, 40) ?? "", state: stage.state })) } : {}),
       ...(lens?.pass ? { pass: lens.pass } : {}),

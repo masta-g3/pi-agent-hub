@@ -841,10 +841,10 @@ function noteHelper(chat, id, page) {
   if (!page.unchanged) {
     const said = page.items.findLast((item) => item.role === "assistant" && item.text.trim());
     const last = page.items.at(-1);
-    if (said) chat.words = said.text;
+    if (said) chat.words = said;
     chat.answer = last?.role === "assistant" && !last.interim ? last : undefined;
   }
-  chat.writes = page.live?.text;
+  chat.writes = page.live;
 }
 
 /** The recorded text that live text became: the message's newest, as the bridge sends it. */
@@ -5296,9 +5296,13 @@ function helperTime({ run, ended }) {
   return [`Started ${timeLabel(run.since)}, `, ...(took ? [`took ${took}`] : ["running for ", h("span", { class: "activity-time", "data-since": String(run.since) }, runTime(run.since))])];
 }
 
+/** The words of a helper whose bridge sends none, from its transcript: the message being written, else its latest one. */
+const wordsRead = ({ writes, words } = {}) => writes ? { lastMessage: writes.text, lastMessageAt: writes.at, writing: true } : words && { lastMessage: words.text, lastMessageAt: words.at };
+
 /**
- * A helper's page above its transcript, in the preview's look. While it works: its task, its latest words, the call in
- * flight, and what waits for it. Once its run is over: how it ended when it failed or was stopped, then its answer in full. The rest folds.
+ * A helper's page above its transcript, in the preview's format. While it works: what it was asked and by whom, its latest
+ * words, what it does and how far it is. Once its run is over: how it ended when it failed or was stopped, then its answer
+ * in full. The rest folds.
  */
 function syncHelper(root, session, data, chat, asks) {
   const { card, result, unavailable, interaction } = data;
@@ -5307,19 +5311,20 @@ function syncHelper(root, session, data, chat, asks) {
   const memo = cardMemo(id);
   const folds = helperFolds(id);
   const live = isLive(session);
+  const active = live || Boolean(session.wait);
   const ended = helper.ended?.how;
   const broken = ended === "failed" || ended === "stopped" || session.status === "error";
   // Saved, else what ended the conversation this page holds.
   const answer = live ? undefined : result?.text !== undefined ? result : chat?.answer && { text: chat.answer.text, at: chat.answer.at, said: true };
   // Its bridge's words, with their time and count; an older one leaves the transcript's.
-  const said = !answer && interaction?.lastMessage ? interaction : undefined;
-  const words = live && !said ? chat?.writes ?? chat?.words : undefined;
+  const said = answer ? undefined : interaction?.lastMessage ? interaction : live ? wordsRead(chat) : undefined;
   if (memo.earlier && !(said?.turn?.branchId === memo.earlier.turn.branchId && said.turn.user === memo.earlier.turn.user)) memo.earlier = undefined;
   // With its conversation open they stand there, where they will be recorded.
   const waiting = waitingField(session, interaction?.queued, memo, []);
   const running = card.running;
   const now = !live || running || asks ? undefined : session.work?.compacting || session.compacting ? "Compacting\u2026" : chat?.writes || interaction?.writing ? "Writing\u2026" : interaction?.thinking ? "Thinking\u2026" : chat ? "Waiting for the model" : undefined;
-  const nowLines = live || session.wait ? nowParts(session, { call: running, callText: running?.detail, now, step: card.step && stepWords(card.step) }, memo) : [];
+  const progress = progressFacts(session, card, active, active);
+  const nowLines = active ? nowParts(session, { call: running, callText: running?.detail, now, step: progress.step ? undefined : card.step && stepWords(card.step) }, memo) : [];
   const used = [helper.spend?.cost !== undefined && dollars(helper.spend.cost), helper.spend?.tokens !== undefined && `${tokenCount(helper.spend.tokens)} tokens`].filter(Boolean).join(", ");
   const place = whereField(session, card);
   const details = [
@@ -5327,61 +5332,64 @@ function syncHelper(root, session, data, chat, asks) {
     helper.run && cardField("Time", h("span", {}, helperTime(helper))),
     used && cardField("Used", used),
     session.contextUse && cardField("Context", contextText(session.contextUse)),
-    card.stepper && stepperField(card.stepper),
+    ...progress.rest,
     place.node,
-    card.list && cardField(card.list.label, checklist(card.list, memo)),
+    active && progress.list ? undefined : listField(card.list),
     card.subagents.length > 0 && helpersField(card),
-    card.log.length > 0 && cardField("Commands", cardLog(card.log)),
     data.details && cardField("Status", detailsLine(data.details)),
   ].filter(Boolean);
+  // Its task came with its launch, from the agent that started it; without that name the row only says what it is.
+  const starter = helper.startedBy ?? "Task";
   const facts = [
+    ["asked", starter, live && helper.task && (() => askedField(starter, helper.startedAt, memo))],
+    ["agent", true, said && (() => cardField("Agent", h("div", { class: "agent-said" })))],
     ["now", true, nowLines.length > 0 && (() => cardField("Now"))],
-    ["doing", card.doing, live && card.doing && (() => cardField("Doing", card.doing))],
+    ...(active ? progress.parts : []),
     ...(folds.has("conversation") ? [] : [waiting.part]),
   ].filter(([, , build]) => build);
   const keys = [
     ["task", "Task", !live && helper.task],
     ["conversation", "Conversation", chat?.items.length > 0],
+    ["commands", "Commands", card.log.length > 0],
     ["details", "Details", details.length > 0],
   ].filter(([, , shown]) => shown);
   const opened = (name) => folds.has(name) && keys.some((key) => key[0] === name);
   sync(root, [
     ["ended", JSON.stringify([broken, helper.ended, helper.run, card.error]), broken && (() => h("div", { class: "helper-end" },
       h("p", { class: ended === "stopped" ? "preview-headline" : "preview-headline fault" }, helperTime(helper) ?? "Failed"), card.error && h("p", { class: "pre preview-copy preview-fault" }, card.error)))],
-    ["task", JSON.stringify([helper.task, memo.task]), live && helper.task && (() => taskField(helper.task, memo))],
-    ["said", true, words && (() => saidSection(memo))],
-    ["agent", true, said && (() => cardField("Agent", h("div", { class: "agent-said" })))],
     ["answer", JSON.stringify([answer?.at, answer?.final, answer?.text]), answer && (() => savedAnswer(answer))],
+    ["facts", true, facts.length > 0 && (() => h("section", { class: "preview-facts timeline", "aria-label": "Facts" }))],
     ["none", unavailable ?? "", unavailable && !answer && (() => h("p", { class: "notice" }, unavailable))],
-    ["facts", true, facts.length > 0 && (() => h("section", { class: "preview-facts", "aria-label": "Facts" }))],
     ["folds", true, keys.length > 0 && (() => h("div", { class: "preview-folds" }))],
     ["fold-task", JSON.stringify(helper.task), opened("task") && (() => h("div", { class: "fold-body", id: "fold-task" }, h("div", { class: "task-text" }, helper.task.text)))],
-    ["fold-details", JSON.stringify([card, session.contextUse, session.steps, data.details, memo.list]), opened("details") && (() => h("div", { class: "fold-body", id: "fold-details" }, h("div", { class: "card-fields" }, details)))],
+    ["fold-commands", JSON.stringify(card.log), opened("commands") && (() => h("div", { class: "preview-commands fold-body", id: "fold-commands" }, cardLog(card.log)))],
+    ["fold-details", JSON.stringify([card, session.contextUse, session.steps, data.details, active]), opened("details") && (() => h("div", { class: "fold-body", id: "fold-details" }, h("div", { class: "card-fields" }, details)))],
   ]);
   const part = (name) => root.hubParts.get(name)?.el;
-  if (part("said")) showSaid(part("said"), words, Boolean(chat.writes), true);
-  if (part("agent")) syncAgent(part("agent").querySelector(".agent-said"), session, memo, said, true);
   if (part("facts")) {
     sync(part("facts"), facts);
-    const line = part("facts").hubParts.get("now")?.el.querySelector(".card-value");
-    if (line) sync(line, nowLines);
-    waiting.draw(part("facts"));
+    if (factValue(part("facts"), "asked")) showAsked(factValue(part("facts"), "asked"), helper.task.text);
+    if (factValue(part("facts"), "agent")) syncAgent(factValue(part("facts"), "agent").firstChild, session, memo, said, true);
+    drawWork(part("facts"), { nowLines, progress, waiting, memo });
   }
-  if (part("folds")) {
-    sync(part("folds"), keys.map(([name, label]) => [name, name, () => h("button", { class: `fold-key ${name}-key`, type: "button", ...(name === "conversation" ? {} : { "aria-controls": `fold-${name}` }), onclick: () => toggleHelperFold(name) }, label)]));
-    for (const [name] of keys) part("folds").hubParts.get(name).el.setAttribute("aria-expanded", String(opened(name)));
-  }
+  if (part("folds")) drawFoldKeys(part("folds"), keys, opened, toggleHelperFold);
+}
+
+/** What a helper was asked: about two lines, and a key for the rest. A long name wraps in the label's column. */
+function askedField(name, at, memo) {
+  const field = cardField(name, h("p", { class: "said-meta" }, agoSpan(at)), saidSection(memo, "Task", "task", h("div", { class: "task-text" })));
+  field.classList.add("asked");
+  field.firstChild.title = name;
+  return field;
+}
+function showAsked(value, text) {
+  const root = value.lastChild;
+  root.hubCut = true;
+  if (root.hubText.textContent !== text) root.hubText.textContent = text;
+  root.hubFit();
 }
 
 const cardField = (label, ...value) => h("div", { class: "card-field" }, h("span", { class: "card-label" }, label), h("div", { class: "card-value" }, ...value));
-function taskField(task, memo) {
-  const words = h("div", { class: memo.task ? "task-text" : "task-text clamp" }, task.text);
-  const more = !memo.task && unfold(memo, "task", "Show all");
-  // Only a task the four lines cut gets the key; a turned phone or a late font measures again.
-  if (more) { more.hidden = true; new ResizeObserver(() => { more.hidden = words.scrollHeight <= words.clientHeight + 1; }).observe(words); }
-  return cardField("Task", words, more);
-}
-
 /** Text from a file: it reads as the agent's Markdown, but a link in it only shows where it leads. */
 const inert = (tag, props, ...children) => tag === "a" ? h("span", { title: props.href }, ...children) : h(tag, props, ...children);
 /** The answer a helper saved to its result file, or the one that ended its conversation (`said`). */
@@ -5650,14 +5658,20 @@ function whereField(live, card) {
   return { node, rail: rail.length > 0 };
 }
 
-/** The producer's checklist: its head's meter and count, then its items, folded around the open one unless `all`. */
-function checklist(list, memo, all, head = true) {
-  const shown = listWindow(list, all || memo.list);
+const listItems = (items) => h("ul", { class: "card-list" }, items.map((item) => h("li", { class: `is-${item.state}` }, h("span", { class: "mark", "aria-hidden": "true" }, LIST_MARKS[item.state]), h("span", {}, item.text))));
+/** The producer's own name for its list, `TASKS`, as the page's other labels. */
+const listLabel = (list) => list.label === list.label.toUpperCase() ? titleCase(list.label.toLowerCase()) : list.label;
+/** The whole list, in Details. */
+const listField = (list) => list && cardField(listLabel(list), checklist(list, { list: true }));
+
+/** The producer's checklist: its head's meter and count, then its items, folded around the open one. */
+function checklist(list, memo) {
+  const shown = listWindow(list, memo.list);
   return [
-    head && (list.progress ? h("div", { class: "list-head" }, listMeter(list), h("span", { class: "count" }, taskCount(list.progress)), list.head && h("span", { class: "muted" }, list.head))
+    (list.progress ? h("div", { class: "list-head" }, listMeter(list), h("span", { class: "count" }, taskCount(list.progress)), list.head && h("span", { class: "muted" }, list.head))
       : list.head && h("div", {}, list.head)),
     shown.before ? h("div", { class: "muted" }, `${LIST_MARKS.done} ${shown.before} earlier`) : undefined,
-    h("ul", { class: "card-list" }, shown.items.map((item) => h("li", { class: `is-${item.state}` }, h("span", { class: "mark", "aria-hidden": "true" }, LIST_MARKS[item.state]), h("span", {}, item.text)))),
+    listItems(shown.items),
     shown.after ? h("div", { class: "muted" }, `${LIST_MARKS.pending} ${shown.after} more`) : undefined,
     shown.folded ? unfold(memo, "list", `Show ${shown.folded} more`) : undefined,
   ];
@@ -5676,7 +5690,7 @@ function helpersField(card, showSubs) {
     : cardField("Subagents", h("span", {}, value), split);
 }
 
-const stepperField = (stepper) => h("div", { class: "card-field" }, h("span", { class: "card-label step-name" }, stepper.label), h("div", { class: "card-value" }, stepperNodes(stepper, "full")));
+const stepperField = (stepper) => h("div", { class: "card-field" }, h("span", { class: "card-label step-name" }, stepper.label), h("div", { class: "card-value" }, stepperNodes(stepper, "full wrap")));
 const lifecycleText = (live, card) => card.section === "archived" ? `Archived${live.closure ? ` · ${CLOSURE_LABELS[live.closure]}` : ""}` : card.section === "backlog" ? "Backlog" : undefined;
 
 /**
@@ -6846,21 +6860,100 @@ const nowParts = (session, { call, callText, now, step }, memo) => [
   ["step", step, step && (() => h("span", { class: "muted" }, `Step ${step}`))],
 ].filter(([, , build]) => build);
 
-/** The agent's message as Markdown. While it works, about four lines and a key for the rest; `memo.said` keeps it open. */
-function saidSection(memo, label = "Latest message") {
-  const text = h("div", { class: "preview-copy md" });
-  const key = h("button", { class: "link-btn said-key", type: "button", hidden: true, onclick: () => { memo.said = !memo.said; root.hubFit(); } });
+/**
+ * How far the work is, in one format on a preview and a subagent's page: the current step's nodes under its name, the
+ * tasks with their meter and count, then its running subagents. A list with nothing open left takes no space. When the
+ * active phase counts the same as the meter, only the meter says it, on a page that draws one (`metering`). When the
+ * meter counts all the phases together, its count reads `in all`; any other pair stays as sent. `rest` is what Details holds of the step instead.
+ */
+function progressFacts(session, card, active, metering = true) {
+  const list = !card?.run && card?.list?.items.length ? card.list : undefined;
+  const open = list ? openItem(list.items) : -1;
+  const ticket = session.orchestrator && !session.steps && list?.items.length === 1 && !(list.progress ?? session.progress) ? list.items[0].text : undefined;
+  const over = open < 0 && !list?.after && (list?.progress ? list.progress.completed === list.progress.total : !list?.before);
+  const listed = list && !ticket && !over ? list : undefined;
+  // The producer's whole count stays while its current list is done and more is to come.
+  const progress = card?.run ? undefined : list && !over ? list.progress ?? session.progress : session.progress;
+  const metered = progress && (listed || progress.completed < progress.total) ? progress : undefined;
+  const node = card?.nodeCount;
+  const same = metering && metered && node?.phase && node.text === `${metered.completed}/${metered.total}`;
+  const whole = !same && metered && node?.all?.completed === metered.completed && node.all.total === metered.total;
+  const counted = same && card.stepper?.parts.findLast((part) => part.tone === "accent" && part.text.trim() === node.text);
+  const stepper = !card?.run && card?.stepper && (counted ? { ...card.stepper, parts: card.stepper.parts.filter((part) => part !== counted) } : card.stepper);
+  const item = ticket ?? list?.items[open]?.text;
+  const doing = !card?.run && !session.stepDone && card?.doing && !(item && repeatsText(card.doing, [item])) ? card.doing : undefined;
+  const helpers = card?.subagents.filter(isLive) ?? [];
+  const more = Math.max(session.runningSubagents ?? 0, helpers.length) - Math.min(helpers.length, PREVIEW_HELPERS);
+  const words = (child) => child.compacting ? "Compacting…" : child.doing ?? child.task ?? child.last;
+  const tasks = listed || metered;
+  const label = listed ? listLabel(listed) : "Tasks";
+  return {
+    doing, step: Boolean(stepper), list: Boolean(listed),
+    parts: [
+      ["nodes", JSON.stringify(stepper), active && stepper && (() => stepperField(stepper))],
+      ["tasks", label, tasks && (() => cardField(label))],
+      ["ticket", ticket, ticket && (() => cardField("Ticket", ticket))],
+      ["doing", doing, doing && (() => cardField("Doing", doing))],
+      ["helper", JSON.stringify([helpers.slice(0, PREVIEW_HELPERS).map((child) => [child.name, words(child)]), more, card?.helperSplit]), helpers.length > 0 && (() => cardField(helpers.length > 1 ? "Subagents" : "Subagent",
+        helpers.slice(0, PREVIEW_HELPERS).map((child) => h("span", { class: "fact-helper" }, h("span", {}, child.name), " ", words(child) && h("span", { class: "muted" }, words(child)))),
+        more > 0 && h("span", { class: "muted" }, `${more} more`), card?.helperSplit && h("span", { class: "muted" }, card.helperSplit)))],
+    ],
+    // Now says the step's place where no named row does.
+    rest: [(stepper || !active) && card?.step && cardField("Step", stepWords(card.step)), !active && stepper && stepperField(stepper)],
+    drawTasks(value, memo) { taskLines(value, memo, { list: listed, open, session, active, progress: metered, whole: Boolean(active && stepper && whole) }); },
+  };
+}
+
+/** The meter and count, then the open item and, while it works, the next one; one key opens the producer's whole window and closes it. */
+function taskLines(root, memo, { list, open, session, active, progress, whole }) {
+  const items = list?.items ?? [];
+  const next = open < 0 ? [] : items.slice(open, open + (active ? 2 : 1));
+  const folded = items.length - next.length;
+  const all = !folded || memo.tasks;
+  const shown = all ? items : next;
+  sync(root, [
+    ["head", JSON.stringify([progress, whole, session.steps?.length, all && list?.head]), (progress || all && list?.head) && (() => h("div", { class: "list-head" },
+      progress && [meter(progress.completed, progress.total), h("span", { class: "count" }, taskCount(progress, session), whole && " in all")], all && list?.head && h("span", { class: "muted" }, list.head)))],
+    ["before", list?.before, all && list?.before > 0 && (() => h("div", { class: "muted" }, `${LIST_MARKS.done} ${list.before} earlier`))],
+    ["items", JSON.stringify(shown), shown.length > 0 && (() => listItems(shown))],
+    ["after", list?.after, all && list?.after > 0 && (() => h("div", { class: "muted" }, `${LIST_MARKS.pending} ${list.after} more`))],
+    ["key", true, folded > 0 && (() => h("button", { class: "link-btn tasks-key", type: "button", onclick: () => { memo.tasks = !memo.tasks; render(false); } }))],
+  ]);
+  const key = root.querySelector(":scope > .tasks-key");
+  if (!key) return;
+  const label = all ? "Show fewer" : `Show ${folded} more`;
+  if (key.textContent !== label) key.textContent = label;
+  key.setAttribute("aria-expanded", String(Boolean(all)));
+}
+
+/** The value of one fact, by its part's name. */
+const factValue = (root, name) => root.hubParts.get(name)?.el.querySelector(".card-value");
+/** Fill the facts that change in place, so their keys keep focus. */
+function drawWork(root, { nowLines, progress, waiting, memo }) {
+  if (factValue(root, "now")) sync(factValue(root, "now"), nowLines);
+  if (factValue(root, "tasks")) progress.drawTasks(factValue(root, "tasks"), memo);
+  waiting.draw(root);
+}
+/** The folds' keys, on one line. */
+function drawFoldKeys(root, folds, opened, toggle) {
+  sync(root, folds.map(([name, label]) => [name, label, () => h("button", { class: `fold-key ${name}-key`, type: "button", ...(name === "conversation" ? {} : { "aria-controls": `fold-${name}` }), onclick: () => toggle(name) }, label)]));
+  for (const [name] of folds) root.hubParts.get(name).el.setAttribute("aria-expanded", String(opened(name)));
+}
+
+/** The agent's message as Markdown. While it works, about four lines and a key for the rest; `memo[name]` keeps it open. */
+function saidSection(memo, label = "Latest message", name = "said", text = h("div", { class: "preview-copy md" })) {
+  const key = h("button", { class: "link-btn said-key", type: "button", hidden: true, onclick: () => { memo[name] = !memo[name]; root.hubFit(); } });
   const root = h("section", { class: "preview-said", "aria-label": label }, text, key);
   root.hubText = text;
   root.hubFit = () => {
-    const cut = root.hubCut && !memo.said;
+    const cut = root.hubCut && !memo[name];
     text.classList.toggle("short", Boolean(cut));
-    key.hidden = !root.hubCut || !memo.said && text.scrollHeight <= text.clientHeight + 1;
-    key.textContent = memo.said ? "Show less" : "Show full message";
-    key.setAttribute("aria-expanded", String(Boolean(memo.said)));
+    key.hidden = !root.hubCut || !memo[name] && text.scrollHeight <= text.clientHeight + 1;
+    key.textContent = memo[name] ? "Show less" : "Show full message";
+    key.setAttribute("aria-expanded", String(Boolean(memo[name])));
   };
   // A link past the cut is never focused out of sight.
-  text.addEventListener("focusin", () => { if (text.classList.contains("short")) { memo.said = true; root.hubFit(); } });
+  text.addEventListener("focusin", () => { if (text.classList.contains("short")) { memo[name] = true; root.hubFit(); } });
   new ResizeObserver(() => { if (root.isConnected) root.hubFit(); }).observe(text);
   return root;
 }
@@ -6976,8 +7069,8 @@ function previewPlace(body, header) {
   const pane = body.closest(".board-pane");
   const focus = document.activeElement;
   const box = focus?.getBoundingClientRect();
-  // Not the key under a message, which its growing text pushes down, nor a control scrolled out of view.
-  const held = body.contains(focus) && focus !== body && !focus.matches(".said-key") && box.bottom > header.getBoundingClientRect().bottom && box.top < innerHeight;
+  // Not the key under a message or a list, which what it opens pushes down, nor a control scrolled out of view.
+  const held = body.contains(focus) && focus !== body && !focus.matches(".said-key, .tasks-key") && box.bottom > header.getBoundingClientRect().bottom && box.top < innerHeight;
   // The smallest part: of the agent's words its message, and of the earlier ones the one being read.
   const parts = (el) => el.matches(".preview-facts, .agent-said, .earlier-said") ? [...el.children].flatMap(parts) : el.querySelector(":scope > .card-value > .agent-said") ? parts(el.querySelector(".agent-said")) : [el];
   const at = held ? focus
@@ -7138,13 +7231,6 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const promptAt = ordinary || question ? words.lastPromptAt : undefined;
   const you = ["you", [showPrompt ? prompt : "", promptAt], showPrompt && (() => cardField("You",
     promptAt !== undefined && h("p", { class: "said-meta" }, agoSpan(promptAt)), h("span", { class: "prompt-text", title: prompt }, prompt)))];
-  const list = !card?.run && card?.list;
-  const progress = !card?.run && (list?.progress ?? session.progress);
-  // A run's one ticket shows also once it is committed.
-  const item = list && (list.items[openItem(list.items)] ?? (session.orchestrator && list.items.length === 1 ? list.items[0] : undefined))?.text;
-  const doing = !card?.run && !session.stepDone && card?.doing && !(item && repeatsText(card.doing, [item])) ? card.doing : undefined;
-  const helpers = card?.subagents.filter(isLive) ?? [];
-  const moreHelpers = Math.max(session.runningSubagents, helpers.length) - Math.min(helpers.length, PREVIEW_HELPERS);
   const call = isLive(session) && !session.work?.compacting ? card?.running : undefined;
   // A call's whole text comes with the live read and names the call by its start; an older bridge leaves its short argument.
   const callText = call && (interaction?.call?.at === call.at ? interaction.call.text : call.detail);
@@ -7156,22 +7242,15 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   // A parent whose turn ended waits for its subagents: the work goes on.
   const active = working || Boolean(session.wait);
   const step = card?.step && stepWords(card.step);
-  const nowLines = active ? nowParts(session, { call: working && call, callText, now, step }, memo) : [];
-  const childWords = (child) => child.compacting ? "Compacting…" : child.doing ?? child.task ?? child.last;
-  const progressFacts = [
-    ["tasks", JSON.stringify([progress, item, session.steps?.length]), progress && (() => cardField("Tasks", h("span", { class: "list-head" }, meter(progress.completed, progress.total), h("span", { class: "count" }, taskCount(progress, session))), item && h("span", {}, item)))],
-    // A run of one ticket sends its list without a count. A session with steps of its own lists those, not a ticket.
-    ["ticket", item, !progress && session.orchestrator && !session.steps && item && (() => cardField("Ticket", item))],
-    ["doing", doing, doing && (active || !ordinary) && (() => cardField("Doing", doing))],
-    ["helper", JSON.stringify([helpers.slice(0, PREVIEW_HELPERS).map((child) => [child.name, childWords(child)]), moreHelpers, card?.helperSplit]), helpers.length > 0 && (() => cardField(helpers.length > 1 ? "Subagents" : "Subagent",
-      helpers.slice(0, PREVIEW_HELPERS).map((child) => h("span", { class: "fact-helper" }, h("span", {}, child.name), " ", childWords(child) && h("span", { class: "muted" }, childWords(child)))),
-      moreHelpers > 0 && h("span", { class: "muted" }, `${moreHelpers} more`), card?.helperSplit && h("span", { class: "muted" }, card.helperSplit)))],
-  ];
+  const progress = progressFacts(session, card, ordinary && active);
+  const nowLines = active ? nowParts(session, { call: working && call, callText, now, step: progress.step ? undefined : step }, memo) : [];
+  // At rest the note on what it did is in Details.
+  const progressParts = progress.parts.filter(([name]) => name !== "doing" || active || !ordinary);
   const work = () => [
     ["running", JSON.stringify([call, callText]), working && call && (() => cardField("Running", runningCall(call, callText, memo)))],
     ["wait", JSON.stringify(session.wait), session.wait && (() => cardField("Now", waitFact(session.wait)))],
-    ["now", now, now && (() => cardField("Now", now))],
-    ...progressFacts,
+    ["now-words", now, now && (() => cardField("Now", now))],
+    ...progressParts,
     ["step", step, step && (() => cardField("Step", step))],
   ];
   // One published before your message stands above it too.
@@ -7186,7 +7265,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ["agent", true, message && (() => cardField("Agent", h("div", { class: "agent-said" })))],
     ...(outcomeBefore ? [] : [outcomePart]),
     ["now", true, nowLines.length > 0 && (() => cardField("Now"))],
-    ...progressFacts, waiting.part,
+    ...progressParts, waiting.part,
   ];
   const goalFact = ["goal", goal, goal && (() => cardField("Goal", goal))];
   const artifact = attention?.artifact;
@@ -7199,15 +7278,14 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
 
   // Folds: their keys on one line, what they hold under it. A fold and its key keep their nodes while their contents refresh.
   const folded = showMessage && (question || copy);
-  const complete = list && !working && !list.after && list.items.length > 0 && list.items.every((entry) => entry.state === "done")
-    && (list.progress ? list.progress.completed === list.progress.total : !list.before);
   const place = card && whereField(session, card);
   const extra = !card ? [] : [
     session.contextUse && cardField("Context", contextText(session.contextUse)),
-    card.stepper && !card.run && stepperField(card.stepper),
-    ordinary && !active && step && cardField("Step", step),
-    card.run ? card.doing && cardField("Doing", card.doing) : ordinary && !active && doing && cardField("Doing", doing),
+    ...(ordinary ? progress.rest : [!card.run && card.stepper && stepperField(card.stepper)]),
+    card.run ? card.doing && cardField("Doing", card.doing) : ordinary && !active && progress.doing && cardField("Doing", progress.doing),
     place.node,
+    // What the page shows of the list, else the whole of it; a question and an error leave it out.
+    !card.run && !question && session.status !== "error" && !(progress.list && facts.some(([name]) => name === "tasks")) && listField(card.list),
     // A preview has no bound conversation to leave from, so a fork's original is only named.
     card.forkOf && cardField("From", card.forkOf.title),
     card.subagents.length > 0 && helpersField(card),
@@ -7216,14 +7294,9 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   ].filter(Boolean);
   const folds = [
     ["message", "Latest message", folded],
-    ["tasks", complete ? `${list.progress?.total ?? list.items.length} of ${list.progress?.total ?? list.items.length} complete` : "All tasks", list && !question && session.status !== "error"],
     ["commands", "Commands", card?.log.length > 0 && !question && !copy && session.status !== "error"],
     ["details", "Details", extra.length > 0],
   ].filter(([, , shown]) => shown);
-  const foldKey = (name) => h("button", { class: `fold-key ${name}-key`, type: "button", "aria-controls": `fold-${name}`, onclick: () => {
-    if (!memo.folds.delete(name)) memo.folds.add(name);
-    render(false);
-  } });
   const opened = (name) => memo.folds.has(name) && folds.some((fold) => fold[0] === name);
   const fold = (name) => [`fold-${name}`, true, opened(name) && (() => h("div", { class: `preview-${name} fold-body`, id: `fold-${name}` }))];
   const quiet = card && !session.turnEnd && !working && !copy && !question && !fault && !goal && !headline && !message && !previous && !showPrompt && !session.closure && !facts.length;
@@ -7252,7 +7325,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ["error", error ?? "", error && (() => h("p", { class: "notice" }, error))],
     ["loading", String(Boolean(!data && !error)), !data && !error && (() => h("p", { class: "notice" }, "Loading…"))],
     ["folds", true, folds.length > 0 && !start && (() => h("div", { class: "preview-folds" }))],
-    ...["message", "tasks", "commands", "details"].map(fold),
+    ...["message", "commands", "details"].map(fold),
   ]);
   const part = (name) => body.hubParts.get(name)?.el;
   if (part("asked")) sync(part("asked"), [you]);
@@ -7264,24 +7337,15 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   if (part("facts")) {
     part("facts").classList.toggle("timeline", ordinary);
     sync(part("facts"), facts);
-    const fact = (name) => ordinary && part("facts").hubParts.get(name)?.el.querySelector(".card-value");
-    if (fact("now")) sync(fact("now"), nowLines);
+    const fact = (name) => factValue(part("facts"), name);
     // From before your message: no count, and cut, so it never pushes the rest away.
     if (fact("before")) syncAgent(fact("before").firstChild, session, memo.before ??= {}, { lastMessage: previous.text, lastMessageAt: previous.at }, true);
     if (fact("agent")) syncAgent(fact("agent").firstChild, session, memo, words, active);
     if (card?.run) syncTickets(part("facts").hubParts.get("run").el, session, card.run);
-    waiting.draw(part("facts"));
+    drawWork(part("facts"), { nowLines, progress, waiting, memo });
   }
-  if (part("folds")) {
-    sync(part("folds"), folds.map(([name]) => [name, name, () => foldKey(name)]));
-    for (const [name, label] of folds) {
-      const key = part("folds").hubParts.get(name).el;
-      if (key.textContent !== label) key.textContent = label;
-      key.setAttribute("aria-expanded", String(opened(name)));
-    }
-  }
+  if (part("folds")) drawFoldKeys(part("folds"), folds, opened, (name) => { if (!memo.folds.delete(name)) memo.folds.add(name); render(false); });
   if (part("fold-message")) { sync(part("fold-message"), [["said", true, () => saidSection(memo)]]); showSaid(part("fold-message").firstElementChild, message, Boolean(interaction?.writing), false); }
-  if (part("fold-tasks")) sync(part("fold-tasks"), [["list", JSON.stringify(list), () => h("div", {}, list.head && h("p", { class: "muted" }, list.head), checklist(list, memo, true, false))]]);
   if (part("fold-commands")) sync(part("fold-commands"), [["log", JSON.stringify(card.log), () => cardLog(card.log)]]);
   if (part("fold-details")) sync(part("fold-details"), [["fields", JSON.stringify([card, session.contextUse, session.steps, session.orchestrator, data.details, ordinary, active]), () => h("div", { class: "card-fields" }, extra)]]);
   returnPlace();

@@ -913,7 +913,7 @@ test("a helper's page carries its facts, its neighbours and its whole task", asy
     const task = "Review the address diff.\n\n- only high-impact problems";
     h.items = [{ id: "1", role: "user", text: `<file name="/jobs/kid/task.md">\nTask: ${task}\n\nContext:\n- Parent session id: ask\n\n</file>\n` }, { id: "2", role: "assistant", text: "Working" }];
     const read = async (id: string) => await (await fetch(`${h.base}/api/sessions/ask/agents/${id}`)).json() as any;
-    assert.deepEqual((await read("kid")).card.helper, { agent: "code-critic", task: { text: task, whole: true }, run: { since: 500 }, spend: { cost: 0.42, tokens: 61_000 },
+    assert.deepEqual((await read("kid")).card.helper, { startedAt: 1, startedBy: "Ask", agent: "code-critic", task: { text: task, whole: true }, run: { since: 500 }, spend: { cost: 0.42, tokens: 61_000 },
       place: { at: 1, of: 3, next: { id: "kid2", name: "scout" } } });
     assert.deepEqual(h.calls, ["identify:kid", "read:inst-kid:{}", "task:kid"], "kept once, without another read");
     // A later page has no first prompt: the bridge is asked once for the task, and one that predates it is not asked again.

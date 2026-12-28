@@ -1170,9 +1170,6 @@ dialog:has(> .model-panel) { max-height: 60dvh; }
 .helper-end { display: flex; flex-direction: column; gap: var(--s1); }
 .helper-end .fault { color: var(--error); }
 .task-text { white-space: pre-wrap; color: var(--ink); }
-/* Folded, its lines run on: a blank one must not take one of the four. */
-.task-text.clamp { white-space: normal; }
-.task-more { margin-bottom: calc(var(--s3) * -1); }
 .card-value .fault { color: var(--error); }
 .saved-answer { display: flex; flex-direction: column; gap: var(--s2); min-width: 0; }
 .saved-answer > h2 { font-size: var(--small); font-weight: 600; }
@@ -1308,6 +1305,14 @@ body.split .back { display: none; }
 .agent-said { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s1); min-width: 0; }
 .agent-said > .preview-said { width: 100%; }
 .said-meta { color: var(--muted); font-size: var(--small); font-variant-numeric: tabular-nums; }
+/* Who asked: a session's name can be longer than the label column, so it wraps beside the lines it names. */
+.asked > .card-label { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; white-space: normal; overflow-wrap: anywhere; }
+/* Cut, its lines run on: a blank one must not take one of the two. */
+.preview-said > .task-text { width: 100%; overflow-wrap: anywhere; }
+.preview-said > .task-text.short { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; max-height: none; white-space: normal; }
+/* These keys keep their 44px box and add one line. */
+.timeline .said-key { margin-block: calc((1lh - var(--tap)) / 2); }
+.tasks-key { align-self: flex-start; margin-block: calc((1lh - var(--tap)) / 2); padding: 0; font-size: var(--small); font-weight: 500; }
 .earlier-said { display: flex; flex-direction: column; gap: var(--s3); width: 100%; margin-bottom: var(--s2); }
 .said-head { display: flex; flex-wrap: wrap; align-items: center; column-gap: 1ch; }
 /* A 44px key that adds one line. */
