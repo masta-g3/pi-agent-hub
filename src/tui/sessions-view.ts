@@ -725,6 +725,7 @@ export class SessionsView implements Component {
       selectedMessage: this.cardAnswer(selected) ?? (sameInteractionTarget(this.interaction.target, this.readTarget(selected)) ? this.interaction.state?.lastMessage : undefined),
       // A saved answer is finished text.
       selectedWriting: !this.cardAnswer(selected) && this.interaction.state?.writing,
+      selectedThinking: sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) && this.interaction.state?.thinking,
       height: fleetHeight,
       listScrollTop: this.listScrollTop,
       cardScrollOffset: this.cardScrollOffset,
@@ -956,7 +957,7 @@ export class SessionsView implements Component {
     if (isCompacting(activity)) return { text: `Compacting${glyphs.ellipsis}` };
     if (this.interaction.state?.writing) return { text: `Writing${glyphs.ellipsis}` };
     const call = activity?.current;
-    if (!call) return { text: "Waiting for the model" };
+    if (!call) return { text: this.interaction.state?.thinking ? `Thinking${glyphs.ellipsis}` : "Waiting for the model" };
     const age = ageLabel(Math.max(0, (this.actions.now?.() ?? Date.now()) - call.at));
     const { tool, text } = callWords(call);
     return { text: inGlyphs([tool !== "bash" && tool, text === SHELL_COMMAND ? "shell command" : text].filter(Boolean).join(" ")), running: true, age };

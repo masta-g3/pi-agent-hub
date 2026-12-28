@@ -1484,6 +1484,42 @@ test("the message being written is kept only in memory, from its first piece to 
   } finally { await handlers.get("session_shutdown")?.({}, ctx); close(); }
 });
 
+test("the bridge knows that the model is thinking only while a thinking block is open, and never the thought", async () => {
+  let adapter: InteractionAdapter | undefined;
+  const { root, handlers, close } = await extensionHarness("thinking", "thinking-");
+  const ctx = { cwd: root, hasUI: false, isIdle: () => false, hasPendingMessages: () => false, ui: { getEditorText: () => "" }, sessionManager: { getBranch: () => [], getSessionId: () => "pi" } };
+  const pi = { on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) { handlers.set(name, handler); }, registerTool() {}, events: { on: () => () => {}, emit() {} } };
+  try {
+    piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0], { registerMcp: async () => async () => {},
+      startInteraction: async (given) => { adapter = given; return { target: { managedId: "thinking", piSessionId: "pi", instanceId: "i" }, branchChanged() {}, lifecycleChanged() {}, async close() {} }; } });
+    await handlers.get("session_start")!({}, ctx);
+    const message = { role: "assistant", content: [{ type: "thinking", thinking: "SECRET thought" }] };
+    const update = (type: string) => handlers.get("message_update")!({ message, assistantMessageEvent: { type } }, ctx);
+    const thinks = () => adapter!.thinking!();
+    await handlers.get("message_start")!({ message }, ctx);
+    assert.equal(thinks(), false, "a message that only began has no thinking yet");
+    for (const end of ["thinking_end", "text_start", "text_delta", "toolcall_start"]) {
+      await update("thinking_start");
+      assert.equal(thinks(), true);
+      await update("thinking_delta");
+      assert.equal(thinks(), true);
+      await update(end);
+      assert.equal(thinks(), false, end);
+    }
+    await update("thinking_start");
+    await handlers.get("message_start")!({ message: { role: "custom", content: "" } }, ctx);
+    assert.equal(thinks(), true, "another message does not end it");
+    // An abort and an error end the message as `message_end`.
+    for (const [name, event] of [["message_end", { message: { ...message, stopReason: "aborted" } }], ["message_start", { message }], ["agent_end", {}], ["session_tree", {}], ["session_shutdown", {}]] as const) {
+      await update("thinking_delta");
+      assert.equal(thinks(), true);
+      await handlers.get(name)!(event, ctx);
+      assert.equal(thinks(), false, name);
+    }
+    for (const file of await readdir(root, { recursive: true, withFileTypes: true })) if (file.isFile()) assert.doesNotMatch(await readFile(join(file.parentPath, file.name), "utf8"), /SECRET/u, file.name);
+  } finally { await handlers.get("session_shutdown")?.({}, ctx); close(); }
+});
+
 test("last activity moves with calls, recorded messages and written text, never with thinking or a heartbeat; a call's whole text stays in memory", async (t) => {
   let adapter: InteractionAdapter | undefined;
   const { root, handlers, readHeartbeat, close } = await extensionHarness("events", "events-");

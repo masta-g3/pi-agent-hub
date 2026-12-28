@@ -3073,10 +3073,10 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   const current = session.displayStatus === "running" && !runCard && !compacting ? session.activity?.current : undefined;
   const waiting = options.replying || runCard || question ? undefined : session.waiting;
   const now = waiting ? [styles.text(`Waiting for ${plainAttentionText(waitedFor(waiting))}`)] : options.replying || !current ? [] : [actionRow(current, options.now, valueWidth, styles, styles.text)];
-  // Between tool calls a running agent waits for the model; the card says so instead of looking idle.
+  // Between tool calls a running agent waits for the model, which thinks or writes; the card says so instead of looking idle.
   const waitingForModel = !options.replying && !runCard && !now.length && session.displayStatus === "running" && session.kind !== "subagent";
   if (compacting && !options.replying) now.push(styles.text(`Compacting${glyphs.ellipsis}`));
-  else if (waitingForModel) now.push(styles.text(session.writing ? `Writing${glyphs.ellipsis}` : "waiting for the model"));
+  else if (waitingForModel) now.push(styles.text(session.writing ? `Writing${glyphs.ellipsis}` : session.thinking ? `Thinking${glyphs.ellipsis}` : "waiting for the model"));
   lines.push(...fieldLines("NOW", waiting ? styles.muted : styles.live, now, [2]).map((field, index) => index ? field : { ...field, now: true as const }));
   // The newest finished calls, muted and aged, never in the live tone. A question, a blocker or a run keeps them in Details.
   const recent = options.replying || runCard || question || attention && attention.kind !== "ready" ? [] : (session.activity?.recent ?? []).slice(0, options.recent ?? 0);

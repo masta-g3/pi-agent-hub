@@ -142,6 +142,8 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   const ended = new Map<string, number>();
   /** The assistant message Pi writes, or wrote last: a reference only, for the bridge's live text. Never in the heartbeat or on disk. */
   let writing: unknown;
+  /** A thinking block of that message is open. Only this fact is kept, never the thought. */
+  let thinking = false;
   /** Messages waiting in Pi's queue, for the bridge. Never in the heartbeat or on disk. */
   let queueCtx: PiContext | undefined;
   const queue = messageQueue(() => Boolean(queueCtx?.hasPendingMessages?.()));
@@ -370,7 +372,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
           ? await runningForkSdk(ctx.sessionManager).catch(() => undefined) : undefined;
         if (!active()) return;
         const start = (dependencies.startInteraction ?? startSessionInteraction)({
-          managedId, piSessionId, events: pi.events, subagent: child, cwd: piCtx.cwd, toolMs: (id) => toolMs.get(id), toolSoFar: (id) => { const at = running.get(id)?.at, ms = ended.get(id); return at !== undefined ? { at } : ms !== undefined ? { ms } : undefined; }, writing: () => writing, held,
+          managedId, piSessionId, events: pi.events, subagent: child, cwd: piCtx.cwd, toolMs: (id) => toolMs.get(id), toolSoFar: (id) => { const at = running.get(id)?.at, ms = ended.get(id); return at !== undefined ? { at } : ms !== undefined ? { ms } : undefined; }, writing: () => writing, thinking: () => thinking, held,
           queued: () => {
             const all = [...queue.list(), ...held.list().map(({ id, text, delivery, images }) => ({ id, text, delivery, images: images.length }))];
             return [...all.filter((entry) => entry.delivery === "steer"), ...all.filter((entry) => entry.delivery === "followUp")];
@@ -519,7 +521,13 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
 
   // Runs for every piece of a message, so it only keeps the reference. After `message_end` it stays until Pi's branch holds
   // the message, so no read finds neither.
-  const write = (event: { message: { role: string } }) => { if (event.message.role === "assistant") writing = event.message; };
+  const write = (event: { message: { role: string }; assistantMessageEvent?: { type: string } }) => {
+    if (event.message.role !== "assistant") return;
+    writing = event.message;
+    // Any other piece, and the message's own start and end, which also ends an abort or an error, closes the block.
+    const piece = event.assistantMessageEvent?.type;
+    thinking = piece === "thinking_start" || piece === "thinking_delta";
+  };
   // Returning nothing leaves the input to Pi and the other extensions as it is; older held messages go in before it.
   pi.on("input", async (event) => {
     if (await held.input(event)) return { action: "handled" as const };
@@ -546,6 +554,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
 
   pi.on("session_tree", (_event, ctx) => {
     writing = undefined;
+    thinking = false;
     eventAt = undefined;
     queue.clear();
     // Another branch has its own compactions.
@@ -649,6 +658,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     callTexts.clear();
     queue.runEnded();
     writing = undefined;
+    thinking = false;
     compactionSnapshot = undefined;
   });
   pi.on("agent_settled", async (event, ctx) => {
@@ -710,6 +720,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     closing = { turn };
     acceptingNameCommands = false;
     writing = undefined;
+    thinking = false;
     queue.clear();
     held.clear();
     mcpAbort?.abort();

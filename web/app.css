@@ -785,7 +785,7 @@ div.call-head { min-height: 28px; }
   align-self: flex-start; min-height: var(--tap); margin-block: calc(-1 * var(--s2)); padding: 0; border: 0; background: none;
   color: var(--accent); font-size: var(--t-sm); font-weight: 500;
 }
-.row-value.thinking { font-style: italic; font-family: var(--mono); }
+.row-value.working { font-style: italic; font-family: var(--mono); }
 
 /* Markdown in agent turns */
 .md { display: flex; flex-direction: column; gap: var(--s3); }

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import type { SessionInteractionState } from "../src/core/session-interaction.js";
 import { SessionsController } from "../src/app/controller.js";
 import { interactionTarget } from "../src/app/session-interaction.js";
 import type { ConversationItem, ConversationPage, ConversationRead, LiveText } from "../src/core/conversation.js";
@@ -149,13 +150,13 @@ test("an older page that pushes out the end takes the live text with it, and the
   assert.doesNotMatch(it.render(60, 100_000).join("\n"), /live now/);
 });
 
-function dashboard(loadConversation: SessionsViewActions["loadConversation"], options: { status?: "running" | "waiting" } = {}) {
+function dashboard(loadConversation: SessionsViewActions["loadConversation"], options: { status?: "running" | "waiting"; words?: Partial<SessionInteractionState> } = {}) {
   const controller = new SessionsController({ version: 1, sessions: [managedSession("s", { status: options.status ?? "running", piSessionId: "pi", interaction: { version: 1, instanceId: "i" } })] });
   let now = 1_000_000;
   let renders = 0;
   const live = { error: false };
   const view = new SessionsView(controller, () => {}, { terminalRows: () => 40, now: () => now, interactionTarget, requestRender: () => { renders += 1; },
-    loadInteractionState: async () => { if (live.error) throw new Error("Session interaction unavailable"); return { questionProtocol: true, pending: [], messageDelivery: "busy", writing: true, lastMessage: "x" }; }, loadConversation });
+    loadInteractionState: async () => { if (live.error) throw new Error("Session interaction unavailable"); return { questionProtocol: true, pending: [], messageDelivery: "busy", ...(options.words ?? { writing: true, lastMessage: "x" }) }; }, loadConversation });
   const text = () => stripAnsi(view.render(120).join("\n"));
   const transcript = () => /CONVERSATION[^]*/.exec(text())?.[0] ?? "";
   const poll = async () => { now += 2_000; await view.refreshInteraction(); await tick(); return transcript(); };
@@ -182,6 +183,25 @@ test("Conversation asks for live text with every newest page, shows it from a ch
   assert.match(hub.transcript(), /I found the cause/);
   hub.live.error = true;
   assert.doesNotMatch(await hub.poll(), /I found the cause/, "a silent bridge drops it");
+});
+
+test("the last line and the card tell a thinking model from one that has not answered, below writing and a call", async () => {
+  const options: { words: Partial<SessionInteractionState> } = { words: {} };
+  const hub = dashboard(async () => page("1", [you]), options);
+  assert.match(await hub.poll().then(hub.text), /NOW +waiting for the model/);
+  options.words = { thinking: true };
+  assert.match(await hub.poll().then(hub.text), /NOW +Thinking…/);
+  hub.view.handleInput("c"); await tick();
+  assert.match(await hub.poll(), /\n *Thinking…/);
+  options.words = { thinking: true, writing: true, lastMessage: "x" };
+  assert.match(await hub.poll(), /\n *Writing…/);
+  options.words = { thinking: true };
+  hub.controller.snapshot().sessions[0]!.activity = { current: { tool: "bash", detail: "npm test", at: 1 } };
+  assert.match(await hub.poll(), /npm test/);
+  assert.doesNotMatch(hub.transcript(), /Thinking/);
+  hub.controller.snapshot().sessions[0]!.activity = undefined;
+  options.words = {};
+  assert.match(await hub.poll(), /\n *Waiting for the model/);
 });
 
 test("a late answer never reaches a closed Conversation or another conversation", async () => {

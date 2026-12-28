@@ -86,6 +86,8 @@ export interface RenderSession {
   lastMessage?: string;
   /** `lastMessage` is the text so far of a message the agent is still writing. */
   writing?: true;
+  /** The selected session's model is thinking now. */
+  thinking?: true;
   /** Your latest prompt in that conversation as one bounded line; shown only on rows the card has spare. */
   lastPrompt?: string;
   lastPromptAt?: number;
@@ -663,6 +665,7 @@ export interface BuildRenderModelInput {
   selectedQuestion?: { header: string; question: string };
   selectedMessage?: string;
   selectedWriting?: boolean;
+  selectedThinking?: boolean;
   selectedPrompt?: string;
   /** The times of both, and the agent's message from before yours; only from a parent's current bridge. */
   selectedWords?: Pick<LastWords, "lastPromptAt" | "lastMessageAt" | "previousMessage">;
@@ -762,6 +765,7 @@ export function buildRenderModel(input: BuildRenderModelInput): RenderModel {
       session.pendingQuestion = input.selectedQuestion;
       session.lastMessage = input.selectedMessage;
       session.writing = input.selectedMessage && input.selectedWriting ? true : undefined;
+      session.thinking = input.selectedThinking ? true : undefined;
       session.lastPrompt = session.kind === "subagent" ? undefined : input.selectedPrompt;
       if (session.kind !== "subagent") ({ lastPromptAt: session.lastPromptAt, lastMessageAt: session.lastMessageAt, previousMessage: session.previousMessage } = input.selectedWords ?? {});
       session.queued = session.kind === "subagent" ? undefined : input.selectedQueued;

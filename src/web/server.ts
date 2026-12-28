@@ -1149,7 +1149,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     return first && !first.truncated ? helperTask(first.text) : undefined;
   };
 
-  /** What every page that can write needs: how a message goes, what waits, loaded skills and open questions. */
+  /** What every page that can write needs: how a message goes, what waits, whether the model thinks, loaded skills and open questions. */
   const interactionFacts = (state: SessionInteractionState) => {
     const skills = (state.skills ?? []).map((skill) => ({
       name: skill.name.slice(0, SKILL_NAME_CHARS),
@@ -1157,6 +1157,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     }));
     return {
       ...(state.queued ? { queued: state.queued } : {}),
+      ...(state.thinking ? { thinking: true } : {}),
       canAnswer: state.answerChannel === "rpiv-events" && state.questionProtocol && !state.questionUnavailableReason,
       ...(state.answerChannel ? {} : { answerUnavailable: "Reload Pi in this session to answer from Hub" }),
       ...(state.questionUnavailableReason ? { answerUnavailable: state.questionUnavailableReason } : {}),

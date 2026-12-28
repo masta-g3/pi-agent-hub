@@ -34,6 +34,8 @@ export interface InteractionAdapter {
   cwd?: string;
   /** Pi's assistant message being written, or the last one written: only a reference, its text is taken when a reader asks. */
   writing?(): unknown;
+  /** The model is in a thinking block now. */
+  thinking?(): boolean;
   /** How long a tool call ran, by Pi's call id, when this extension saw it run. */
   toolMs?(toolCallId: string): number | undefined;
   /** A call of the current step, by Pi's call id: its start while it runs, then its time until Pi records the step's results. */
@@ -315,7 +317,7 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
     }
     if (request.kind === "state") {
       const pending = structuredClone(pendingQuestions());
-      const state: SessionInteractionState = { answerChannel: "rpiv-events", questionProtocol, pending, questionUnavailableReason: unavailableReason(), shortcutDisabledReason: disabled(pending), messageDelivery: adapter.isIdle() ? "idle" : "busy", ...(imageInput() ? { imageInput: true as const } : {}), ...(!adapter.subagent && adapter.eventAt?.() !== undefined ? { eventAt: adapter.eventAt!() } : {}), ...(returnedOffer() ? { returned: returnedOffer() } : {}), ...(adapter.subagent ? { takesWrites: true as const } : {}) };
+      const state: SessionInteractionState = { answerChannel: "rpiv-events", questionProtocol, pending, questionUnavailableReason: unavailableReason(), shortcutDisabledReason: disabled(pending), messageDelivery: adapter.isIdle() ? "idle" : "busy", ...(imageInput() ? { imageInput: true as const } : {}), ...(!adapter.subagent && adapter.eventAt?.() !== undefined ? { eventAt: adapter.eventAt!() } : {}), ...(request.live && adapter.thinking?.() ? { thinking: true as const } : {}), ...(returnedOffer() ? { returned: returnedOffer() } : {}), ...(adapter.subagent ? { takesWrites: true as const } : {}) };
       // Include the full response envelope, including the caller's ID, in the preview budget.
       let budget = INTERACTION_BYTE_CAP - Buffer.byteLength(JSON.stringify({ version: 1, id: request.id, ...target, ok: true, result: state })) - 1;
       const branch = adapter.getBranch();

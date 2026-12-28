@@ -2116,6 +2116,10 @@ test("live text passes to the page with the conversation, also an unchanged one,
     const preview = await get("?conversation=0");
     assert.deepEqual([preview.interaction.lastMessage, preview.interaction.writing], ["So far", true]);
     assert.equal("writing" in (await get()).interaction, false);
+    h.state = { ...STATE, thinking: true };
+    for (const query of ["", "?conversation=0"]) assert.equal((await get(query)).interaction.thinking, true, "both screens say what happens now");
+    h.state = STATE;
+    assert.equal("thinking" in (await get()).interaction, false);
   });
 });
 

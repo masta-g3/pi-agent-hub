@@ -90,7 +90,7 @@ function reset(sessions) {
       { provider: "anthropic", id: "claude-sonnet-5", levels: ["off", "low", "medium", "high"] },
       { provider: "openai", id: "gpt-plain", levels: ["off"] },
     ], failEarlier: undefined, oldBridge: false, readDelayMs: 0, openReads: 0, maxOpenReads: 0, toolsSoFar: new Map(), next: 0, undoable: false, forkNote: undefined, actionError: undefined,
-    detailStatus: 0, detailHold: false, detailHeld: [], stateError: undefined, theme: undefined, imageInput: false, images: [], pushFail: undefined, pictures: [], tools: [], toolError: undefined, holdTool: undefined, pictureError: undefined, holdPicture: undefined, writing: new Map(),
+    detailStatus: 0, detailHold: false, detailHeld: [], stateError: undefined, theme: undefined, imageInput: false, images: [], pushFail: undefined, pictures: [], tools: [], toolError: undefined, holdTool: undefined, pictureError: undefined, holdPicture: undefined, writing: new Map(), thinking: new Set(),
   };
   rmSync(pushPath, { force: true });
   pushed.length = 0;
@@ -165,6 +165,7 @@ web = createWebServer({
       ...(world.spoken.has(target.managedId) ? lastWords(world.branches.get(target.managedId) ?? [], world.branchId ?? "branch", 2_000, live) : live ? { lastMessage: live.text, writing: true } : world.said.has(target.managedId) ? { lastMessage: world.said.get(target.managedId) } : {}),
       ...(world.queued.has(target.managedId) ? { queued: structuredClone(world.queued.get(target.managedId)) } : {}),
       ...(world.held?.has(target.managedId) ? { queued: { messages: [...world.typed ?? [], ...world.held.get(target.managedId).list().map(({ id, text, delivery, images }) => ({ id, text: queuedLabel(text), delivery, ...(images.length ? { images: images.length } : {}) }))] } } : {}),
+      ...(world.thinking.has(target.managedId) ? { thinking: true } : {}),
       ...(world.running.has(target.managedId) ? { call: world.running.get(target.managedId) } : {}),
       ...(world.prompts.has(target.managedId) ? { lastPrompt: world.prompts.get(target.managedId) } : {}) };
   },
@@ -3946,7 +3947,7 @@ check("the live line says what happens now, only while the agent works, at one h
   assert.equal(await wordTone(), await resolved(page, "--success"));
   // The list never shows an older progress note.
   change(() => { world.sessions = [{ ...running({ calls: 15 }), context: { version: 1, updatedAt: 1, progress: { next: "Old note", updatedAt: 1 } } }]; });
-  await page.locator(".row-value.thinking", { hasText: "Thinking" }).waitFor();
+  await page.locator(".row-value.working", { hasText: "Working" }).waitFor();
   assert.equal(await page.getByText("Old note").count(), 0);
   await page.goBack();
   await nowLine(page).waitFor();
@@ -5006,6 +5007,45 @@ check("live text: Next request leaves a message being written, and coming back s
   await page.evaluate(() => { location.hash = "#/s/a"; });
   await turnBody(page, "Live").waitFor({ timeout: 4_000 });
   assert.deepEqual([await turnBody(page, "Live").count(), await page.locator(".writing").count()], [1, 0]);
+});
+
+check("live activity: a thinking model reads Thinking… in the conversation, the overview and a subagent's page, below writing and a call", async (page) => {
+  const kid = session("kid", { kind: "subagent", parentId: "a", agentName: "scout", taskPreview: "Look around", status: "running", piSessionId: undefined, interaction: undefined });
+  const rows = (more) => [session("a", { status: "running", ...more }), { ...kid, ...more }];
+  const act = (more) => change(() => { world.sessions = rows(more); });
+  reset(rows());
+  world.bridges.set("kid", "inst-kid");
+  world.writable = new Set(["kid"]);
+  for (const id of ["a", "kid"]) say(id, "user", "go");
+  for (const [id, hash, now] of [["a", "/#/s/a", nowLine], ["a", "/#/preview/a", (p) => factOf(p, "Now")], ["kid", "/#/s/a/a/kid", (p) => helperField(p, "Now")]]) {
+    const says = (text) => now(page).getByText(text, { exact: true }).waitFor({ timeout: 4_000 });
+    act();
+    world.thinking.clear();
+    world.writing.clear();
+    await open(page, hash);
+    await says("Waiting for the model");
+    world.thinking.add(id);
+    await says("Thinking…");
+    world.writing.set(id, { role: "assistant", timestamp: 1, content: [{ type: "thinking", thinking: "SECRET thought" }, { type: "text", text: "Half a sent" }] });
+    await says("Writing…");
+    assert.equal((await page.content()).includes("SECRET"), false);
+    world.writing.clear();
+    await says("Thinking…");
+    act({ activity: { current: { tool: "bash", detail: "npm test", at: Date.now() } } });
+    await now(page).getByText("npm test").first().waitFor({ timeout: 4_000 });
+    assert.equal(await page.getByText("Thinking…").count(), 0);
+    act();
+    await says("Thinking…");
+    world.thinking.clear();
+    await says("Waiting for the model");
+  }
+  // A read that fails keeps the transcript, not what the model did then.
+  world.writing.clear();
+  world.thinking.add("a");
+  await open(page, "/#/s/a");
+  await nowLine(page).getByText("Thinking…", { exact: true }).waitFor({ timeout: 4_000 });
+  world.stateError = "Session interaction timed out";
+  await nowLine(page).getByText("Waiting for the model", { exact: true }).waitFor({ timeout: 6_000 });
 });
 
 check("live text: a message that is stopped keeps only what Pi kept, and thoughts alone show nothing", async (page) => {
@@ -12657,8 +12697,8 @@ check("a declared run reads ORCH while its agent plans the next ticket or runs a
   // An older Rules sends the parent's own planning step: its nodes and words never reach the row.
   const stages = { doing: "Writing plan", stages: [{ label: "Types", state: "active" }] };
   for (const [over, words] of [[{ status: "idle" }, "Waiting for ticket-runner"], [{ status: "running", activity }, "ORCHPlanning"], [{ status: "running", workflow: { ...planning.workflow, lens: stages } }, "ORCHPlanning"],
-    [{ status: "running", workflow: executing, activity }, "ORCHDoing read plan.md"], [{ status: "running", workflow: executing }, "ORCHThinking"]]) {
-    reset([session("o", { title: "Reach epic", ...planning, ...over }), ...(words === "ORCHThinking" ? [] : [runner])]);
+    [{ status: "running", workflow: executing, activity }, "ORCHDoing read plan.md"], [{ status: "running", workflow: executing }, "ORCHWorking"]]) {
+    reset([session("o", { title: "Reach epic", ...planning, ...over }), ...(words === "ORCHWorking" ? [] : [runner])]);
     await open(page);
     const line = rowOf(page, "Reach epic").locator(".status-line").first();
     await line.waitFor();
@@ -12812,7 +12852,7 @@ check("a board card shows its ticket line, the full stepper with the meter, coun
   assert.ok(spill.page <= 0 && spill.rows <= 0 && spill.lane >= 180 && spill.unit !== "none", JSON.stringify(spill));
 });
 
-check("the summary keeps the goal and live tool, ignores legacy notes, says Thinking…, shows the whole fault and names the idle age", async (page) => {
+check("the summary keeps the goal and live tool, ignores legacy notes, says what happens between calls, shows the whole fault and names the idle age", async (page) => {
   const progress = { goal: "Review the card", done: "Read the renderer", next: "Compare the fields", updatedAt: 10 };
   const long = `pi exited: ${"stack frame ".repeat(40)}end of trace`;
   reset([
@@ -12833,7 +12873,13 @@ check("the summary keeps the goal and live tool, ignores legacy notes, says Thin
   assert.doesNotMatch(await body.innerText(), /Read the renderer|Compare the fields/);
   await page.keyboard.press("Escape");
   await summary("think");
-  assert.equal(await card(page).locator(".card-field", { hasText: "Now" }).locator(".card-value").textContent(), "Thinking…");
+  const between = (text) => card(page).locator(".card-field", { hasText: "Now" }).locator(".card-value").getByText(text, { exact: true }).waitFor({ timeout: 4_000 });
+  await between("Waiting for the model");
+  world.thinking.add("think");
+  await between("Thinking…");
+  world.writing.set("think", { role: "assistant", timestamp: 1, content: [{ type: "text", text: "Half a sent" }] });
+  await between("Writing…");
+  world.writing.clear();
   await page.keyboard.press("Escape");
   await summary("quiet");
   assert.equal(await card(page).locator(".notice").textContent(), "Idle 3h · nothing reported yet");
@@ -12866,7 +12912,7 @@ check("tier and repo headings show hidden child requests; SUB hides over open mi
   await page.getByRole("button", { name: "Parent one: subagents" }).click();
   await microsOf(page, "Parent one").first().waitFor();
   // The line falls to what the row shows without a SUB: a working parent is thinking.
-  assert.deepEqual(await stateOf(p1), { word: undefined, value: "Thinking" });
+  assert.deepEqual(await stateOf(p1), { word: undefined, value: "Working" });
   // The open child's request shows on its micro row, so the heading counts only the hidden one.
   assert.equal(await active.locator(".request").textContent(), "?1 subagent");
   // Folded, the tier shows no micro rows: every child request is hidden again.
@@ -12878,7 +12924,7 @@ check("tier and repo headings show hidden child requests; SUB hides over open mi
   assert.equal((await stateOf(p3)).word, "Subagent");
   await page.getByRole("button", { name: "Parent three: subagents" }).click();
   await microsOf(page, "Parent three").first().waitFor();
-  await assertSoon(async () => assert.deepEqual(await stateOf(p3), { word: undefined, value: "Thinking" }));
+  await assertSoon(async () => assert.deepEqual(await stateOf(p3), { word: undefined, value: "Working" }));
   await page.getByRole("button", { name: "Parent three: subagents" }).click();
   await assertSoon(async () => assert.equal((await stateOf(p3)).word, "Subagent"));
   const bad = rowOf(page, "Broken");

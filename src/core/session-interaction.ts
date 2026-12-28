@@ -84,6 +84,11 @@ export interface SessionInteractionState extends LastWords { answerChannel?: "rp
    * it to the heartbeat's call. Live only, never output. A subagent's bridge and an older one never send it.
    */
   call?: { at: number; text: string };
+  /**
+   * The model is in a thinking block now: only the fact, never the thought. Only for a read that asked for live facts;
+   * an older bridge never sends it, and an older Hub ignores it.
+   */
+  thinking?: true;
   /** When something last happened in the session (`SessionActivity.eventAt`), fresher than its heartbeat. An older bridge never sends it. */
   eventAt?: number;
   /** Only a helper's bridge sends it: its whole task (`helperTask()`). Older bridges never do. */
@@ -173,7 +178,7 @@ export type InteractionRequest = InteractionTarget & { version: 1; id: string } 
   /**
    * `since` is the token of the newest page the reader holds; it is never sent with an older-page cursor. `tools` asks
    * for tool lines (name, one short argument and small facts); an extension that predates it ignores it and answers notes only.
-   * `live` asks for the text so far of the message being written: a Hub from before it refuses an answer that carries it.
+   * `live` asks for the text so far of the message being written, and for `thinking` in a `state`: a Hub from before it refuses an answer that carries it.
    */
   { kind: "state"; live?: true } | { kind: "read"; before?: string; branchId?: string; limit?: number; since?: string; tools?: true; live?: true }
   /** One picture of a user message on the live branch; only its answer may use the image frame. */
@@ -419,6 +424,7 @@ function validResult(request: InteractionRequest, value: unknown): value is Inte
     && (value.messageDelivery === undefined || value.messageDelivery === "idle" || value.messageDelivery === "busy")
     && optionalTrue(value.imageInput) && optionalTrue(value.takesWrites)
     && validLastWords(value, request.live === true)
+    && (value.thinking === undefined || request.live === true && value.thinking === true)
     && (value.queued === undefined || isQueuedMessages(value.queued))
     && (value.eventAt === undefined || nonnegativeFinite(value.eventAt))
     && (value.call === undefined || isObject(value.call) && nonnegativeFinite(value.call.at) && typeof value.call.text === "string" && [...value.call.text].length <= CALL_TEXT_CHARS + 1)

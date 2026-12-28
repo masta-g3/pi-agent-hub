@@ -1186,6 +1186,23 @@ test("live text: both reads carry the message being written, and stop once the b
   } finally { await f.close(); }
 });
 
+test("a live state read says that the model is thinking, for a subagent too, and never what it thinks", async () => {
+  const writing = { role: "assistant", timestamp: 2, content: [{ type: "thinking", thinking: "SECRET thought" }] };
+  for (const subagent of [false, true]) {
+    let thinking = true;
+    const f = await fixture({ writing: () => writing, thinking: () => thinking, isIdle: () => false, ...(subagent ? { subagent } : {}) });
+    try {
+      const live = await f.request({ kind: "state", live: true }) as SessionInteractionState;
+      assert.equal(live.thinking, true);
+      assert.equal(JSON.stringify(live).includes("SECRET"), false);
+      assert.equal("thinking" in (await f.request({ kind: "state" })), false, "only for a reader that asked for live facts");
+      assert.equal("thinking" in (await f.request({ kind: "read", limit: 20, live: true })), false, "a conversation read stays as it was");
+      thinking = false;
+      assert.equal("thinking" in (await f.request({ kind: "state", live: true })), false);
+    } finally { await f.close(); }
+  }
+});
+
 test("live text fits what the frame has left, and says when it was cut", async () => {
   const at = "2026-12-25T10:00:00.000Z";
   let branch: unknown[] = [];

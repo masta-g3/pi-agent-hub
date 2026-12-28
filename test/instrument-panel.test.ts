@@ -1016,6 +1016,13 @@ test("a running agent between tool calls waits for the model and does not repeat
   const card = cardText(render([thinking, ...panelFleet], { width: 130, height: 40, selectedId: "thinking" }));
   assert.ok(card.some((line) => /^ *NOW {6}waiting for the model$/.test(line.trimEnd())), card.join("\n"));
   assert.ok(!card.some((line) => /AGENT|Old handoff/.test(line)), card.join("\n"));
+  // A thinking model is not waited for; a call and writing go first.
+  const now = (row: typeof thinking, more = {}) => cardText(render([row, ...panelFleet], { width: 130, height: 40, selectedId: "thinking", selectedThinking: true, ...more })).filter((line) => /^ *NOW /.test(line)).map((line) => line.trim());
+  assert.deepEqual(now(thinking), ["NOW      Thinking…"]);
+  assert.deepEqual(now(thinking, { selectedMessage: "Checking.", selectedWriting: true }), ["NOW      Writing…"]);
+  assert.match(now({ ...thinking, activity: { current: { tool: "bash", detail: "npm test", at: NOW } } })[0]!, /npm test/);
+  assert.deepEqual(now({ ...thinking, activity: { compaction: { phase: "running", at: NOW } } }), ["NOW      Compacting…"]);
+  assert.deepEqual(now({ ...thinking, status: "waiting" }), []);
   // Its text since your message shows as soon as there is some.
   const speaking = cardText(render([thinking, ...panelFleet], { width: 130, height: 40, selectedId: "thinking", selectedMessage: "Checking the parser first." }));
   assert.ok(speaking.some((line) => line.includes("Checking the parser first.")));

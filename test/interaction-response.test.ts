@@ -53,6 +53,14 @@ test("client rejects malformed state, history and acceptance payloads before the
     result = { questionProtocol: true, pending: [], lastMessage: "so far", writing: true };
     assert.deepEqual(await request("state", { live: true }), result);
     await assert.rejects(request("state"), /Invalid interaction response/);
+    result = { questionProtocol: true, pending: [], thinking: true };
+    assert.deepEqual(await request("state", { live: true }), result);
+    await assert.rejects(request("state"), /Invalid interaction response/);
+    // Only the fact, never a text in its place.
+    for (const thinking of [false, "a thought"]) {
+      result = { questionProtocol: true, pending: [], thinking };
+      await assert.rejects(request("state", { live: true }), /Invalid interaction response/);
+    }
     // Ages, a count and an anchor only describe a text that came with them.
     const turn = { branchId: "b", user: "u1", messages: 2, latest: "a2" };
     result = { questionProtocol: true, pending: [], lastPrompt: "Go", lastPromptAt: 1, lastMessage: "Done", lastMessageAt: 2, turn };

@@ -745,8 +745,8 @@ function applyDetail(id, data, preview = false) {
   if (data.parent && !data.identity && state.chat?.id === id && state.detail?.data?.identity) {
     const reason = data.unavailable;
     const { identity, interaction, readOnly, seq, session: { canInteract } } = state.detail.data;
-    data = { ...data, identity, interaction: interaction && { ...interaction, queued: undefined }, readOnly, seq, session: { ...data.session, ...identity, canInteract } };
-    // What waits in Pi is not known until the next good read.
+    data = { ...data, identity, interaction: interaction && { ...interaction, queued: undefined, thinking: undefined }, readOnly, seq, session: { ...data.session, ...identity, canInteract } };
+    // What waits in Pi, and whether its model thinks, is not known until the next good read.
     state.chat.queued = state.chat.queuedMore = state.chat.waiting = undefined;
     delete data.unavailable;
     delete data.result;
@@ -760,7 +760,7 @@ function applyDetail(id, data, preview = false) {
   // Only for the same bridge instance: a replaced bridge waits for a good read before anything can be sent to it.
   const bridgeFailed = !data.parent && data.unavailable && data.session.canInteract;
   if (bridgeFailed && last?.interaction && state.chat?.id === id && last.session.piSessionId === data.session.piSessionId && last.session.instanceId === data.session.instanceId) {
-    state.detail = { id, data: { ...data, interaction: last.interaction, seq: last.seq, unavailable: undefined } };
+    state.detail = { id, data: { ...data, interaction: { ...last.interaction, thinking: undefined }, seq: last.seq, unavailable: undefined } };
     state.readFail = { id, text: `Conversation unavailable · ${data.unavailable}` };
     // What waits in Pi is not known until the next good read.
     state.chat.queued = state.chat.queuedMore = state.chat.waiting = undefined;
@@ -1437,11 +1437,11 @@ const rowTasks = (session, unit) => session.progress && !isFault(session) && h("
  * What a working or resting row says after its name: a state worded alone, a wait, which needs no name, or the lead's
  * word and its value. An orchestrator's `count` ends it and is never cut.
  */
-function leadValue(line, name, count, thinking = true) {
+function leadValue(line, name, count, working = true) {
   const counted = count && h("span", { class: "row-count" }, `· ${count}`);
   const named = name && line?.kind !== "waiting" && h("span", { class: "step-name inline run-name" }, name);
-  // Thinking is a state of its own, worded alone, as the chat's activity line says it.
-  if (!line) return h("span", { class: `row-value ${name ? "text step-line" : "thinking"}` }, named, thinking && h("span", { class: "one-line" }, "Thinking"), counted);
+  // The list reads no live bridge, so it cannot tell a model that thinks from one it waits for.
+  if (!line) return h("span", { class: `row-value ${name ? "text step-line" : "working"}` }, named, working && h("span", { class: "one-line" }, "Working"), counted);
   const [word, tone] = LINE_WORDS[line.kind];
   // The value reads as text after its word; a tool call stays muted in the code face.
   return h("span", { class: `row-value${line.kind === "now" || line.kind === "last" ? " tool" : " text"}${line.kind === "waiting" || name ? " step-line" : ""}` }, named,
@@ -3438,10 +3438,10 @@ function lineName(chat, keys) {
 }
 
 /** What the agent does now, for the last line of a running turn; `call` with its start, whose age the page's clock keeps. */
-function liveNow(session, writing) {
+function liveNow(session, writing, thinking) {
   const { compacting, call } = session.work ?? {};
   return compacting ? { text: "Compacting\u2026" } : writing ? { text: "Writing\u2026" } : call ? { text: call.text.replace(/^Shell command$/u, "shell command"), at: call.at }
-    : { text: session.line?.kind === "stale" ? titleCase(session.line.text) : session.status === "starting" ? "Starting\u2026" : "Waiting for the model" };
+    : { text: session.line?.kind === "stale" ? titleCase(session.line.text) : session.status === "starting" ? "Starting\u2026" : thinking ? "Thinking\u2026" : "Waiting for the model" };
 }
 const liveFace = ({ text, at }) => h("span", { class: "now-text" }, at !== undefined && h("b", {}, "Running "), h("span", { class: "now-words" }, text),
   at !== undefined && [", ", h("span", { class: "log-age", "data-at": String(at) }, ageShort(at))]);
@@ -4157,7 +4157,7 @@ function renderDetail() {
   // The row can lag behind the read: an answer that has just come does not get a live line under it for that moment.
   const end = shown.at(-1);
   const ending = Boolean(end) && !end.interim && end.id === chat?.said?.id && Date.now() - chat.said.time < WRITTEN_LAG_MS;
-  const now = working && !ending && (!parent || chat) ? liveNow(session, writing) : undefined;
+  const now = working && !ending && (!parent || chat) ? liveNow(session, writing, interaction?.thinking) : undefined;
   // It goes the moment the agent works again, also before the next read.
   const notice = working || interaction?.messageDelivery === "busy" ? undefined : chat?.notice;
   const interrupted = notice?.kind === "interrupted" && notice.toolCallId
@@ -5318,7 +5318,7 @@ function syncHelper(root, session, data, chat, asks) {
   // With its conversation open they stand there, where they will be recorded.
   const waiting = waitingField(session, interaction?.queued, memo, []);
   const running = card.running;
-  const now = !live || running || asks ? undefined : session.work?.compacting || session.compacting ? "Compacting\u2026" : chat?.writes || interaction?.writing ? "Writing\u2026" : chat ? "Waiting for the model" : undefined;
+  const now = !live || running || asks ? undefined : session.work?.compacting || session.compacting ? "Compacting\u2026" : chat?.writes || interaction?.writing ? "Writing\u2026" : interaction?.thinking ? "Thinking\u2026" : chat ? "Waiting for the model" : undefined;
   const nowLines = live || session.wait ? nowParts(session, { call: running, callText: running?.detail, now, step: card.step && stepWords(card.step) }, memo) : [];
   const used = [helper.spend?.cost !== undefined && dollars(helper.spend.cost), helper.spend?.tokens !== undefined && `${tokenCount(helper.spend.tokens)} tokens`].filter(Boolean).join(", ");
   const place = whereField(session, card);
@@ -5569,8 +5569,8 @@ function syncCard(root, host) {
   const idle = !state.edit && shown.canInteract && !unavailable && interaction?.messageDelivery === "idle";
   // The request the summary sits beside, as the dashboard card resolves it: a questionnaire the bridge holds, else the row's.
   const request = interaction?.pending?.length ? "question" : live.attention?.kind;
-  // A running parent between tool calls is thinking, as the dashboard card says.
-  const thinking = !card.now && isLive(live);
+  // Between tool calls, the words of the conversation's last line.
+  const between = !card.now && isLive(live) ? liveNow(live, state.chat?.id === detail.id && state.chat.live, detail.data.interaction?.thinking).text : undefined;
   // Separate parts: a live update to the body never rebuilds the buttons under a tap.
   sync(root, [
     ["body", detail.id, () => h("div", { class: "card-body" })],
@@ -5581,8 +5581,8 @@ function syncCard(root, host) {
   // A new tool, a heartbeat's age or a fold must not replace the focused Details key.
   const body = root.hubParts.get("body").el;
   sync(body, [
-    ["report", JSON.stringify([card, liveSection, live.steps, live.ticketId, live.subtitle, live.closure, live.orchestrator, memo.list, memo.older, request, thinking, live.work?.compacting, live.wait]),
-      () => h("div", { class: "card-report" }, cardBody(live, card, memo, liveSection !== "archived" && (() => openSubs(detail.id)), { request, thinking }))],
+    ["report", JSON.stringify([card, liveSection, live.steps, live.ticketId, live.subtitle, live.closure, live.orchestrator, memo.list, memo.older, request, between, live.work?.compacting, live.wait]),
+      () => h("div", { class: "card-report" }, cardBody(live, card, memo, liveSection !== "archived" && (() => openSubs(detail.id)), { request, between }))],
     ["changes", detail.id, (() => h("div", {},
       h("button", { class: "sub-key changes-key", type: "button", onclick: () => void openChanges(detail.id) }, "Changed files ›")))],
     ["details", memo, detail.data.details && (() => h("div", { class: "card-field" },
@@ -5683,7 +5683,7 @@ const lifecycleText = (live, card) => card.section === "archived" ? `Archived${l
  * The summary's fields, each fact once: the readout owns state, step place, tasks, context and model, and the
  * conversation owns the request and the latest message, so none of those show here. A label never shows without a value.
  */
-function cardBody(live, card, memo, showSubs, { request, thinking }) {
+function cardBody(live, card, memo, showSubs, { request, between }) {
   const field = cardField;
   const fields = [];
   if (card.goal) fields.push(field("Goal", card.goal));
@@ -5693,7 +5693,7 @@ function cardBody(live, card, memo, showSubs, { request, thinking }) {
   if (live.work?.compacting || live.compacting) fields.push(field("Now", "Compacting…"));
   else if (live.wait) fields.push(field("Now", waitFact(live.wait)));
   else if (card.now) fields.push(field("Now", h("span", { class: "live" }, card.now)));
-  else if (thinking) fields.push(field("Now", "Thinking…"));
+  else if (between) fields.push(field("Now", between));
   // The three newest finished calls with their age, under Now; the rest of the published list folds.
   const older = card.log.slice(RECENT_CALLS);
   if (card.log.length) fields.push(field("Recent", cardLog(card.log.slice(0, RECENT_CALLS)),
@@ -7150,6 +7150,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const callText = call && (interaction?.call?.at === call.at ? interaction.call.text : call.detail);
   const silent = session.line?.kind === "stale" && titleCase(session.line.text);
   const now = !working || call ? undefined : silent || (session.work?.compacting ? "Compacting…" : interaction?.writing ? "Writing…"
+    : interaction?.thinking ? "Thinking…"
     // Without a live bridge the page cannot tell writing from waiting.
     : session.status === "running" && interaction ? "Waiting for the model" : undefined);
   // A parent whose turn ended waits for its subagents: the work goes on.
