@@ -47,8 +47,8 @@ test("a wait reads the same with a workflow step and with a declared run", () =>
   assert.match(rows([parent({ workflow }), kid("critic")]), /WAITING +for critic/u);
   assert.doesNotMatch(rows([parent({ workflow }), kid("critic")]), /Docs|REVIEW/u);
   const orch = rows([parent(run), kid("critic")]);
-  assert.match(orch, /WAITING +for critic/u);
-  assert.doesNotMatch(orch, /ORCH| of 1 done/u);
+  assert.match(orch, /ORCH +Waiting for critic/u);
+  assert.doesNotMatch(orch, /WAITING| of 1 done/u);
 });
 
 test("the web says the same, and the wait moves no row and asks for nothing", () => {

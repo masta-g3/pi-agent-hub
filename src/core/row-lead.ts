@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { callWords } from "./tool-action.js";
-import type { RuntimeSession, SessionAction, SessionActivity, SessionAttention, TurnEnd, WorkflowLens, WorkflowRuntimeSnapshot } from "./types.js";
+import { callWords, readsAtAGlance } from "./tool-action.js";
+import type { RuntimeSession, SessionAction, SessionActivity, SessionAttention, TurnEnd, WorkflowLens, WorkflowLensCount, WorkflowRuntimeSnapshot } from "./types.js";
 import { turnEndOf } from "./turn.js";
-import { visibleAttention } from "./unread.js";
+import { runningQuestion, visibleAttention } from "./unread.js";
 
 export interface HandoffEvidence {
   kind: "file" | "site";
@@ -109,11 +109,39 @@ export function waitingForHelpers(session: RuntimeSession, family: readonly Runt
     .map((child) => { const doing = helperDoing(child); return { name: child.agentName ?? child.title, ...(doing ? { doing } : {}) }; });
   return helpers.length ? { helpers } : undefined;
 }
+/** What a wait says of its helper: a command that does not read at a glance, or only a path, adds nothing to the name. */
 function helperDoing(child: RuntimeSession): string | undefined {
   if (isCompacting(child.activity)) return "Compacting\u2026";
+  const lead = helperLead(child);
+  if (lead?.kind === "doing") return lead.text;
   const call = child.activity?.current;
-  const { tool, text } = call ? callWords(call) : { tool: undefined, text: undefined };
-  return (child.workflow?.lens ?? child.lens)?.doing || [tool !== "bash" && tool, text].filter(Boolean).join(" ") || child.taskPreview?.trim() || undefined;
+  if (!call) return lead?.kind === "task" ? lead.text : undefined;
+  if (!readsAtAGlance(call)) return undefined;
+  const { tool, text } = callWords(call);
+  return [tool !== "bash" && tool, text].filter(Boolean).join(" ");
+}
+
+/** What a subagent's own row says after its name. */
+export type HelperLead = { kind: "doing"; text: string } | { kind: "now"; action: SessionAction } | { kind: "task"; text: string };
+/** Its DOING, else its live call when that reads at a glance, else its task, else that call anyway. One that ended is known by its task. */
+export function helperLead(child: Pick<RuntimeSession, "ended" | "status" | "activity" | "workflow" | "lens" | "taskPreview">): HelperLead | undefined {
+  const doing = child.ended ? undefined : (child.workflow?.lens ?? child.lens)?.doing;
+  if (doing) return { kind: "doing", text: doing };
+  const call = !child.ended && works(child) && !isCompacting(child.activity) ? child.activity?.current : undefined;
+  if (call && readsAtAGlance(call)) return { kind: "now", action: call };
+  const task = child.taskPreview?.trim();
+  return task ? { kind: "task", text: task } : call && { kind: "now", action: call };
+}
+
+const works = (session: Pick<RuntimeSession, "status">) => session.status === "running" || session.status === "starting";
+
+/** From here a running call's age shows on its row: a fact, never a warning. */
+const LONG_CALL_MS = 10 * 60_000;
+/** How long the call in flight has run, once that is long. A row that asks, failed, went silent or compacts says something else. */
+export function longCall(session: RuntimeSession, now: number): number | undefined {
+  if (session.ended || !works(session) || isCompacting(session.activity) || session.statusEvidence?.reason === "heartbeat-stale" || turnEndOf(session) || visibleAttention(session) || runningQuestion(session)) return undefined;
+  const age = session.activity?.current ? now - session.activity.current.at : 0;
+  return age >= LONG_CALL_MS ? age : undefined;
 }
 /** Whom it waits for: the one helper by name, or how many. */
 export const waitedFor = ({ helpers }: HelperWait): string => helpers.length === 1 ? helpers[0]!.name : `${helpers.length} subagents`;
@@ -138,16 +166,24 @@ export function rowDoing(session: { workflow?: WorkflowRuntimeSnapshot; lens?: W
   if (orchestrator && workflow && !workflow.currentStepComplete && workflow.steps[workflow.activeIndex]?.id === "plan-md") return "Planning";
   return (workflow?.lens ?? session.lens)?.doing;
 }
-/** An orchestrator's committed tickets, such as `2 of 7 done`, also from Rules that sent only the tally; one ticket has no count. */
-export function runCount(session: RuntimeSession): string | undefined {
+/** An orchestrator's committed tickets, also from Rules that sent only the tally; one ticket has no count. */
+export function runTally(session: RuntimeSession): WorkflowLensCount | undefined {
   const lens = orchestrates(session) ? session.workflow?.lens ?? session.lens : undefined;
   const run = lens?.run;
   const states = run?.tickets?.length ? run.tickets.map((ticket) => ticket.state === "committed") : run?.nodes.filter((node) => !node.gate).map((node) => node.state === "done");
   const tally = states ? { completed: states.filter(Boolean).length, total: states.length } : lens?.progress?.unit === "committed" ? lens.progress : undefined;
-  return tally && tally.total > 1 ? `${tally.completed} of ${tally.total} done` : undefined;
+  return tally && tally.total > 1 ? { completed: tally.completed, total: tally.total } : undefined;
 }
-/** Whether the run's count follows this lead: a request, a fault, silence, a cut-off turn and a compaction stand alone. */
-export const leadTakesCount = (lead: RowLead | undefined): boolean => !lead || !["request", "error", "turn-end", "stale", "compacting"].includes(lead.kind);
+/** That tally in a list row's words, such as `2 of 7 done`. */
+export function runCount(session: RuntimeSession): string | undefined {
+  const tally = runTally(session);
+  return tally && `${tally.completed} of ${tally.total} done`;
+}
+/**
+ * Whether an orchestrator's status line with this lead reads ORCH and ends with the run's count. A request, a fault,
+ * silence and a cut-off turn stand alone; there, and on a row without a status line, the `⊛` by the title marks the run.
+ */
+export const leadNamesRun = (lead: RowLead | undefined): boolean => !lead || !["request", "error", "turn-end", "stale"].includes(lead.kind);
 /** A declared orchestration's run without a workflow position, as the card, the board recap and the ticket table read it. */
 export const declaredRun = (session: RuntimeSession) => !session.workflow && session.orchestration?.ticketIds.length ? session.lens?.run : undefined;
 
@@ -200,10 +236,13 @@ export type RowLead =
 /**
  * The one precedence for a list row's status: a failed turn, the request, the fault, a Pi that stopped reporting, an interrupted turn, a running compaction, a wait for helpers, the stepper, the lens DOING,
  * the live tool call, a working orchestrator's goal, the last call, the running subagent, a handoff already read, then the task.
+ * A call that does not read at a glance gives its place to the goal or task, when there is one.
  */
 export function rowLead(facts: RowLeadFacts): RowLead | undefined {
   const current = facts.live ? facts.activity?.current : undefined;
   const last = facts.live ? facts.activity?.recent?.[0] : undefined;
+  const goal = facts.runGoal ?? facts.task;
+  const call = (action: SessionAction, live: boolean): RowLead => goal && !readsAtAGlance(action) ? { kind: "task", text: goal } : { kind: "now", action, live };
   // The failure put the row in HEALTH; an older request stays on the card.
   if (facts.turnEnd?.kind === "failed") return { kind: "turn-end", end: facts.turnEnd };
   if (facts.attention) return { kind: "request", attention: facts.attention };
@@ -214,9 +253,9 @@ export function rowLead(facts: RowLeadFacts): RowLead | undefined {
   if (facts.waiting) return { kind: "waiting", wait: facts.waiting };
   if (facts.stepper) return { kind: "stepper" };
   if (facts.doing) return { kind: "doing", text: facts.doing };
-  if (current) return { kind: "now", action: current, live: true };
+  if (current) return call(current, true);
   if (facts.live && facts.runGoal) return { kind: "task", text: facts.runGoal };
-  if (last) return { kind: "now", action: last, live: false };
+  if (last) return call(last, false);
   if (facts.child) return { kind: "sub", child: facts.child };
   if (facts.said) return { kind: "said", attention: facts.said };
   if (facts.task) return { kind: "task", text: facts.task };

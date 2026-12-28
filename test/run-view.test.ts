@@ -177,8 +177,7 @@ test("an orchestrator row carries its count badge, failed children, what it does
   ];
   const lines = text(render(rows, { selectedId: "other" })).map((line) => line.slice(0, 50).trimEnd());
   const title = lines.find((line) => line.includes("Hub Quality Audit"))!;
-  assert.match(title, /Hub Quality Audit ⊛2\/5 ×1/);
-  assert.doesNotMatch(title, /↳/);
+  assert.match(title, /Hub Quality Audit ↳1 ×1/);
   assert.match(title, /9m$/);
   const run = lines[lines.indexOf(title) + 1]!;
   assert.equal(run.trim(), "ORCH     003 at review · 2 of 5 done");

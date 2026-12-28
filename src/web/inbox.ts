@@ -7,7 +7,7 @@ import { listedParent } from "../core/session-tree.js";
 import { artifactText } from "../core/session-context.js";
 import { plainTerminalText } from "../core/terminal-text.js";
 import type { HelperEnd, HelperEnding, RuntimeSession, SessionAction, SessionAttentionKind, SessionSpend, SessionCompaction, SessionClosure, SessionStatus, WorkflowLensCount, WorkflowLensState } from "../core/types.js";
-import { evidenceAction, foldedWord, foldsAway, handoffEvidence, declaredRun, helperSplit, isCompacting, leadTakesCount, orchestrates, outcomeHeadline, rowDoing, rowLead, runCount, sameName, waitedFor, waitingForHelpers, waitingWord, waitWords, type HandoffEvidence, type HelperWait, type RowLead, type RowLeadFacts } from "../core/row-lead.js";
+import { evidenceAction, foldedWord, foldsAway, handoffEvidence, declaredRun, helperLead, helperSplit, isCompacting, leadNamesRun, longCall, orchestrates, outcomeHeadline, rowDoing, rowLead, runCount, sameName, waitedFor, waitingForHelpers, waitingWord, waitWords, type HandoffEvidence, type HelperWait, type RowLead, type RowLeadFacts } from "../core/row-lead.js";
 import { activityLabel, fitRun, fitStepper, runParts, workflowStepper, type StepperPart } from "../core/stepper.js";
 import { searchableValues } from "../core/dashboard-filter.js";
 // The page draws the Nerd Font set from its bundled font, whatever glyph mode the dashboard runs in.
@@ -91,7 +91,9 @@ export interface InboxSession {
   line?: { kind: InboxLineKind; text: string; tone?: "request" | "fault" | "live" };
   /** The current workflow step's nodes under its name, in the dashboard's list-row form; it names the step, so the row's title leaves the step out. */
   stepper?: InboxStepper;
-  /** An orchestrator's committed tickets, `2 of 7 done`, after what the row says; absent where that stands alone (`leadTakesCount()`). */
+  /** The status line reads ORCH (`leadNamesRun()`); on a row that draws no such line the `⊛` marks the run. */
+  runLine?: true;
+  /** An orchestrator's committed tickets, `2 of 7 done`, after what the row says; only with `runLine`. */
   runCount?: string;
   /** Board cards only: the stepper in the dashboard board's full form, fitted to a board card, or an orchestrator's run, whose list row says it in words; absent when a request or fault takes the line. */
   boardStepper?: InboxStepper;
@@ -99,7 +101,7 @@ export interface InboxSession {
   boardLine?: InboxSession["line"];
   /** The live model's short tag; absent for a stopped session. */
   modelTag?: string;
-  /** The first children at any depth in tree order, running first, for the list's micro rows; nothing in them moves with the clock. */
+  /** The first children at any depth in tree order, running first, for the list's micro rows; only a long call's age in them moves with the clock. */
   children?: InboxListChild[];
   /** Children beyond `children`, without the ended ones that fold. */
   moreChildren?: number;
@@ -110,6 +112,8 @@ export interface InboxSession {
    * model, writes, or compacts.
    */
   work?: { call?: { text: string; at: number }; compacting?: true };
+  /** How long the call in flight has run, once that is long (`longCall()`). */
+  callAge?: string;
   /** It waits for its helpers (`waitingForHelpers()`): the state word, and for whom. */
   wait?: { word: string; on: string };
   /** The running compaction, or how the last one ended, in the dashboard's words; `at` tells one from the next. */
@@ -140,8 +144,8 @@ export type InboxLineKind = `request-${SessionAttentionKind}` | "error" | "faile
 /** The dashboard's stepper, already fitted: a row of toned text parts, each node starting at a `start` part. */
 export interface InboxStepper { kind: "step" | "run"; label: string; parts: StepperPart[] }
 
-/** `endedAt` tells its ending from a later one. `ticket` names a runner of one of the parent's run tickets (`⊛ <ticket>`); `attention` is the child's own visible request, or the question it waits on while it runs; that question is the `text`. `under` is the subagent a nested one hangs under. */
-export interface InboxListChild { id: string; name: string; under?: string; status: SessionStatus; ended?: HelperEnd; endedAt?: number; step?: string; mode?: string; stepDone?: true; text?: string; ticket?: string; attention?: SessionAttentionKind; compacting?: true }
+/** `endedAt` tells its ending from a later one. `ticket` names a runner of one of the parent's run tickets (`⊛ <ticket>`); `attention` is the child's own visible request, or the question it waits on while it runs; that question is the `text`. `task` is its launch task for the page's filter, never drawn, and only where `text` says something else. `under` is the subagent a nested one hangs under. */
+export interface InboxListChild { id: string; name: string; under?: string; status: SessionStatus; ended?: HelperEnd; endedAt?: number; step?: string; mode?: string; stepDone?: true; text?: string; task?: string; ticket?: string; attention?: SessionAttentionKind; compacting?: true; callAge?: string }
 /** The worktree marker's state, as the dashboard draws it: `⎇` active, `⇡` awaiting merge, `⚠` check. */
 export type WorktreeKind = "active" | "merge" | "check";
 const WORKTREE_KINDS = { "⎇": "active", "⇡": "merge", "⚠": "check" } as const;
@@ -446,15 +450,19 @@ const underAs = (child: RuntimeSession, owner: RuntimeSession) => listedParent(c
 const compactingAs = (row: RuntimeSession) => !row.ended && row.status !== "stopped" && isCompacting(row.activity) ? { compacting: true as const } : {};
 const endedAs = (row: RuntimeSession) => row.ended ? { ended: row.ended.how } : {};
 
-function listChild(child: RuntimeSession, parent: RuntimeSession): InboxListChild {
+function listChild(child: RuntimeSession, parent: RuntimeSession, now: number): InboxListChild {
   const step = boundedText(child.workflow?.steps[child.workflow.activeIndex]?.short, 16);
   const question = runningQuestion(child);
-  const text = boundedText(question ? outcomeHeadline(question) : (child.ended ? undefined : (child.workflow?.lens ?? child.lens)?.doing) ?? child.taskPreview, ITEM_CHARS);
+  const lead = helperLead(child);
+  const text = boundedText(question ? outcomeHeadline(question) : lead?.kind === "now" ? nowWords(lead.action) : lead?.text, ITEM_CHARS);
+  const task = boundedText(child.taskPreview, ITEM_CHARS);
   const ticket = boundedText(runnerTicket(child, parent), 60);
   const attention = (visibleAttention(child) ?? question)?.kind;
-  return { id: child.id, name: childName(child), ...underAs(child, parent), status: child.status, ...endedAs(child), ...(child.ended ? { endedAt: child.ended.at } : {}), ...(question ? {} : compactingAs(child)), ...(step ? { step, ...stepFacts(child) } : {}), ...(text ? { text } : {}),
-    ...(ticket ? { ticket } : {}), ...(attention ? { attention } : {}) };
+  return { id: child.id, name: childName(child), ...underAs(child, parent), status: child.status, ...endedAs(child), ...(child.ended ? { endedAt: child.ended.at } : {}), ...(question ? {} : compactingAs(child)), ...(step ? { step, ...stepFacts(child) } : {}), ...(text ? { text } : {}), ...(task && task !== text ? { task } : {}),
+    ...(ticket ? { ticket } : {}), ...(attention ? { attention } : {}), ...callAgeAs(child, now) };
 }
+
+const callAgeAs = (row: RuntimeSession, now: number) => { const age = longCall(row, now); return age === undefined ? {} : { callAge: ageLabel(age) }; };
 
 /**
  * The current step's mode and check, as the dashboard's `rosterStep()` draws them: the mode only while the session is
@@ -511,7 +519,7 @@ const nowWords = (action: SessionAction) => { const { tool, text } = callWords(a
  * What the row says: the status line, which is the dashboard's pick (`rowLead`) in the web's own bounds and worded by the
  * page, or its stepper, then the run's count. A board card keeps a declared run's recap, also while the run waits.
  */
-function rowStatus(row: RuntimeSession, descendants: readonly RuntimeSession[], attention: ReturnType<typeof visibleAttention>, now: number, { subtitle, progress }: ReturnType<typeof sessionCopy>, wait: HelperWait | undefined, onBoard: boolean): Pick<InboxSession, "line" | "stepper" | "runCount" | "boardStepper" | "boardLine"> {
+function rowStatus(row: RuntimeSession, descendants: readonly RuntimeSession[], attention: ReturnType<typeof visibleAttention>, now: number, { subtitle, progress }: ReturnType<typeof sessionCopy>, wait: HelperWait | undefined, onBoard: boolean): Pick<InboxSession, "line" | "stepper" | "runLine" | "runCount" | "boardStepper" | "boardLine"> {
   const child = descendants.filter(running).sort(byCreation)[0];
   const silentSince = row.statusEvidence?.reason === "heartbeat-stale" ? row.statusEvidence.heartbeat.updatedAt : undefined;
   const facts: RowLeadFacts = {
@@ -534,10 +542,12 @@ function rowStatus(row: RuntimeSession, descendants: readonly RuntimeSession[], 
   const boardLead = onBoard ? rowLead({ ...facts, runGoal: undefined, waiting: declaredRun(row) ? undefined : wait, stepper: drawn }) : undefined;
   const line = lead && leadLine(lead);
   const boardLine = boardLead && boardLead.kind !== lead?.kind ? leadLine(boardLead) : undefined;
-  const count = leadTakesCount(lead) ? runCount(row) : undefined;
+  const runLine = orchestrates(row) && leadNamesRun(lead);
+  const count = runLine ? runCount(row) : undefined;
   return {
     ...(line ? { line } : {}),
     ...(lead?.kind === "stepper" ? { stepper: stepperOf(row, ROW_STEPPER_CELLS, "compact")! } : {}),
+    ...(runLine ? { runLine: true as const } : {}),
     ...(count ? { runCount: count } : {}),
     ...(boardLead?.kind === "stepper" ? { boardStepper: stepperOf(row, BOARD_STEPPER_CELLS, "board")! } : {}),
     ...(boardLine ? { boardLine } : {}),
@@ -792,8 +802,9 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
     unread: isUnread(row),
     ...(snooze ? { snooze: { requestId: snooze.requestId, revision: snooze.revision, until: snooze.until, ...(row.deferred ? { deferred: true as const } : {}) } } : {}),
     ...rowStatus(row, descendants, attention, now, copy, wait, onBoard),
+    ...callAgeAs(row, now),
     ...(row.model && row.status !== "stopped" ? optional("modelTag", modelTag(row.model), 40) : {}),
-    ...(listed.length ? { children: [...shown, ...capped(folded, LIST_CHILDREN, withAncestors(shown, listed))].map((child) => listChild(child, row)) } : {}),
+    ...(listed.length ? { children: [...shown, ...capped(folded, LIST_CHILDREN, withAncestors(shown, listed))].map((child) => listChild(child, row, now)) } : {}),
     ...(children.length > LIST_CHILDREN ? { moreChildren: children.length - LIST_CHILDREN } : {}),
     ...(folded.length ? { endedFold: { text: foldedWord(folded), count: folded.length, endings: folded.map((child) => ({ id: child.id, at: child.ended!.at })) } } : {}),
     ...(row.activity?.compaction && row.status !== "stopped" ? { compaction: { phase: row.activity.compaction.phase, at: row.activity.compaction.at, text: compactionText(row.activity.compaction) } } : {}),

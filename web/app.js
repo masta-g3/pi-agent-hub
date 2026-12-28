@@ -1350,7 +1350,7 @@ const worktreeGlyph = (kind) => h("span", { class: `wt-mark${kind === "check" ? 
 
 /**
  * The first line's right side: `↳N`, hidden child requests, the step word, the state dot, the age. The model, the repo
- * count, the worktree and the orchestrator mark live in the summary's Where line, so the title keeps the room.
+ * count and the worktree live in the summary's Where line, so the title keeps the room.
  * `hidden` counts child requests the reader cannot see: a request on a shown micro row is not counted again.
  */
 function rowFacts(session, withStep = true, hidden = session.hiddenChildRequests, compact = false) {
@@ -1434,19 +1434,27 @@ const searchFolds = new Map();
 const rowTasks = (session, unit) => session.progress && !isFault(session) && h("span", { class: "row-tasks", role: "img", "aria-label": `${session.progress.completed} of ${session.progress.total} ${unit ?? "done"}` },
   meter(session.progress.completed, session.progress.total), h("span", { class: "count", "aria-hidden": "true" }, countParts(session.progress, unit)));
 
+/** An orchestrator's `ORCH` before what its line says. */
+const runName = () => h("span", { class: "step-name inline run-name" }, "ORCH");
+/** `⊛` by the title of an orchestrator whose drawn status line does not read ORCH, so a row carries one of the two. */
+const runMark = (session, status) => session.orchestrator && !(status && status.querySelector(".run-name"))
+  && h("span", { class: "run-mark", role: "img", "aria-label": "Orchestrator", title: "Orchestrator" }, nerd.orchestration);
+/** How long a call has run, once that is long. The row's own age says it when both read the same and that one shows. */
+const callAge = (item) => item.callAge && h("span", { class: `row-count call-age${item.callAge === item.age && !item.snooze?.deferred ? " same" : ""}`, title: `Running for ${item.callAge}` }, `· ${item.callAge}`);
+
 /**
- * What a working or resting row says after its name: a state worded alone, a wait, which needs no name, or the lead's
- * word and its value. An orchestrator's `count` ends it and is never cut.
+ * What a working or resting row says after its name: a state worded alone, or the lead's word and its value. An
+ * orchestrator's `count` and a long call's `age` end it and are never cut.
  */
-function leadValue(line, name, count, working = true) {
-  const counted = count && h("span", { class: "row-count" }, `· ${count}`);
-  const named = name && line?.kind !== "waiting" && h("span", { class: "step-name inline run-name" }, name);
+function leadValue(line, named, count, age, working = true) {
+  const counted = [count && h("span", { class: "row-count" }, `· ${count}`), age];
+  const inRow = named || age;
   // The list reads no live bridge, so it cannot tell a model that thinks from one it waits for.
-  if (!line) return h("span", { class: `row-value ${name ? "text step-line" : "working"}` }, named, working && h("span", { class: "one-line" }, "Working"), counted);
+  if (!line) return h("span", { class: `row-value ${named ? "text" : "working"}${inRow ? " step-line" : ""}` }, named, working && h("span", { class: "one-line" }, "Working"), counted);
   const [word, tone] = LINE_WORDS[line.kind];
   // The value reads as text after its word; a tool call stays muted in the code face.
-  return h("span", { class: `row-value${line.kind === "now" || line.kind === "last" ? " tool" : " text"}${line.kind === "waiting" || name ? " step-line" : ""}` }, named,
-    h("span", { class: "one-line" }, !(name && (line.kind === "doing" || line.kind === "task")) && [lineWord(word, tone), line.kind === "failed" || line.kind === "interrupted" ? " · " : " "], h("span", { class: "line-text" }, line.text)), counted);
+  return h("span", { class: `row-value${line.kind === "now" || line.kind === "last" ? " tool" : " text"}${inRow ? " step-line" : ""}` }, named,
+    h("span", { class: "one-line" }, !(named && (line.kind === "doing" || line.kind === "task")) && [lineWord(word, tone), line.kind === "failed" || line.kind === "interrupted" ? " · " : " "], h("span", { class: "line-text" }, line.text)), counted);
 }
 
 /**
@@ -1456,17 +1464,14 @@ function leadValue(line, name, count, working = true) {
 function statusRow(session, childrenShown = false) {
   // An orchestrator's line says its count in words.
   const progress = !session.runCount && rowTasks(session, session.progress && taskUnit(session.progress, session));
-  // A declared run reads ORCH unless it waits, as on the dashboard, also while its agent plans.
-  const orchestrates = session.orchestrator ? "ORCH" : undefined;
   // The step's nodes take the whole line and carry their own counts.
   if (session.stepper) return h("div", { class: "status-line" },
-    h("span", { class: "row-value text step-line" }, h("span", { class: "step-name inline" }, session.stepper.label), stepperNodes(session.stepper, "compact")));
+    h("span", { class: "row-value text step-line" }, h("span", { class: "step-name inline" }, session.stepper.label), stepperNodes(session.stepper, "compact"), callAge(session)));
   const line = childrenShown && session.line?.kind === "sub" ? undefined : session.line;
   // A working agent with nothing else to say is thinking, as the chat's activity line says.
   const thinking = !line && Boolean(session.work);
   if (!line && !thinking && !progress && !session.runCount) return undefined;
-  const name = line?.tone === "fault" ? undefined : orchestrates;
-  return h("div", { class: "status-line" }, line || thinking || session.runCount ? leadValue(line, name, session.runCount, thinking) : h("span", { class: "row-value" }), progress);
+  return h("div", { class: "status-line" }, line || thinking || session.runCount ? leadValue(line, session.runLine && runName(), session.runCount, callAge(session), thinking) : h("span", { class: "row-value" }), progress);
 }
 
 /** What a request or fault leads its board card with, as an Inbox request row does. */
@@ -1492,14 +1497,15 @@ function cardStatus(session, foreign) {
   if (session.stepDone && !busy) return done();
   const progress = rowTasks(session, session.progress?.unit);
   const stepper = session.boardStepper ?? session.stepper;
-  const orchestrates = foreign && session.orchestrator ? "ORCH" : undefined;
+  const named = foreign && session.runLine && runName();
+  const age = callAge(session);
   // The ticket line already names the task.
   const shown = line?.kind === "task" && line.text === session.subtitle ? undefined : line;
   const recap = session.activity && line?.kind !== "compacting" && line?.kind !== "waiting" && line?.kind !== "interrupted";
-  const value = stepper ? h("span", { class: "row-value text" }, (orchestrates || stepper.kind === "run") && h("span", { class: "step-name inline" }, orchestrates ?? stepper.label), stepperNodes(stepper, "wrap"))
+  const value = stepper ? h("span", { class: "row-value text" }, named || stepper.kind === "run" && h("span", { class: "step-name inline" }, stepper.label), age ? h("span", { class: "row-value step-line" }, stepperNodes(stepper, "wrap"), age) : stepperNodes(stepper, "wrap"))
     // The producer's activity goes ahead of any other line, as on the dashboard's board.
-    : recap ? h("span", { class: "row-value text recap" }, h("span", { class: "one-line" }, session.activity))
-    : shown || session.work ? leadValue(shown, orchestrates) : undefined;
+    : recap ? h("span", { class: `row-value text recap${age ? " step-line" : ""}` }, h("span", { class: "one-line" }, session.activity), age)
+    : shown || session.work ? leadValue(shown, named, undefined, age) : undefined;
   if (!value && !progress) return session.stepDone ? done() : undefined;
   return h("div", { class: "status-line board-line" }, value, progress);
 }
@@ -1532,13 +1538,13 @@ function microRow(parent, child, depth) {
     // A runner of one of the parent's tickets is named by it.
     h("span", { class: "micro-name" }, child.ticket ? `${nerd.orchestration} ${child.ticket}` : child.name),
     child.step && stepSpan(child),
-    (child.compacting || child.text) && h("span", { class: "micro-text" }, child.compacting ? "Compacting…" : child.text)),
+    (child.compacting || child.text) && h("span", { class: "micro-text" }, child.compacting ? "Compacting…" : child.text), callAge(child)),
     child.ended && h("button", { class: "link-btn micro-remove", type: "button", title: "Remove from the list", "aria-label": `Remove ${child.name}`, "data-focus": `remove:${child.id}`,
       onclick: () => void removeHelpers(parent.id, [{ id: child.id, at: child.endedAt }]) }, icon("close")));
 }
 
-/** A child matches what its micro row shows: name, runner ticket and text. */
-const childMatches = (child, query) => [child.name, child.ticket, child.text].filter(Boolean).join("\n").toLowerCase().includes(query);
+/** A child matches what its micro row shows (name, runner ticket and text) and its launch task. */
+const childMatches = (child, query) => [child.name, child.ticket, child.text, child.task].filter(Boolean).join("\n").toLowerCase().includes(query);
 
 /** An ended child that did not fail folds with the others like it, as in the dashboard. */
 const foldsAway = (child) => Boolean(child.ended) && child.ended !== "failed";
@@ -1576,16 +1582,17 @@ function cardMain(session, foreign, { fault, hidden, link }) {
   const attention = !fault && session.attention;
   const step = foreign && (session.step ?? session.stepShort);
   const evidence = cardEvidence(session);
+  const status = !evidence && cardStatus(session, foreign);
   return h("a", link, evidence,
     h("div", { class: "head" },
       attention ? h("span", { class: "glyph request", title: KIND_LABELS[attention.kind] }, KIND_GLYPHS[attention.kind])
         : h("span", { class: `glyph${fault ? " fault" : isLive(session) ? " live" : ""}`, title: turnFailed(session) ? LINE_WORDS.failed[0] : STATUS_WORDS[session.status] ?? session.status }, fault ? nerd.error : STATUS_GLYPHS[session.status]),
       h("span", { class: "project", title: session.group }, session.group || "—"), h("span", { class: "fill" }),
       step && h("span", { class: "step" }, step), rowFacts(session, false, hidden)),
-    h("div", { class: "card-title" }, h("span", { class: "title", title: session.title }, session.title),
+    h("div", { class: "card-title" }, h("span", { class: "title", title: session.title }, session.title), runMark(session, status),
       session.stepDone && h("span", { class: "done-mark", role: "img", "aria-label": "Step done", title: "Step done" }, nerd.ready), session.unopened && h("span", { class: "new", title: "not opened yet" }, "new")),
     session.ticketId || session.subtitle ? h("p", { class: "ticket-line one-line" }, [session.ticketId, session.subtitle].filter(Boolean).join(" · ")) : undefined,
-    !evidence && cardStatus(session, foreign));
+    status);
 }
 
 /**
@@ -1611,11 +1618,13 @@ function rowParts(session, board, tier, preview = false) {
   const link = { class: "row-main", href: previewHref(session.id), "data-focus": `row:${session.id}`,
     "aria-current": open ? "page" : undefined, "aria-details": preview ? "request-pane" : undefined, onclick: openFromList, onkeydown: enterFromList };
   const main = board ? () => cardMain(session, board === "other", { fault, hidden, link }) : () => {
+    // Open micro rows name the subagents, so the line does not repeat SUB above them.
+    const status = !attention && !compact && statusRow(session, shown.length > 0);
     const titleWords = [
       // Without fault text the lead can be absent or belong to another fact. Keep it intact.
       fault && session.line?.tone !== "fault" && lineWord(...LINE_WORDS[turnFailed(session) ? "failed" : "error"]),
       // `new` follows the title unless the row sits under the NEW heading, which already says it.
-      h("span", { class: "title" }, session.title), session.unopened && !underNew && h("span", { class: "new", title: "not opened yet" }, "new")];
+      h("span", { class: "title" }, session.title), runMark(session, status), session.unopened && !underNew && h("span", { class: "new", title: "not opened yet" }, "new")];
     return h("a", link,
     attention && h("div", { class: "status-line outcome" }, lineWord(...LINE_WORDS[`request-${attention.kind}`]), " ",
       h("span", { class: "line-text" }, attention.title || attention.text)),
@@ -1624,9 +1633,7 @@ function rowParts(session, board, tier, preview = false) {
       showGroup && h("span", { class: "group" }, session.group), h("span", { class: "fill" }),
       rowFacts(session, true, hidden, compact)),
     project && !attention && h("div", { class: "head title-line" }, titleWords),
-    // Open micro rows name the subagents, so the line does not repeat SUB above them.
-    attention ? attention.kind !== "question" && cue && h("div", { class: "rec one-line" }, cue)
-      : !compact && statusRow(session, shown.length > 0));
+    attention ? attention.kind !== "question" && cue && h("div", { class: "rec one-line" }, cue) : status);
   };
   // The key shows what is visible: a search can reveal children without unfolding the saved fold, and then the key
   // reads as open; a tap saves the fold the other way from what it shows.
@@ -2232,11 +2239,14 @@ function syncListView(root) {
     // As the dashboard's folded ACTIVE and QUIET headings: the unread sessions the fold hides.
     const unread = collapsed && (tier.tier === "active" || tier.tier === "quiet") ? tier.sessions.filter((session) => session.unread).length : 0;
     const total = tier.tier === "archived" && !filtering() && state.snapshot.archivedTotal || tier.sessions.length;
+    // The sum of what its rows count, also while the tier is folded.
+    const subagents = tier.tier === "active" ? tier.sessions.reduce((sum, session) => sum + session.runningSubagents, 0) : 0;
     const label = () => [h("span", {}, TIER_HEADINGS[tier.tier]),
       h("span", { class: "tier-count" }, String(total)),
+      subagents > 0 && h("span", { class: "tier-count live", role: "img", "aria-label": `${plural(subagents, "subagent")} running`, title: `${plural(subagents, "subagent")} running` }, `${nerd.subagents}${subagents}`),
       total > tier.sessions.length && !collapsed && h("span", { class: "muted" }, `Latest ${tier.sessions.length}`),
       hidden > 0 ? [sep(), childCue()] : undefined, unread > 0 ? [sep(), h("span", { class: "tier-count request" }, `${nerd.waiting} ${unread} unread`)] : undefined];
-    parts.push([`head:${tier.tier}`, JSON.stringify([collapsible, collapsed, total, tier.sessions.length, hidden, unread]), collapsible
+    parts.push([`head:${tier.tier}`, JSON.stringify([collapsible, collapsed, total, tier.sessions.length, hidden, unread, subagents]), collapsible
       ? () => h("button", { class: "tier-head", type: "button", "data-tier": tier.tier, "data-focus": `tier:${tier.tier}`, "aria-expanded": String(!collapsed), onclick: () => {
           if (collapsed) state.collapsed.delete(tier.tier); else state.collapsed.add(tier.tier);
           render();
@@ -6941,7 +6951,7 @@ function drawFoldKeys(root, folds, opened, toggle) {
   for (const [name] of folds) root.hubParts.get(name).el.setAttribute("aria-expanded", String(opened(name)));
 }
 
-/** The agent's message as Markdown. While it works, about four lines and a key for the rest; `memo[name]` keeps it open. */
+/** The agent's message as Markdown. Cut (`showSaid()`), about four lines and a key for the rest; `memo[name]` keeps it open. */
 function saidSection(memo, label = "Latest message", name = "said", text = h("div", { class: "preview-copy md" })) {
   const key = h("button", { class: "link-btn said-key", type: "button", hidden: true, onclick: () => { memo[name] = !memo[name]; root.hubFit(); } });
   const root = h("section", { class: "preview-said", "aria-label": label }, text, key);
@@ -7096,7 +7106,12 @@ function previewPlace(body, header) {
   const at = held ? focus
     : (pane ? pane.scrollTop : window.scrollY) > 0 ? [...body.children].flatMap(parts).find((el) => el.getBoundingClientRect().bottom > header.getBoundingClientRect().bottom) : undefined;
   const top = at?.getBoundingClientRect().top;
-  return () => { if (at?.isConnected) { const moved = at.getBoundingClientRect().top - top; if (moved) (pane ?? window).scrollBy(0, moved); } };
+  return () => {
+    // A ticket that changed is drawn again: its new row stands for the one that held the place.
+    const now = !at || at.isConnected ? at : at.dataset.focus && body.querySelector(`[data-focus="${CSS.escape(at.dataset.focus)}"]`);
+    const moved = now ? now.getBoundingClientRect().top - top : 0;
+    if (moved) (pane ?? window).scrollBy(0, moved);
+  };
 }
 
 /** A session nothing was said in yet: where it will work and with which model. */
@@ -7283,18 +7298,18 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ...(outcomeBefore ? [outcomePart] : []),
     you,
     ["agent", true, message && (() => cardField("Agent", h("div", { class: "agent-said" })))],
-    ...(outcomeBefore ? [] : [outcomePart]),
+    ...(outcomeBefore ? [] : [outcomePart]), runFact,
     ["now", true, nowLines.length > 0 && (() => cardField("Now"))],
     ...progressParts, waiting.part,
   ];
   const goalFact = ["goal", goal, goal && (() => cardField("Goal", goal))];
+  // An orchestrator's tickets are its work: they follow the goal and what was said, as on the terminal's card.
+  const runFact = ["run", true, card?.run && (() => h("section", { class: "preview-run", "aria-label": "Run" }))];
   const artifact = attention?.artifact;
   const proof = session.evidence && !spentRequest(session) ? session.evidence : undefined;
-  const facts = (ordinary ? timeline() : question ? [waiting.part] : session.status === "error" ? [] : copy ? [
-    ["evidence", [artifact, proof?.token], artifact && (() => evidenceFact(session, proof))], goalFact, you, waiting.part,
-  ] : [...(headline ? [goalFact] : []), ...work(), you, waiting.part]).filter(([, , build]) => build);
-
-  if (card?.run) facts.unshift(["run", true, () => h("section", { class: "preview-run", "aria-label": "Run" })]);
+  const facts = (ordinary ? timeline() : question ? [runFact, waiting.part] : session.status === "error" ? [runFact] : copy ? [
+    ["evidence", [artifact, proof?.token], artifact && (() => evidenceFact(session, proof))], goalFact, you, runFact, waiting.part,
+  ] : [...(headline ? [goalFact] : []), ...work(), you, runFact, waiting.part]).filter(([, , build]) => build);
 
   // Folds: their keys on one line, what they hold under it. A fold and its key keep their nodes while their contents refresh.
   const folded = showMessage && (question || copy);
@@ -7349,7 +7364,9 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   ]);
   const part = (name) => body.hubParts.get(name)?.el;
   if (part("asked")) sync(part("asked"), [you]);
-  if (part("said")) showSaid(part("said"), message, Boolean(interaction?.writing), working);
+  // Also at rest an orchestrator's message is cut, so its tickets stay near the top.
+  const cut = active || Boolean(card?.run);
+  if (part("said")) showSaid(part("said"), message, Boolean(interaction?.writing), cut);
   if (part("request")) sync(part("request"), [["next", [next, blocked], next && (() => nextSkillButton(session, next, blocked, true))], ...(request?.parts ?? [])]);
   if (part("quiet")) { const text = quietLine(session); if (part("quiet").textContent !== text) part("quiet").textContent = text; }
   // Another turn, branch or bridge never shows the messages read for this one.
@@ -7360,7 +7377,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     const fact = (name) => factValue(part("facts"), name);
     // From before your message: no count, and cut, so it never pushes the rest away.
     if (fact("before")) syncAgent(fact("before").firstChild, session, memo.before ??= {}, { lastMessage: previous.text, lastMessageAt: previous.at }, true);
-    if (fact("agent")) syncAgent(fact("agent").firstChild, session, memo, words, active);
+    if (fact("agent")) syncAgent(fact("agent").firstChild, session, memo, words, cut);
     if (card?.run) syncTickets(part("facts").hubParts.get("run").el, session, card.run);
     drawWork(part("facts"), { nowLines, progress, waiting, memo });
   }

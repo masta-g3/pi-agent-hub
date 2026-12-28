@@ -504,7 +504,7 @@ test("hidden child requests lead right-aligned parent signals and tier totals", 
   const worker = { ...session("worker", "app", "running", "Worker"), kind: "subagent" as const, parentId: "parent" };
   const collapsedLayout = renderSessions(buildRenderModel({ sessions: [parent, request, worker], selectedId: "parent", width: 160, now: 8 * 60_000 + 1 }));
   const collapsed = collapsedLayout.lines.map(stripAnsi);
-  assert.match(collapsed.find((line) => line.includes(" WORKING 1 ")) ?? "", /WORKING 1 ─+ \?1 child/);
+  assert.match(collapsed.find((line) => line.includes(" WORKING 1 ")) ?? "", /WORKING 1 ↳1 ─+ \?1 child/);
   const roster = rosterRowsOf(collapsedLayout);
   const collapsedModule = roster.filter((_, index) => {
     const target = collapsedLayout.rowTargets[index];

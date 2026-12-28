@@ -41,8 +41,8 @@ test("an orchestrator's row says what it does and its count, on both lists", () 
     // Between calls both name the run's goal, whatever ran last and whoever works.
     [{ lens: silent }, [], "ORCH     Ship the shop · 2 of 7 done", "task"],
     [{ lens: silent, activity: { recent: [{ tool: "read", detail: "a.ts", at: NOW }] } }, [three[0]!], "ORCH     Ship the shop · 2 of 7 done", "task"],
-    [{ status: "idle" }, three, "WAITING  for 3 subagents · 2 of 7 done", "waiting"],
-    [{ status: "waiting" }, [three[0]!], "WAITING  for a · 2 of 7 done", "waiting"],
+    [{ status: "idle" }, three, "ORCH     Waiting for 3 subagents · 2 of 7 done", "waiting"],
+    [{ status: "waiting" }, [three[0]!], "ORCH     Waiting for a · 2 of 7 done", "waiting"],
   ] as const) {
     assert.equal(status([run(over as Partial<RuntimeSession>), ...kids]), text);
     const row = web([run(over as Partial<RuntimeSession>), ...kids]);
@@ -62,19 +62,18 @@ test("the count keeps its cells while the text before it is cut, at every width 
         const layout = render(sessions, { width });
         for (const line of layout.lines) assert.ok(visibleWidth(line) <= width, `${width}: ${stripAnsi(line)}`);
         const line = status(sessions, { width });
-        assert.match(line, /^(ORCH|WAITING) .*2 of 7 done$/u, `${width}: ${line}`);
+        assert.match(line, /^ORCH .*2 of 7 done$/u, `${width}: ${line}`);
         assert.doesNotMatch(line, /[✓◉■□▰▱]/u);
       }
     }
   } finally { if (before === undefined) delete process.env.NO_COLOR; else process.env.NO_COLOR = before; }
 });
 
-test("a request, a fault, silence and a compaction stand alone on an orchestrator's row", () => {
+test("a request, a fault and silence stand alone on an orchestrator's row", () => {
   const stale = { observedAt: NOW, reason: "heartbeat-stale" as const, tmux: { state: "present" as const }, heartbeat: { freshness: "stale" as const, state: "running" as const, stateSince: 1, updatedAt: NOW - 300_000 }, acknowledgement: { state: "not-applicable" as const }, workflow: { source: "absent" as const } };
   for (const [over, words] of [
     [{ status: "error", error: "pi exited 1" }, /^ERROR +pi exited 1$/u],
     [{ statusEvidence: stale }, /^STALE +not reporting 5m$/u],
-    [{ activity: { compaction: { phase: "running", at: NOW } } }, /^ORCH +Compacting…$/u],
     [{ status: "waiting", context: { version: 1, updatedAt: 1, attention: { kind: "question", text: "Which one?", requestId: "r" } } }, /^web · Shop$/u],
   ] as [Partial<RuntimeSession>, RegExp][]) {
     assert.match(status([run(over), ...three]), words);
@@ -88,7 +87,7 @@ test("older Rules send the parent's planning step: the lists still read Planning
   assert.equal(status([old]), "ORCH     Planning");
   const row = web([old]);
   assert.deepEqual([row.line, row.stepper, row.runCount, row.orchestrator], [{ kind: "doing", text: "Planning" }, undefined, undefined, true]);
-  assert.equal(status([{ ...old, status: "idle" }, ...three]), "WAITING  for 3 subagents");
+  assert.equal(status([{ ...old, status: "idle" }, ...three]), "ORCH     Waiting for 3 subagents");
   // Another unfinished step of its own is not planning.
   assert.equal(status([{ ...old, workflow: { ...old.workflow!, activeIndex: 1 } }]), "ORCH     Writing plan");
 });
@@ -154,7 +153,7 @@ test("a run without a goal borrows no ticket copy, and an unusual lens never bre
   const bare = run({ lens: undefined });
   assert.equal(status([bare]), "ORCH     Ship the shop");
   assert.deepEqual([web([bare]).line, web([bare]).runCount, web([bare]).boardStepper], [{ kind: "task", text: "Ship the shop" }, undefined, undefined]);
-  assert.equal(status([{ ...bare, status: "idle" }, ...three]), "WAITING  for 3 subagents");
+  assert.equal(status([{ ...bare, status: "idle" }, ...three]), "ORCH     Waiting for 3 subagents");
   const counted = run({ lens: { progress: lens.progress!, summary: lens.summary! } });
   assert.equal(status([counted]), "ORCH     Ship the shop · 2 of 7 done");
   assert.equal(web([counted]).runCount, "2 of 7 done");

@@ -7,7 +7,7 @@ import { glyphs, worktreeGlyph } from "./glyphs.js";
 import { basename, dirname, parse, resolve, sep } from "node:path";
 import { sessionClosure, type SessionSection } from "../core/session-bucket.js";
 import { parseDashboardFilter } from "../core/dashboard-filter.js";
-import { declaredRun, foldedWord, foldsAway, handoffEvidence, helperSplit, isCompacting, orchestrates, runCount, waitingForHelpers, type HandoffEvidence, type HelperWait } from "../core/row-lead.js";
+import { declaredRun, foldedWord, foldsAway, handoffEvidence, helperLead, helperSplit, isCompacting, longCall, orchestrates, runCount, runTally, waitingForHelpers, type HandoffEvidence, type HelperLead, type HelperWait } from "../core/row-lead.js";
 import { effectiveSnooze, runningQuestion, visibleAttention } from "../core/unread.js";
 import { wakeTime } from "../core/snooze.js";
 import { failedTurn, turnEndOf } from "../core/turn.js";
@@ -71,7 +71,7 @@ export interface RenderSession {
   agentName?: string;
   taskPreview?: string;
   /** Subagents only: what their card adds. `repoName` and `runAge` are their own, not their owner's. */
-  helper?: { parent?: string; agent?: string; task?: string; spend?: SessionSpend; repoName: string; ended?: HelperEnd; endedAge?: string; runAge?: string };
+  helper?: { lead?: HelperLead; parent?: string; agent?: string; task?: string; spend?: SessionSpend; repoName: string; ended?: HelperEnd; endedAge?: string; runAge?: string };
   context?: PiAgentHubContextV1;
   ticketId?: string;
   ticketSubtitle?: string;
@@ -107,6 +107,8 @@ export interface RenderSession {
   start?: StartPlace;
   /** Live tool calls from a fresh heartbeat. */
   activity?: SessionActivity;
+  /** How long the call in flight has run, once that is long; see `longCall()`. */
+  callAge?: string;
   /** Live model selection from a fresh heartbeat. */
   model?: HeartbeatModel;
   /** Percent of the context window used, from a fresh heartbeat; absent when unknown or stopped. */
@@ -140,6 +142,8 @@ export interface RenderSession {
   run?: RunView;
   /** Its committed tickets in the list row's words; see `runCount()`. */
   runCount?: string;
+  /** The same count for the title badge, such as `2/7`. */
+  runTally?: string;
   /** What the whole run is for, as its producer published it. */
   runGoal?: string;
   /** Descendant subagents in error: a count only, it never promotes the owner. */
@@ -184,6 +188,8 @@ export interface RenderSection {
   hiddenChildRequestCount: number;
   /** Parent owners with an unread reply (`waiting`) that a collapsed ACTIVE or QUIET header hides. */
   hiddenUnreadCount?: number;
+  /** ACTIVE only: the running subagents its parents' rows count, also when folded. */
+  runningSubagentCount?: number;
   lesson?: string;
 }
 
@@ -1072,6 +1078,9 @@ function cockpitSectionsForSessions(
       ? allSectionSessions.filter((session) => session.id === session.cockpitOwnerId
         && session.displayStatus === "waiting" && !renderedIds.has(session.id)).length
       : 0;
+    const runningSubagentCount = tier === "active" ? allSectionSessions
+      .filter((session) => session.id === session.cockpitOwnerId)
+      .reduce((sum, session) => sum + (session.runningSubagentCount ?? 0), 0) : 0;
     return [{
       key: tier,
       cockpitTier: tier,
@@ -1081,6 +1090,7 @@ function cockpitSectionsForSessions(
         .filter((session) => session.id === session.cockpitOwnerId)
         .reduce((sum, session) => sum + (session.hiddenChildRequestCount ?? 0), 0),
       ...(hiddenUnreadCount ? { hiddenUnreadCount } : {}),
+      ...(runningSubagentCount ? { runningSubagentCount } : {}),
       groups,
       collapsible: !alwaysExpanded(tier),
       collapsed,
@@ -1149,6 +1159,8 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
   const closure = sessionClosure(session);
   const split = subagentStats?.running ? helperSplit(session.id, tree.descendants(session.id)) : undefined;
   const count = runCount(session);
+  const tally = runTally(session);
+  const called = now === undefined ? undefined : longCall(session, now);
   return {
     id: session.id,
     cockpitTier,
@@ -1180,6 +1192,7 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
     ...(session.kind === "subagent" ? { helper: helperFacts(session, tree.get(session.parentId ?? ""), now) } : {}),
     context: session.context,
     ...(session.activity && (session.ended || session.status !== "stopped") ? { activity: session.activity } : {}),
+    ...(called === undefined ? {} : { callAge: ageLabel(called) }),
     ...(session.model && (session.ended || session.status !== "stopped") ? { model: session.model } : {}),
     ...(session.contextUsage && session.status !== "stopped" ? { contextPercent: contextPercent(session.contextUsage), ...(session.contextUsage.afterCompaction ? { afterCompaction: true as const } : {}) } : {}),
     ...(session.context?.progress ? { progress: session.context.progress } : {}),
@@ -1207,7 +1220,7 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
     worktreeMarker: worktreeGlyph(worktreeMarker(session)),
     ...(orchestrates(session) ? { orchestrator: true } : {}),
     ...(run ? { run } : {}),
-    ...(count ? { runCount: count } : {}),
+    ...(count ? { runCount: count, runTally: `${tally!.completed}/${tally!.total}` } : {}),
     ...(orchestrates(session) && session.orchestration!.goal ? { runGoal: session.orchestration!.goal } : {}),
     ...orchestratedTicket(session, tree),
     ...(pinned ? { pinned: true } : {}),
@@ -1221,7 +1234,9 @@ function helperFacts(session: RuntimeSession, parent: RuntimeSession | undefined
   const { agentType, task, spend, ended, lastRun } = session;
   const live = session.status === "running" || session.status === "starting";
   const until = lastRun?.until ?? (live ? now : undefined);
+  const lead = helperLead(session);
   return {
+    ...(lead ? { lead } : {}),
     ...(parent ? { parent: parent.agentName ?? parent.title } : {}),
     ...(agentType ? { agent: agentType } : {}), ...(task ? { task } : {}), ...(spend ? { spend } : {}),
     repoName: basename(primaryWorktree(session)?.repoRoot ?? session.cwd),

@@ -1537,6 +1537,212 @@ check("preview tickets mark a stalled step and a waiting runner, and fit a phone
   }
 });
 
+/** An orchestrator of `count` tickets, one committed, for the row and preview checks. */
+const orchestratorOf = (id, count, overrides = {}) => {
+  const tickets = Array.from({ length: count }, (_, index) => ({ id: `shop-${String(index + 1).padStart(3, "0")}`, title: `Part ${index + 1}`, state: index ? index < 3 ? "running" : "queued" : "committed", ...(index && index < 3 ? { step: "EX" } : {}), since: Date.now() - 5 * 60_000 }));
+  return session(id, { orchestration: { ticketIds: tickets.map((ticket) => ticket.id), goal: "Ship the shop" }, ...overrides,
+    lens: { run: { label: "RUN", tickets, stepOrder: ["EX", "RV"], nodes: tickets.map((ticket) => ({ label: ticket.id, state: ticket.state === "committed" ? "done" : "active" })) }, ...overrides.lens } });
+};
+
+check("list rows: an orchestrator shows ORCH or its mark, never both; readable work; and a long call's age", async (page) => {
+  const script = { tool: "bash", detail: "export SKILLS_ROOT=~/.agents/skills" };
+  const ago = (minutes) => Date.now() - minutes * 60_000 - 5_000;
+  const kid = (id, parentId, overrides) => session(id, { kind: "subagent", parentId, agentName: id, status: "running", ...overrides });
+  const long = "npm test -- --only a-long-name-of-a-check another-long-name-of-a-check and-one-more-long-name";
+  reset([orchestratorOf("wait", 4, { title: "Waiting run" }), kid("k1", "wait"), kid("k2", "wait"),
+    orchestratorOf("work", 4, { title: "Working run", status: "running", activity: { current: { tool: "read", detail: "a.ts", at: ago(2) } } }),
+    orchestratorOf("asks", 4, { title: "Asking run", status: "waiting", ...attention("question", "r1", "Which one?") }),
+    orchestratorOf("fail", 4, { title: "Failed run", status: "error", error: "pi exited 1" }),
+    orchestratorOf("rest", 4, { title: "Resting run" }), orchestratorOf("old", 4, { title: "Archived run", status: "stopped", bucket: "archived", bucketChangedAt: 1 }),
+    session("goal", { title: "Hidden script", status: "running", context: { version: 1, updatedAt: 1, ticket: { id: "x-1", subtitle: "Ship the checkout" } }, activity: { recent: [{ ...script, at: ago(1) }] } }),
+    session("long", { title: "Long call", status: "running", lastActivityAt: ago(90), activity: { current: { tool: "bash", detail: long, at: ago(38) } } }),
+    kid("scout", "long", { taskPreview: "Read /tmp/BRIEF.md and follow it", activity: { current: { tool: "bash", detail: "npm run check", at: ago(47) } } }),
+    session("same", { title: "Same age", status: "running", lastActivityAt: ago(38), activity: { current: { tool: "read", detail: "b.ts", at: ago(38) } } })]);
+  for (const width of [320, 390, 1440]) {
+    await page.setViewportSize({ width, height: 1200 });
+    await open(page);
+    const resting = page.locator('.tier-head[data-tier="quiet"]');
+    if (await resting.getAttribute("aria-expanded") === "false") await resting.click();
+    for (const [title, sign] of [["Waiting run", "ORCH"], ["Working run", "ORCH"], ["Asking run", "mark"], ["Failed run", "mark"], ["Resting run", "mark"]]) {
+      const row = rowOf(page, title);
+      await row.waitFor();
+      assert.deepEqual([await row.locator(".run-name").count(), await row.getByRole("img", { name: "Orchestrator" }).count()], sign === "ORCH" ? [1, 0] : [0, 1], `${title} at ${width}`);
+      assert.ok(await row.locator(".run-name, .run-mark").evaluate((el) => el.getBoundingClientRect().width > 0 && el.scrollWidth <= el.clientWidth + 1), `${title}'s sign is whole at ${width}`);
+    }
+    assert.match(await rowOf(page, "Waiting run").locator(".status-line").innerText(), /^ORCH\s+Waiting for 2 subagents\s+· 1 of 4 done$/u);
+    assert.match(await rowOf(page, "Hidden script").locator(".status-line").innerText(), /^Task\s+Ship the checkout$/u);
+    const age = rowOf(page, "Long call").locator(".status-line .call-age");
+    assert.equal(await age.textContent(), "· 38m");
+    assert.ok(await age.evaluate((el) => el.getBoundingClientRect().right <= el.closest(".row-main").getBoundingClientRect().right && getComputedStyle(el).color === getComputedStyle(el.closest(".row-main").querySelector(".age") ?? el).color), "whole and neutral");
+    const same = rowOf(page, "Same age");
+    assert.equal(await same.locator(".age").isVisible() !== await same.locator(".call-age").isVisible(), true, "one of the two equal ages shows");
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll at ${width}`);
+  }
+  const working = page.locator('.tier-head[data-tier="active"]');
+  assert.equal(await working.getByRole("img", { name: "3 subagents running" }).textContent(), `${nerd.subagents}3`);
+  await working.click();
+  assert.equal(await working.locator(".live").textContent(), `${nerd.subagents}3`, "also when folded");
+  await working.click();
+  assert.equal(await page.locator(".tier-head .live").count(), 1, "no other heading");
+  await rowOf(page, "Long call").locator(".disclose").click();
+  const micro = page.locator(".micro", { hasText: "scout" });
+  assert.match(await micro.innerText(), /scout\s+bash npm run check\s+· 47m/u);
+  await page.locator(".tier-head", { hasText: /archived/iu }).click();
+  assert.deepEqual([await rowOf(page, "Archived run").locator(".run-mark").count(), await rowOf(page, "Archived run").locator(".run-name").count()], [1, 0]);
+  await open(page, "/#/board");
+  // A long call's age stands beside a card's nodes, not under them.
+  change(() => { world.sessions = [session("steps", { title: "Stepping", status: "running", lastActivityAt: ago(90), activity: { current: { tool: "read", detail: "a.ts", at: ago(38) } },
+    workflow: { steps: STEPS_PEX, activeIndex: 1, updatedAt: 1, lens: { stages: [{ label: "Types", state: "active" }] } } }), ...world.sessions]; });
+  const steps = rowOf(page, "Stepping");
+  await steps.locator(".call-age").waitFor();
+  assert.ok(await steps.evaluate((el) => Math.abs(el.querySelector(".call-age").getBoundingClientRect().bottom - el.querySelector(".step-nodes").getBoundingClientRect().bottom) < 6));
+  for (const title of ["Waiting run", "Working run", "Asking run", "Failed run"]) assert.equal(await rowOf(page, title).locator(".run-name, .run-mark").count(), 1, `${title} on the board`);
+});
+
+check("the preview puts an orchestrator's run after what was said, and keeps its map, focus and place across polls", async (page) => {
+  const order = (labels) => page.evaluate((names) => {
+    const text = [...document.querySelectorAll(".preview-body .card-label, .preview-run, .preview-headline, .preview-fault, .preview-body .qform")]
+      .map((el) => el.matches(".preview-run") ? "Run" : el.matches(".preview-headline, .preview-fault") ? "Lead" : el.matches(".qform") ? "Form" : el.textContent);
+    return text.filter((name) => names.includes(name));
+  }, labels);
+  const names = ["Lead", "Form", "Goal", "You", "Agent", "Outcome", "Run", "Queued"];
+  const picks = 13;
+  const message = "A long paragraph about the shop and what comes next. ".repeat(6).concat("\n\n").repeat(8);
+  for (const [width, height] of [[390, 844], [1440, 900]]) {
+    reset([orchestratorOf("a", 8, { title: "Shop", status: "running" })]);
+    // A map longer than the window, so there is a place to hold.
+    const many = orchestratorOf("a", 30);
+    for (const ticket of many.lens.run.tickets.slice(1)) Object.assign(ticket, { state: "running", step: "EX" });
+    Object.assign(world.sessions[0], { lens: many.lens, orchestration: many.orchestration });
+    web.publish();
+    world.said.set("a", message);
+    world.prompts.set("a", "Please ship it");
+    world.busy.add("a");
+    world.queued.set("a", { messages: [{ text: "Then tell me", delivery: "followUp" }], total: 1 });
+    await page.setViewportSize({ width, height });
+    await open(page, "/#/preview/a");
+    const run = page.locator(".preview-run");
+    await page.locator(".card-label", { hasText: /^Queued$/u }).waitFor();
+    assert.deepEqual(await order(names), ["Goal", "You", "Agent", "Run", "Queued"], `working at ${width}`);
+    // The working message is cut, so the tickets start on the first screen.
+    assert.ok(await run.evaluate((el) => el.getBoundingClientRect().top < document.querySelector(".preview-dock").getBoundingClientRect().top), `the run starts above the reply box at ${width}`);
+    await run.getByText("View ticket map").click();
+    await run.locator(".ticket-row").nth(12).click();
+    const picked = run.locator('.ticket-row[aria-expanded="true"]');
+    const ticket = await picked.getAttribute("data-ticket");
+    await run.evaluate((el) => { el.dataset.same = "yes"; });
+    const top = () => picked.evaluate((el) => Math.round(el.getBoundingClientRect().top));
+    await page.evaluate(() => window.scrollBy(0, 250));
+    assert.ok(await page.evaluate(() => scrollY >= 200), `starts scrolled at ${width}`);
+    const at = await top();
+    // A poll changes what stands above the map and the ticket that is open in it.
+    change(() => { world.said.set("a", "Short now."); world.prompts.set("a", "Please ship it today"); Object.assign(world.sessions[0].lens.run.tickets[picks], { title: "Renamed part", step: "RV" }); world.sessions[0].updatedAt += 1; });
+    await page.locator(".prompt-text", { hasText: "today" }).waitFor({ state: "attached" });
+    await picked.getByText("Renamed part").waitFor();
+    assert.equal(await run.count(), 1);
+    assert.equal(await run.getAttribute("data-same"), "yes", "one run section, the same node");
+    assert.equal(await picked.getAttribute("data-ticket"), ticket, "the map stays open on its ticket");
+    assert.ok(await picked.evaluate((el) => el === document.activeElement));
+    assert.ok(await page.evaluate(() => scrollY > 0), `still scrolled at ${width}`);
+    assert.ok(Math.abs(await top() - at) <= 2, `the reading place holds at ${width}: ${at} to ${await top()}`);
+    // At rest the producer's outcome joins what was said, still before the run.
+    reset([orchestratorOf("a", 8, { title: "Shop", context: { version: 1, updatedAt: 10, attention: { requestId: "r0", kind: "ready", text: "Two parts are done" } }, dismissedRequestId: "r0" })]);
+    world.said.set("a", "I am done for now.");
+    world.prompts.set("a", "Please ship it");
+    await open(page, "/#/preview/a");
+    await page.locator(".card-label", { hasText: /^Outcome$/u }).waitFor();
+    const rest = await order(names);
+    assert.deepEqual([rest.at(-1), rest[0]], ["Run", "Goal"], `resting at ${width}: ${rest}`);
+    // A request, a question and a fault lead; the run follows the goal and your prompt.
+    for (const [over, pending, expected] of [
+      [{ status: "waiting", ...attention("ready", "r1", "Ready for review") }, undefined, ["Lead", "Goal", "Run"]],
+      [{ status: "waiting", ...attention("question", "r2", "Which layout?") }, QUESTION, ["Form", "You", "Run"]],
+      [{ status: "error", error: "pi exited 1" }, undefined, ["Lead", "Run"]],
+    ]) {
+      reset([orchestratorOf("a", 8, { title: "Shop", ...over })]);
+      if (pending) world.pending.set("a", [pending]);
+      world.prompts.set("a", "Please ship it");
+      await open(page, "/#/preview/a");
+      await run.waitFor();
+      await assertSoon(async () => {
+        const shown = await order(names);
+        assert.deepEqual(expected.filter((name) => shown.includes(name)), expected);
+        assert.deepEqual(shown.filter((name) => expected.includes(name)), expected);
+      });
+      assert.equal(await run.count(), 1);
+    }
+  }
+});
+
+check("the text filter finds a subagent by its launch task while its row shows a live call", async (page) => {
+  const kid = (id, overrides) => session(id, { kind: "subagent", parentId: "a", agentName: id, status: "running", activity: { current: { tool: "read", detail: "src/cart.ts", at: Date.now() } }, ...overrides });
+  reset([session("a", { title: "Checkout" }), kid("critic", { taskPreview: "Audit the refunds" }), kid("scout", { taskPreview: "Map the basket" }), session("b", { title: "Other" })]);
+  await open(page, "/?text=refunds");
+  const micro = page.locator(".micro");
+  await micro.first().waitFor();
+  assert.deepEqual([await micro.count(), await rowOf(page, "Checkout").count(), await rowOf(page, "Other").count()], [1, 1, 0]);
+  assert.match(await micro.innerText(), /critic\s+read src\/cart\.ts$/u);
+  assert.doesNotMatch(await page.locator(".list").innerHTML(), /Audit the refunds/u, "the task is not drawn");
+  await open(page, "/?text=cart.ts");
+  await assertSoon(async () => assert.equal(await micro.count(), 2, "the shown words still match"));
+});
+
+for (const [width, height] of [[390, 844], [1440, 900]]) check(`an orchestrator's long message is cut at rest too, and stays as the reader left it, at ${width}`, async (page) => {
+  const message = "A long paragraph about the shop and what comes next. ".repeat(6).concat("\n\n").repeat(8);
+  await page.setViewportSize({ width, height });
+  const said = page.locator(".preview-said > .md").first();
+  const key = page.locator(".said-key").first();
+  const cut = () => said.evaluate((el) => el.classList.contains("short") && el.scrollHeight > el.clientHeight + 1);
+  const show = async (row) => { reset([row]); world.said.set("a", message); await open(page, "/#/preview/a"); await said.waitFor(); };
+  for (const over of [{ status: "idle" }, { status: "waiting", turnEnd: { kind: "interrupted" } }]) {
+    await show(orchestratorOf("a", 8, { title: "Shop", ...over }));
+    await assertSoon(async () => assert.equal(await cut(), true, `cut ${JSON.stringify(over)}`));
+    assert.equal(await key.textContent(), "Show full message");
+    assert.ok(await page.locator(".preview-run").evaluate((el) => el.getBoundingClientRect().top < document.querySelector(".preview-dock").getBoundingClientRect().top), "the tickets start above the reply box");
+  }
+  await key.click();
+  assert.equal(await cut(), false);
+  for (const [title, status] of [["Renamed one", "waiting"], ["Renamed two", "waiting"]]) {
+    change(() => { Object.assign(world.sessions[0].lens.run.tickets[1], { title }); Object.assign(world.sessions[0], { status, updatedAt: world.sessions[0].updatedAt + 1 }); });
+    await page.locator(".preview-run").getByText(title).waitFor();
+    assert.deepEqual([await cut(), await key.textContent()], [false, "Show less"], "open across polls");
+  }
+  await key.click();
+  assert.equal(await cut(), true);
+  // Any other session still shows its message whole at rest.
+  await show(session("a", { title: "Plain", status: "idle" }));
+  assert.equal(await cut(), false);
+  assert.equal(await key.isVisible(), false);
+});
+
+check("a crowded Working heading drops its subagent count first, on a small phone with enlarged text", async (page) => {
+  const heading = page.locator('.tier-head[data-tier="active"]');
+  const fleet = (parents, kids, asks) => reset(Array.from({ length: parents }, (_, index) => session(`p${index}`, { title: `Parent ${index}`, status: "running" })).concat(
+    Array.from({ length: kids }, (_, index) => session(`k${index}`, { kind: "subagent", parentId: `p${index % parents}`, agentName: `k${index}`, status: "running" })),
+    Array.from({ length: asks }, (_, index) => session(`a${index}`, { kind: "subagent", parentId: `p${index % parents}`, agentName: `a${index}`, status: "waiting", ...attention("question", `r${index}`, "Which one?") })),
+    Array.from({ length: asks }, (_, index) => session(`u${index}`, { title: `Unread ${index}`, status: "waiting" })),
+    Array.from({ length: asks }, (_, index) => session(`uk${index}`, { kind: "subagent", parentId: `u${index}`, agentName: `uk${index}`, status: "running" }))));
+  const read = () => heading.evaluate((el) => {
+    const live = el.querySelector(".live");
+    const box = live.getBoundingClientRect(), range = document.createRange();
+    range.selectNodeContents(live);
+    const text = range.getBoundingClientRect();
+    return { shown: text.top < box.bottom - 1 && text.width <= box.width + 1, wide: el.scrollWidth > el.clientWidth + 1 };
+  });
+  for (const [width, size, shown] of [[1440, "100%", true], [390, "100%", undefined], [320, "100%", undefined], [320, "150%", false]]) {
+    await page.setViewportSize({ width, height: 844 });
+    fleet(24, 128, 12);
+    await open(page);
+    await page.evaluate((value) => { document.documentElement.style.fontSize = value; }, size);
+    if (await heading.getAttribute("aria-expanded") === "true") await heading.click();
+    await heading.getByText("unread").waitFor();
+    const drawn = await read();
+    if (process.env.SHOTS) await heading.screenshot({ path: `${process.env.SHOTS}/heading-${width}-${parseInt(size)}.png` });
+    if (shown !== undefined) assert.equal(drawn.shown, shown, `${width} ${size}`);
+    assert.equal(drawn.wide, false);
+  }
+});
+
 check("ticket map keeps the parent's request, ticket identity and exact runner across refresh and Back", async (page) => {
   for (const width of [340, 1440]) {
     const ago = (minutes) => Date.now() - minutes * 60_000;
@@ -12686,14 +12892,14 @@ check("step nodes: a board card shows its nodes from the card's edge, wrapped, n
   }
 });
 
-check("a declared run reads ORCH while its agent plans the next ticket or runs a command, and waits as any session does", async (page) => {
+check("a declared run reads ORCH while its agent plans the next ticket or runs a command or waits", async (page) => {
   const planning = { orchestration: { ticketIds: ["reach-001", "reach-002"] }, workflow: { steps: STEPS_PEX, activeIndex: 0, updatedAt: 1 } };
   const runner = session("r1", { kind: "subagent", parentId: "o", status: "running", agentName: "ticket-runner", piSessionId: undefined, interaction: undefined });
   const activity = { current: { tool: "read", detail: "plan.md", at: Date.now() } };
   const executing = { ...planning.workflow, activeIndex: 1 };
   // An older Rules sends the parent's own planning step: its nodes and words never reach the row.
   const stages = { doing: "Writing plan", stages: [{ label: "Types", state: "active" }] };
-  for (const [over, words] of [[{ status: "idle" }, "Waiting for ticket-runner"], [{ status: "running", activity }, "ORCHPlanning"], [{ status: "running", workflow: { ...planning.workflow, lens: stages } }, "ORCHPlanning"],
+  for (const [over, words] of [[{ status: "idle" }, "ORCHWaiting for ticket-runner"], [{ status: "running", activity }, "ORCHPlanning"], [{ status: "running", workflow: { ...planning.workflow, lens: stages } }, "ORCHPlanning"],
     [{ status: "running", workflow: executing, activity }, "ORCHDoing read plan.md"], [{ status: "running", workflow: executing }, "ORCHWorking"]]) {
     reset([session("o", { title: "Reach epic", ...planning, ...over }), ...(words === "ORCHWorking" ? [] : [runner])]);
     await open(page);
@@ -12711,7 +12917,7 @@ check("an orchestrator's row ends with its count, uncut at every width, and its 
   const kid = (id, parentId = "o") => session(id, { kind: "subagent", parentId, status: "running", agentName: id, piSessionId: undefined, interaction: undefined });
   const kids = [kid("a"), kid("b"), kid("c"), kid("n", "a")];
   const long = "Checking the shop-003 review against every acceptance criterion of the plan and its critics";
-  for (const width of [340, 390, 900, 1440]) for (const [over, words] of [[{ status: "running", ...lens("Planning") }, "ORCHPlanning· 2 of 7 done"], [{ status: "running", ...lens(long) }, `ORCH${long}· 2 of 7 done`], [{ status: "idle", ...lens() }, "Waiting for 3 subagents· 2 of 7 done"],
+  for (const width of [340, 390, 900, 1440]) for (const [over, words] of [[{ status: "running", ...lens("Planning") }, "ORCHPlanning· 2 of 7 done"], [{ status: "running", ...lens(long) }, `ORCH${long}· 2 of 7 done`], [{ status: "idle", ...lens() }, "ORCHWaiting for 3 subagents· 2 of 7 done"],
     [{ status: "running", ...lens(), orchestration: { ticketIds: ids, goal: "Ship the shop" }, activity: { recent: [{ tool: "read", detail: "a.ts", at: Date.now() }] } }, "ORCHShip the shop· 2 of 7 done"]]) {
     reset([session("o", { title: "Shop epic", group: "web", ...over }), ...kids]);
     await page.setViewportSize({ width, height: 800 });
@@ -12968,9 +13174,9 @@ check("a folded ACTIVE or QUIET heading counts its unread sessions after its hid
   assert.doesNotMatch(await text(needs), /unread/u);
   // Folded ACTIVE shows it too, after its hidden child requests.
   await active.click();
-  await assertSoon(async () => assert.match(await text(active), new RegExp(`^Working ?2 · ${nerd.waiting} 1 unread`, "u")));
+  await assertSoon(async () => assert.match(await text(active), new RegExp(`^Working ?2${nerd.subagents}2 · ${nerd.waiting} 1 unread`, "u")));
   change(() => { world.sessions = world.sessions.map((row) => row.id === "ak" ? { ...row, status: "waiting", ...attention("blocked", "rak", "Which CDN?") } : row); });
-  await assertSoon(async () => assert.match(await text(active), new RegExp(`^Working ?2 · \\?1 subagent · ${nerd.waiting} 1 unread`, "u")));
+  await assertSoon(async () => assert.match(await text(active), new RegExp(`^Working ?2${nerd.subagents}1 · \\?1 subagent · ${nerd.waiting} 1 unread`, "u")));
   // Unfolded, the rows show their state and the cue goes.
   await active.click();
   await assertSoon(async () => assert.doesNotMatch(await text(active), /unread/u));

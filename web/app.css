@@ -328,6 +328,9 @@ kbd {
   font: 700 var(--t-md)/var(--lh) var(--mono); color: var(--ink);
 }
 .tier-count, .tier-head .sep { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+/* The first to go in a crowded heading, whole: without room beside the empty first item the number wraps out of the line. */
+.tier-count.live { display: flex; flex-flow: wrap; flex: 0 1000 auto; min-width: 0; height: 1lh; overflow: hidden; white-space: nowrap; color: var(--success); }
+.tier-count.live::before { content: ""; width: 1px; }
 .tier-count.request { color: var(--warning); font-weight: 600; }
 .tier-toggle { margin-left: auto; color: var(--muted); font-size: var(--t-xs); }
 
@@ -362,6 +365,7 @@ kbd {
 .head > .state-dot { flex: none; align-self: center; width: var(--dot); height: var(--dot); border-radius: 50%; background: var(--text); }
 .head > .state-dot.live { background: var(--success); }
 .wt-mark.warn { color: var(--warning); }
+:is(.head, .card-title) > .run-mark { flex: none; color: var(--accent); }
 :is(.head, .card-title) > .new { flex: none; color: var(--accent); font-size: var(--t-xs); font-weight: 600; }
 .head > .fit-probe { flex: none; position: absolute; visibility: hidden; }
 /* Set by `fitRows()` in web/app.js as the title measures, in order: the step, the group, the age, then `new`. */
@@ -407,6 +411,10 @@ kbd {
 /* ORCH is four letters: the text after it gives way. */
 .row-value.step-line > .run-name { flex-shrink: 0; }
 .row-count { flex: none; white-space: nowrap; color: var(--text); }
+/* A long call's age is a fact. Where the row's own age already reads the same, one of them shows. */
+.call-age { color: var(--muted); font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
+.call-age.same { display: none; }
+.row-main:has(.head.drop-age) .call-age.same { display: inline; }
 .step-nodes { display: flex; column-gap: 1ch; min-width: 0; overflow: hidden; font: var(--t-xs)/var(--lh) var(--mono); font-variant-numeric: tabular-nums; }
 .step-nodes.full, .step-nodes.wrap { flex-wrap: wrap; row-gap: 2px; }
 .step-nodes.full { column-gap: 2ch; }
@@ -428,6 +436,7 @@ kbd {
 }
 #side .one-line > .state-word { display: inline-block; min-width: calc(var(--label-col) - 1ch); }
 #side .step-line { gap: 1ch; }
+#side .step-name + .one-line > .state-word { min-width: 0; }
 #side .step-line > .step-name { flex-basis: calc(var(--label-col) - 1ch); }
 @media (max-width: 759px) {
   .list :is(.row, .micro-host) + .row { margin-top: var(--s1); }

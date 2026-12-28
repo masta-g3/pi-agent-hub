@@ -22,25 +22,27 @@ const orchestrator = (values: Partial<RuntimeSession> = {}) => session("orch", {
 const runner = (id: string, ticketId: string, values: Partial<RuntimeSession> = {}) => session(id, { kind: "subagent", parentId: "orch", agentName: "ticket-runner", workflow: runnerWorkflow(ticketId), ...values });
 const expanded = { expandedProjectParentIds: new Set(["orch", "plain"]), expandedBoardParentIds: new Set(["orch", "plain"]) };
 
-test("an orchestrator carries the marker after its title on fleet, card and board rows", () => {
+test("an orchestrator carries the marker after its title on its card and board rows, and on a fleet row without ORCH", () => {
   const rows = [session("first"), orchestrator()];
+  const fleet = cardRows(render(rows), "orch").join("\n");
+  assert.match(fleet, /ORCH .*2 of 24 done/);
+  assert.doesNotMatch(fleet, /⊛/);
+  assert.match(cardRows(render(rows, { grouping: "stage" }), "orch").join("\n"), /Run sfcity epic ⊛/);
   for (const grouping of ["project", "stage"] as const) {
-    // Unselected: roster card row, or board row.
-    assert.match(cardRows(render(rows, { grouping }), "orch").join("\n"), /Run sfcity epic ⊛/, grouping);
     // Selected: the fleet card title, or the board row.
     const selected = render(rows, { grouping, selectedId: "orch" });
     assert.ok(selected.lines.some(line => /Run sfcity epic ⊛/.test(stripAnsi(line))), `${grouping} selected`);
   }
   // Short windows draw one-line rows.
-  assert.match(lineOf(render(rows, { height: 12 }), "orch"), /Run sfcity epic ⊛/);
+  assert.match(lineOf(render(rows, { width: 80, height: 12 }), "orch"), /Run sfcity epic ⊛/);
   assert.doesNotMatch(lineOf(render(rows), "first"), /⊛/);
 });
 
-test("the marker shows while the orchestrator plans its next ticket", () => {
+test("the row reads ORCH while the orchestrator plans its next ticket", () => {
   const planning = parseWorkflowEntry(ORCHESTRATION_PLANNING_ENTRY) as WorkflowRuntimeSnapshot;
   assert.ok("steps" in planning);
   const rows = [session("first"), orchestrator({ lens: undefined, workflow: planning, orchestration: parseEntryOrchestration(ORCHESTRATION_PLANNING_ENTRY) })];
-  for (const grouping of ["project", "stage"] as const) assert.match(cardRows(render(rows, { grouping }), "orch").join("\n"), /Run sfcity epic ⊛/, grouping);
+  assert.match(cardRows(render(rows, { grouping: "stage" }), "orch").join("\n"), /Run sfcity epic ⊛/);
   // Its line reads ORCH too, never the parent's own step: tickets can run while it plans the next one.
   const lines = render(rows).lines.map(stripAnsi).join("\n");
   assert.match(lines, /\bORCH\b/u);
@@ -105,7 +107,16 @@ test("the marker outlives title truncation, yields to nothing else, and never ov
     const withMarker = render([session("first"), parent, child], input);
     const line = lineOf(withMarker, "orch");
     for (const each of withMarker.lines) assert.ok(visibleWidth(each) <= width, `${grouping} ${width}: ${stripAnsi(each)}`);
-    assert.match(line, /⎇ ⊛\d+\/\d+/, `${grouping} ${width}: ${line}`);
+    // The fleet row says it on its status line, the board card by its title; never both.
+    if (grouping === "stage") {
+      assert.match(line, /⎇ ⊛/, `${width}: ${line}`);
+      assert.equal([...cardRows(withMarker, "orch").join("\n").matchAll(/2\/24/g)].length, 1, `${width}: the count stands once`);
+    }
+    else {
+      assert.match(line, /⎇/);
+      assert.doesNotMatch(line, /⊛/);
+      assert.match(cardRows(withMarker, "orch")[1]!, /ORCH .*2 of 24 done/);
+    }
     if (line.includes("…")) sawTruncatedTitle = true;
     const { orchestration: _orchestration, ...unmarked } = parent;
     const without = render([session("first"), unmarked, child], input).lines.map(stripAnsi);
@@ -122,11 +133,12 @@ test("the marker outlives title truncation, yields to nothing else, and never ov
 
 test("new yields before the orchestration marker", () => {
   let sawDroppedNew = false;
-  for (const width of [30, 44, 80, 120, 160]) for (const view of [{ fleetGrouping: "repo" as const }, { grouping: "stage" as const }]) {
+  for (const width of [30, 44, 80, 99]) for (const view of [{ fleetGrouping: "repo" as const, height: 12 }, { grouping: "stage" as const }]) {
     const line = lineOf(render([orchestrator({ title: "Long title ".repeat(40), unopened: true })], { width, ...view }), "orch");
-    assert.match(line, /Long.*… ⊛\d+\/\d+/, `${width}: ${line}`);
+    // The board's line under the title says the count.
+    assert.match(line, "grouping" in view ? /Long.*… ⊛( |$)/ : /Long.*… ⊛\d+\/\d+/, `${width}: ${line}`);
     sawDroppedNew ||= !line.includes(" new");
   }
   assert.ok(sawDroppedNew);
-  assert.match(lineOf(render([orchestrator({ title: "Short", unopened: true })], { fleetGrouping: "repo" }), "orch"), /Short ⊛\d+\/\d+ new/);
+  assert.match(lineOf(render([orchestrator({ title: "Short", unopened: true })], { fleetGrouping: "repo", width: 80, height: 12 }), "orch"), /Short ⊛\d+\/\d+ new/);
 });

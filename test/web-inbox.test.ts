@@ -600,7 +600,7 @@ test("a parent row carries its first eight children, running first, with no cloc
   const parent = rows[0]!;
   assert.equal(parent.children!.length, 8);
   assert.equal(parent.moreChildren, 4);
-  assert.deepEqual(parent.children![0], { id: "run1", name: "critic", status: "running", step: "RV", text: "Reading app.css" });
+  assert.deepEqual(parent.children![0], { id: "run1", name: "critic", status: "running", step: "RV", text: "Reading app.css", task: "review" });
   assert.deepEqual(parent.children![1], { id: "grand", name: "nested", status: "running", under: "run1" });
   assert.deepEqual(parent.children![2], { id: "idle1", name: "waiter", status: "waiting", text: "wait here" });
   // A child's clock moving changes nothing the page receives, even when it would reorder the tree.

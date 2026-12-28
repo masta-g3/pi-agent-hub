@@ -82,6 +82,13 @@ export function callWords({ tool, detail, script }: SessionAction): { tool?: str
   return command ? { tool, text: command } : { text: SHELL_COMMAND };
 }
 
+/** Whether a call says something on a row: any tool but a shell command, or a readable command with a word that is no path. What is quoted is one word. */
+export function readsAtAGlance(action: SessionAction): boolean {
+  const { tool, text } = callWords(action);
+  if (tool !== "bash") return tool !== undefined;
+  return text.match(/(?:"[^"]*"|'[^']*'|[^\s"'])+/gu)!.some((word) => /\p{L}{2}/u.test(word) && !/[/~]/u.test(word));
+}
+
 /** The whole text of a running call, for the reader who opens it: a command with its lines, else its one argument. */
 export const CALL_TEXT_CHARS = 4_000;
 export function callText(toolName: string, args: unknown, cwd: string | undefined): string | undefined {
