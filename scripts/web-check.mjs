@@ -19158,7 +19158,7 @@ check("preview: each state has its own order and words at 390, 820 and 1440", as
     assert.match(await factOf(page, "Now").innerText(), /^Running npm run test -- payment\s+2\ds\s+Step 2 of 3: Execute$/u);
     assert.match(await factOf(page, "Tasks").innerText(), /6\/15\s+\S?\s*Wire the form\s+Show 1 more$/u);
     assert.equal(await factOf(page, "Doing").count(), 0, "the current item is said once");
-    assert.equal((await factOf(page, "Subagents").innerText()).replace(/\s+/gu, " "), "critic-1 Check part 1 critic-2 Check part 2 1 more");
+    assert.equal((await factOf(page, "Subagents").innerText()).replace(/\s+/gu, " "), "critic-1 Check part 1 critic-2 Check part 2 Show 1 more");
     assert.deepEqual((await factOf(page, "Queued").locator("li").allInnerTexts()).map((text) => text.replace(/\s+/gu, " ")), ["Use the sandbox key Waiting · goes in after this step", "Then the changelog Waiting · goes in when the agent finishes", "1 more"]);
     // From the tablet step what you read is smaller; a field you type in never is.
     const size = (selector) => page.locator(selector).first().evaluate((el) => getComputedStyle(el).fontSize);
@@ -19175,6 +19175,37 @@ check("preview: each state has its own order and words at 390, 820 and 1440", as
     assert.equal(await page.getByText(/^Fault$|stopped with an error/u).count(), 0);
     assert.equal(await page.getByRole("button", { name: "Resume" }).count(), 1);
     assert.deepEqual(world.opens, []);
+  }
+});
+
+check("preview: Show N more lists every running subagent, nested ones under the one that started them, and stays open through updates", async (page) => {
+  const kid = (id, parentId, over = {}) => session(id, { kind: "subagent", parentId, status: "running", agentName: id, taskPreview: `Task of ${id}`, createdAt: Number(id.replace(/\D/gu, "")), piSessionId: undefined, interaction: undefined, ...over });
+  const kids = () => [kid("k1", "a"), kid("k2", "a"), kid("k3", "a"), kid("n4", "k3"), kid("n5", "n4"), kid("k6", "a"), kid("k7", "a", { status: "stopped" })];
+  for (const [width, height] of PREVIEW_WIDTHS) {
+    await page.setViewportSize({ width, height });
+    reset([session("a", { title: "Parent", status: "running" }), ...kids()]);
+    world.busy.add("a");
+    await open(page, "/#/preview/a");
+    const field = factOf(page, "Subagents");
+    const names = () => field.locator(".fact-helper > :first-child").allTextContents();
+    const key = field.locator(".helpers-key");
+    await key.waitFor();
+    assert.deepEqual([await names(), await key.textContent(), await key.getAttribute("aria-expanded")], [["k1", "k2"], "Show 4 more", "false"]);
+    assert.equal(await field.getByText("4 direct, 2 nested running").count(), 1);
+    await key.focus();
+    await page.keyboard.press("Enter");
+    assert.deepEqual([await names(), await key.textContent(), await key.getAttribute("aria-expanded")], [["k1", "k2", "k3", "n4", "n5", "k6"], "Show fewer", "true"]);
+    assert.deepEqual(await field.locator(".fact-helper").evaluateAll((rows) => rows.map((row) => row.getAttribute("aria-level"))), ["1", "1", "1", "2", "3", "1"]);
+    const lefts = await field.locator(".fact-helper > :first-child").evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().left));
+    assert.ok(lefts[2] < lefts[3] && lefts[3] < lefts[4] && lefts[5] === lefts[0], `indented: ${lefts}`);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll at ${width}`);
+    if (process.env.SHOTS) { await hubFonts(page); await page.screenshot({ path: join(process.env.SHOTS, `helpers-${width}.png`) }); }
+    // One ends while the list is open: it goes, the rest stay, and so does the focus.
+    change(() => { world.sessions = world.sessions.map((row) => row.id === "k1" ? { ...row, status: "stopped" } : row); });
+    await assertSoon(async () => assert.deepEqual(await names(), ["k2", "k3", "n4", "n5", "k6"]));
+    assert.equal(await key.evaluate((el) => el === document.activeElement), true);
+    await key.click();
+    assert.deepEqual([await names(), await key.textContent()], [["k2", "k3"], "Show 3 more"]);
   }
 });
 

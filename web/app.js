@@ -7058,8 +7058,7 @@ function progressFacts(session, card, active, metering = true) {
   const item = ticket ?? list?.items[open]?.text;
   const doing = !card?.run && !session.stepDone && card?.doing && !(item && repeatsText(card.doing, [item])) ? card.doing : undefined;
   const helpers = card?.subagents.filter(isLive) ?? [];
-  const more = Math.max(session.runningSubagents ?? 0, helpers.length) - Math.min(helpers.length, PREVIEW_HELPERS);
-  const words = (child) => child.compacting ? "Compacting…" : child.doing ?? child.task ?? child.last;
+  const helperLabel = helpers.length > 1 ? "Subagents" : "Subagent";
   const tasks = listed || metered;
   const label = listed ? listLabel(listed) : "Tasks";
   return {
@@ -7069,14 +7068,43 @@ function progressFacts(session, card, active, metering = true) {
       ["tasks", label, tasks && (() => cardField(label))],
       ["ticket", ticket, ticket && (() => cardField("Ticket", ticket))],
       ["doing", doing, doing && (() => cardField("Doing", doing))],
-      ["helper", JSON.stringify([helpers.slice(0, PREVIEW_HELPERS).map((child) => [childLabel(child), words(child)]), more, card?.helperSplit]), helpers.length > 0 && (() => cardField(helpers.length > 1 ? "Subagents" : "Subagent",
-        helpers.slice(0, PREVIEW_HELPERS).map((child) => h("span", { class: "fact-helper" }, h("span", {}, childLabel(child)), " ", words(child) && h("span", { class: "muted" }, words(child)))),
-        more > 0 && h("span", { class: "muted" }, `${more} more`), card?.helperSplit && h("span", { class: "muted" }, card.helperSplit)))],
+      ["helper", helperLabel, helpers.length > 0 && (() => cardField(helperLabel, h("ul", { class: "fact-helpers" })))],
     ],
     // Now says the step's place where no named row does.
     rest: [(stepper || !active) && card?.step && cardField("Step", stepWords(card.step)), !active && stepper && stepperField(stepper)],
     drawTasks(value, memo) { taskLines(value, memo, { list: listed, open, session, active, progress: metered, whole: Boolean(active && stepper && whole) }); },
+    drawHelpers(value, memo) { helperLines(value, memo, { helpers, all: card.subagents, unlisted: (session.runningSubagents ?? 0) - helpers.length, split: card.helperSplit }); },
   };
+}
+
+/** The key under a shortened list, which opens it in place and closes it again. */
+function drawMoreKey(root, open, folded) {
+  const key = root.querySelector(":scope > .tasks-key");
+  if (!key) return;
+  const label = open ? "Show fewer" : `Show ${folded} more`;
+  if (key.textContent !== label) key.textContent = label;
+  key.setAttribute("aria-expanded", String(Boolean(open)));
+}
+
+/** The running subagents: the first ones, or all of them with a nested one indented under the one that started it. */
+function helperLines(root, memo, { helpers, all, unlisted, split }) {
+  const folded = helpers.length - PREVIEW_HELPERS;
+  const open = folded > 0 && memo.helpers;
+  const shown = open ? helpers : helpers.slice(0, PREVIEW_HELPERS);
+  const words = (child) => child.compacting ? "Compacting…" : child.doing ?? child.task ?? child.last;
+  sync(root.querySelector(":scope > .fact-helpers"), shown.map((child) => {
+    const depth = nesting(child, shown, all);
+    return [child.id, JSON.stringify([childLabel(child), words(child), depth]), () => nestedItem({ class: "fact-helper" }, depth,
+      h("span", {}, childLabel(child)), " ", words(child) && h("span", { class: "muted" }, words(child)))];
+  }));
+  let foot = root.querySelector(":scope > .helpers-foot");
+  if (!foot) root.append(foot = h("div", { class: "helpers-foot" }));
+  sync(foot, [
+    ["key", true, folded > 0 && (() => h("button", { class: "link-btn tasks-key helpers-key", type: "button", onclick: () => { memo.helpers = !memo.helpers; render(false); } }))],
+    ["unlisted", unlisted, unlisted > 0 && (() => h("span", { class: "muted" }, `${unlisted} more not listed`))],
+    ["split", split, split && (() => h("span", { class: "muted" }, split))],
+  ]);
+  drawMoreKey(foot, open, folded);
 }
 
 /** The meter and count, then the open item and, while it works, the next one; one key opens the producer's whole window and closes it. */
@@ -7094,11 +7122,7 @@ function taskLines(root, memo, { list, open, session, active, progress, whole })
     ["after", list?.after, all && list?.after > 0 && (() => h("div", { class: "muted" }, `${LIST_MARKS.pending} ${list.after} more`))],
     ["key", true, folded > 0 && (() => h("button", { class: "link-btn tasks-key", type: "button", onclick: () => { memo.tasks = !memo.tasks; render(false); } }))],
   ]);
-  const key = root.querySelector(":scope > .tasks-key");
-  if (!key) return;
-  const label = all ? "Show fewer" : `Show ${folded} more`;
-  if (key.textContent !== label) key.textContent = label;
-  key.setAttribute("aria-expanded", String(Boolean(all)));
+  drawMoreKey(root, all, folded);
 }
 
 /** The value of one fact, by its part's name. */
@@ -7107,6 +7131,7 @@ const factValue = (root, name) => root.hubParts.get(name)?.el.querySelector(".ca
 function drawWork(root, { nowLines, progress, waiting, memo }) {
   if (factValue(root, "now")) sync(factValue(root, "now"), nowLines);
   if (factValue(root, "tasks")) progress.drawTasks(factValue(root, "tasks"), memo);
+  if (factValue(root, "helper")) progress.drawHelpers(factValue(root, "helper"), memo);
   waiting.draw(root);
 }
 /** The folds' keys, on one line. */

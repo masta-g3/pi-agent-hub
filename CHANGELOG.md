@@ -70,6 +70,7 @@ This release will be 2.0.0.
 
 ### Changed
 
+- Web overview: **Show 4 more** under **Subagents** lists every running subagent in place, with nested ones under the one that started them.
 - Answer an open question in one place: `p` goes to the typed answer, on the dashboard and the web. A reply sent over a question only reached the agent after the answer.
 - Web app: clearer request and command keys. Commands go by their own name with the next step brighter, evidence comes before the advice, and keys that move on say **& next**. **Restart…** names the session and warns when it stops a turn, and Board headings count questions, blockers and handoffs apart.
 - Web app: read or compare option previews without choosing an answer. Questions show how many are left, and the conversation puts your answers and notes first, with the options one tap away.

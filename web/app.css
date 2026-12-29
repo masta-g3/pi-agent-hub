@@ -455,7 +455,7 @@ kbd {
   border: 0; background: none; color: var(--muted); font-size: var(--t-sm); text-align: left; white-space: nowrap; overflow: hidden;
 }
 /* A nested subagent sits a step in from the one that started it; a deep tree keeps room for its names. */
-.micro-list > li, .sub-row { --indent: min(calc(var(--depth, 0) * var(--s4)), 25%); }
+.micro-list > li, .sub-row, .fact-helper { --indent: min(calc(var(--depth, 0) * var(--s4)), 25%); }
 .micro .branch { flex: none; color: var(--rule); font-family: var(--mono); }
 .micro .glyph { width: auto; font-size: var(--t-md); }
 .micro-name { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 600; }
@@ -1372,7 +1372,8 @@ body.on-child .key-foot kbd:has(.next-cap) { display: none; }
 .said-head { display: flex; flex-wrap: wrap; align-items: center; column-gap: 1ch; }
 /* A 44px key that adds one line. */
 .said-head > .earlier-key { margin-block: calc((1lh - var(--tap)) / 2); }
-.fact-helper { display: flex; flex-direction: column; }
+.fact-helper { display: flex; flex-direction: column; padding-left: var(--indent); }
+.fact-helpers, .helpers-foot { display: flex; flex-direction: column; gap: inherit; }
 .fact-helper > .muted { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .run-line { display: flex; gap: var(--s2); }
 .run-words { flex: 1; min-width: 0; overflow-wrap: anywhere; }
