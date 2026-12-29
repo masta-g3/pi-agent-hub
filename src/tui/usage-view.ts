@@ -293,6 +293,9 @@ function rowDetails(row: UsageBreakdownRow, kind: UsageBreakdown, width: number,
 function renderLimits(accounts: UsageAccount[], width: number, now: number, theme?: SessionsTheme): string[] {
   const lines: string[] = [];
   const labelWidth = width >= 78 ? Math.min(22, Math.max(14, Math.floor(width / 6))) : 0;
+  const minWindowWidth = width >= 100 ? 6 : 4;
+  // Room for a producer's longer window name, such as "credits", with the bars still aligned.
+  const windowWidth = Math.min(10, Math.max(minWindowWidth, ...accounts.flatMap(a => a.windows.map(w => visibleWidth(w.label) + 1))));
   let provider: string | undefined;
   for (const account of accounts) {
     if (provider && provider !== account.provider) lines.push("");
@@ -308,8 +311,8 @@ function renderLimits(accounts: UsageAccount[], width: number, now: number, them
       const relative = window.resetAt ? expired ? "refresh needed" : `resets in ${usageCountdown(window.resetAt - now)}` : "reset unknown";
       const absolute = window.resetAt && !expired ? ` ${resetTime(window.resetAt, now)}` : "";
       const available = width - labelWidth;
-      const barWidth = available >= 110 ? 28 : available >= 62 ? 20 : Math.max(5, Math.min(16, available - 32));
-      const prefix = pad(window.label, width >= 100 ? 6 : 4) + quotaBar(window, barWidth, now, theme, stale, true);
+      const barWidth = available >= 110 ? 28 : available >= 62 ? 20 : Math.max(5, Math.min(16, available - 32 - (windowWidth - minWindowWidth)));
+      const prefix = pad(window.label, windowWidth) + quotaBar(window, barWidth, now, theme, stale, true);
       const percent = expired ? "?%" : `${Math.round(window.remainingPercent)}%`;
       const candidates = [
         `${prefix}  ${percent} left  ${relative}${paint(theme, "muted", absolute)}  ${paint(theme, pace?.kind === "ahead" ? "warning" : "muted", paceText)}`,

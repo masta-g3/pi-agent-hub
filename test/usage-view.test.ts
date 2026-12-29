@@ -24,6 +24,20 @@ test("empty, partial snapshots and unpriced are explicit", () => {
   assert.match(renderUsageView(history, { ...createUsageView(), tab: "limits" }, 80, 24, USAGE_NOW).lines.join("\n"), /No account limits/);
   assert.match(renderUsageView(data, createUsageView(), 160, 48, USAGE_NOW).lines.join("\n"), /unpriced/);
 });
+test("Limits show a longer window name in full with aligned bars and no pace without a period", () => {
+  const raw = usageFixture();
+  const accounts = [{ ...raw.accounts[0]!, windows: [{ id: "5h", label: "5h", remainingPercent: 72, resetAt: USAGE_NOW + 5400000, durationMs: 18000000 },
+    { id: "credits", label: "credits", remainingPercent: 97, resetAt: USAGE_NOW + 20 * 86400000 }] }];
+  const limits = mergeUsageSnapshots([parseUsageSnapshot({ ...raw, accounts }, USAGE_NOW)!]);
+  for (const width of [160, 100, 80, 50, 30]) {
+    const lines = renderUsageView(limits, { ...createUsageView(), tab: "limits" }, width, 30, USAGE_NOW).lines.map(stripAnsi);
+    assert.ok(lines.every(line => visibleWidth(line) <= width), lines.join("\n"));
+    const credits = lines.find(line => line.includes("credits "))!, fiveHour = lines.find(line => /5h {6}/.test(line))!;
+    assert.match(credits, /97%/);
+    assert.doesNotMatch(credits, /pace|spare|fast/);
+    assert.equal(fiveHour.indexOf("72%"), credits.indexOf("97%"));
+  }
+});
 test("model rows show their plain provider name without chart swatches", () => {
   const raw = usageFixture();
   raw.history.providers.push({ id: "other", label: "Fourth Co" });
