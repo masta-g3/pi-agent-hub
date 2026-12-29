@@ -65,7 +65,7 @@ Hub owns its actions and formats. Workflow and usage packages plug in by publish
 
 Hub owns the actions that fork a session and compact it. The workflow package clears its own ticket and workflow state in the fork; Hub only checks that it did.
 
-The README lists [what each package adds and what can replace it](README.md#integrations). The formats are in [Your own integrations](docs/CONFIG.md#your-own-integrations).
+The README lists [what each package adds](README.md#integrations). [Your own integrations](docs/CONFIG.md#your-own-integrations) has the formats and the limits a replacement meets.
 
 ## Out of scope
 

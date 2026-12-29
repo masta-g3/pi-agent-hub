@@ -17,7 +17,7 @@ pi-hub doctor
 pi-hub
 ```
 
-- `npm link` provides the `pi-hub` and `pi-agent-hub` shell commands for local development only; release users normally install the CLI from npm, with Pi-package PATH/shim diagnostics documented in `README.md`.
+- `npm link` provides the `pi-hub` and `pi-agent-hub` shell commands for local development only; release users normally install the CLI from npm, and [Two installed copies](CONFIG.md#two-installed-copies) covers `PATH` conflicts with a Pi-installed copy.
 - `pi install "$PWD"` lets Pi discover the package extension through `package.json#pi.extensions`.
 - Re-run `npm run build` after pulling updates.
 
@@ -98,9 +98,11 @@ Before publishing, move `CHANGELOG.md#Unreleased` entries into a dated version s
 
 ```bash
 npm version patch   # or minor/major
-npm publish
 git push --follow-tags
+npm publish
 ```
+
+Push first: the npm page loads the README images from GitHub.
 
 Create the matching GitHub Release from the generated `vX.Y.Z` tag and copy the changelog entry into the release notes.
 

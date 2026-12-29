@@ -1,18 +1,25 @@
 # pi-agent-hub Configuration
 
-This page covers optional integrations (Rules, tmux subagents, inline questions, and account quotas), runtime state, global config, themes, skills, and MCP. For dashboard usage, see [Features](FEATURES.md).
+Hub works without any configuration. This page covers optional packages and settings first, then [the formats for package authors](#your-own-integrations). For daily use, see [Features](FEATURES.md).
+
+- **Packages:** [Rules](#rules-workflow) · [Subagents](#tmux-subagents) · [Questions](#inline-questions) · [Usage](#account-quotas-and-usage)
+- **Settings:** [Config file](#global-config) · [Shortcuts](#dashboard-shortcuts) · [Notifications](#desktop-notifications) · [Themes](#theme-behavior) · [Icons and plain terminals](#plain-terminals)
+- **Web app:** [Setup and safety](#web-app)
+- **Sessions:** [Worktree default](#new-session-worktree-default) · [Prelude](#session-prelude) · [Skills](#skills-configuration) · [MCP](#mcp-configuration)
+- **Help:** [Two installed copies](#two-installed-copies) · [Where Hub keeps its files](#runtime-state)
+- **Package authors:** [Your own integrations](#your-own-integrations) · [Usage snapshot](#usage-snapshot) · [Session context](#generic-session-context) · [Workflow data](#workflow-heartbeat-bridge)
 
 ## Optional integrations
 
-Hub manages sessions without any of these packages. Install the ones whose features you want. The [README](../README.md#integrations) lists the role of each package and what can replace it.
+Install the packages whose features you want. After you install one, run `/reload` in open Pi sessions.
 
 ### Rules workflow
 
-[Rules](https://github.com/masta-g3/rules) supplies workflow skills and the `workflow-runtime` Pi extension. It reports linked tickets, explicit requests, workflow position, and plan progress. Hub displays those facts on session cards and the `S` board. Rules owns workflow execution; Hub does not advance steps.
+[Rules](https://github.com/masta-g3/rules) adds workflow skills. It reports tickets, requests, workflow steps, and plan progress, which Hub shows on cards and on the `S` board.
 
-Rules currently deploys through a repository sync script, not a Hub plugin installer. Before running it, review its [setup instructions](https://github.com/masta-g3/rules#setup) and back up your agent configuration. The script installs shared skills in `~/.agents/skills`; copies global instructions, prompts, and agents into Claude, Cursor, Codex, and Pi directories, and extensions into Pi; prunes the assets it installed earlier; and updates Pi settings. It targets `~/.pi/agent`, not a custom `PI_CODING_AGENT_DIR`.
+**Before you run its script:** it changes your agent setup. It installs shared skills in `~/.agents/skills`, copies its instructions, prompts, and agents into the Claude, Cursor, Codex, and Pi folders, and updates Pi's settings. Read the [setup instructions](https://github.com/masta-g3/rules#setup) and back up your agent configuration. It always uses `~/.pi/agent`, not a custom `PI_CODING_AGENT_DIR`.
 
-The sync script requires Bash 4.3+, `rsync`, `jq`, and [uv](https://docs.astral.sh/uv/). The workflow's backlog helpers also use uv. On macOS, the bundled Bash 3.2 is too old; use a newer Bash on `PATH`.
+You need Bash 4.3+ (macOS comes with 3.2, which is too old), `rsync`, `jq`, and [uv](https://docs.astral.sh/uv/).
 
 ```bash
 git clone https://github.com/masta-g3/rules.git
@@ -20,53 +27,333 @@ cd rules
 bash ./sync-prompts.sh
 ```
 
-Start a new Pi session, or run `/reload` in an existing one. In a Hub-managed session, try `/skill:plan-md` with a task. Once the workflow starts, return with `Ctrl+Q` and press `S` to see its lane. For tracked work, initialize the project with `/skill:project-init`, then use the ticket workflow described in Rules.
-
-Rules reads tickets and plans from project files. The main agent names sessions and raises requests explicitly, without a separate model call. A waiting session alone is not a request.
+To try it, start a new session and run `/skill:plan-md` with a task. Return with `Ctrl+Q` and press `S` to see it on the board. For tracked tickets, run `/skill:project-init` in the project first.
 
 ### Tmux subagents
 
-[pi-tmux-subagents](https://github.com/masta-g3/pi-tmux-subagents) runs child Pi agents in tmux and adds them to Hub's session list under their parent.
+[pi-tmux-subagents](https://github.com/masta-g3/pi-tmux-subagents) runs subagents in tmux. Hub lists them [under the session that started them](FEATURES.md#subagents).
 
 ```bash
 pi install npm:pi-tmux-subagents
 ```
 
-Reload or restart the parent Pi session after installation. When a managed parent launches a child, expand its Hub row with `→`. Children keep their own status and task text. Hub also reads the agent definition (`agentType`), the usage totals (`lifetimeUsage`, else `usage`) and the result path from a child's heartbeat. It shows the totals as they are and never stores them. When you open or select a child that ended, or whose live conversation cannot be read, Hub reads that child's own result file, up to 64 KB, and keeps no copy. Running children keep their loaded code until relaunched.
-
-Rules' sync also adds this package to Pi settings. You do not need a second installation for the same setup.
+Rules installs this package too, so you need only one of the two. Subagents that already run keep their old version until they are started again.
 
 ### Inline questions
 
-Read-only Conversation needs no extra question package. Answering questionnaires on a card with `Tab` requires stock `@juicesharp/rpiv-ask-user-question` 2.15.0+:
+To answer an agent's questions from Hub, you need `rpiv-ask-user-question` 2.15.0 or later:
 
 ```bash
 pi install npm:@juicesharp/rpiv-ask-user-question
 ```
 
-Reload or restart the managed Pi session after installation. Hub uses the package's official answer events. Rules' attention metadata alone does not enable answering.
+If Hub says that a question can only be answered in Pi, choose **Open in Pi**. See [Answer from a card](FEATURES.md#answer-from-a-card).
 
-Hub shows option labels and descriptions, plus the selected option's preview when the exact pending tool call is available on the live branch. Otherwise **preview in Pi** marks that option; it remains answerable. Older package versions show an update notice. Prompts that cannot accept external answers show **This prompt can only be answered in Pi** and **Open in Pi**.
-
-See [Answer from a card](FEATURES.md#answer-from-a-card) for controls. Conversation remains read-only.
-
-Managed parent sessions always receive a dashboard agent note asking them to use `ask_user_question` and `hand_off` when available, with context, a recommendation, and handoff evidence; it has no off switch and does not apply to subagents or unmanaged Pi.
+Hub adds a short note to each session it starts, which asks the agent to use its question and handoff tools. You cannot turn this off. Subagents and Pi sessions outside Hub do not get it.
 
 ### Account quotas and usage
 
-[pi-accounts](https://github.com/masta-g3/pi-accounts) shows Codex and Claude quota in Pi's footer and switches accounts with `/accounts`. With Hub installed, it also publishes the quota bars in Hub's header and the data for the `u` Usage view.
+[pi-accounts](https://github.com/masta-g3/pi-accounts) reports Codex and Claude limits, tokens, and estimated cost. Hub shows them in the header and under `u`.
 
 ```bash
 pi install git:github.com/masta-g3/pi-accounts
 ```
 
-Install from git. The npm package named `pi-accounts` is a different project. Run `/reload` in open Pi sessions, or start a new one. pi-accounts writes snapshots only if Hub's state directory already exists. See [Usage snapshot](#usage-snapshot) for the file format and what Hub reads.
+Install it from git: the npm package named `pi-accounts` is a different project. Start Hub once before you use it, because it only writes data for Hub when Hub's state folder exists.
 
-### Your own integrations
+## Global config
 
-Use Pi extensions to publish the [session context](#generic-session-context) and [workflow metadata](#workflow-heartbeat-bridge) below. Hub reads these entries through its heartbeat extension. Producers can also publish [usage snapshots](#usage-snapshot) as JSON files. There is no separate Hub plugin loader or custom-widget API.
+Settings are in `config.json` in [Hub's state folder](#runtime-state), normally `~/.pi/agent/pi-agent-hub/config.json`. You do not need this file. If you create it, include `"version": 1`; every other setting is optional.
 
-For keyboard actions, configure [dashboard shortcuts](#dashboard-shortcuts) that send a one-line Pi command. Skills and MCP remain project-scoped capabilities, not dashboard plugins.
+```json
+{
+  "version": 1,
+  "skills": {
+    "poolDirs": ["~/.pi/agent/skills"]
+  },
+  "mcp": {
+    "catalogPath": "~/.pi/agent/pi-agent-hub/mcp.json"
+  },
+  "session": {
+    "prelude": "eval \"$(ssh-agent -s)\" >/dev/null",
+    "worktreeDefault": false
+  },
+  "dashboard": {
+    "themeSync": true,
+    "attentionBell": false,
+    "attentionNotify": false,
+    "followDefault": false,
+    "siteLinks": false,
+    "webAutostart": false,
+    "stallMinutes": { "EX": 45 },
+    "shortcuts": [
+      { "key": "C-n", "label": "refresh name", "send": "/session-name-refresh" }
+    ]
+  }
+}
+```
+
+| Setting | Default | What it does | Change it with |
+| --- | --- | --- | --- |
+| `dashboard.themeSync` | `true` | [Uses one theme](#theme-behavior) for Hub and Pi | `t` |
+| `dashboard.attentionBell` | `false` | [Rings the terminal bell](#attention-bell) for a new request | `:` |
+| `dashboard.attentionNotify` | `false` | [Desktop notifications](#desktop-notifications) for new requests | the file |
+| `dashboard.followDefault` | `false` | [Opens follow view](#follow-view-default) at startup | `:` |
+| `dashboard.siteLinks` | `false` | [Shows a link](#open-handoff-sites-over-ssh) instead of opening a browser | the file |
+| `dashboard.webAutostart` | `false` | Starts the [web app](#web-app) with the dashboard | `:` |
+| `dashboard.stallMinutes` | [see below](#slow-ticket-limits) | When a ticket counts as slow | the file |
+| `dashboard.shortcuts` | none | [Your own keys](#dashboard-shortcuts) | the file |
+| `session.worktreeDefault` | `false` | [Starts new sessions](#new-session-worktree-default) in worktree mode | `pi-hub config` |
+| `session.prelude` | none | [A command to run](#session-prelude) before Pi starts | `pi-hub config` |
+| `skills.poolDirs` | `<state folder>/skills/pool` | [Where skills come from](#skills-configuration) | `s`, then `Alt+E` |
+| `mcp.catalogPath` | `<state folder>/mcp.json` | [Your list of MCP servers](#mcp-configuration) | the file |
+
+Restart the dashboard after you edit the file. `pi-hub config get` prints the current settings.
+
+### Attention bell
+
+Choose **Attention bell: Off** in `:` to turn it on and ring the terminal bell for a new request. It stays silent while a terminal already shows Hub or the session that asks.
+
+### Desktop notifications
+
+Set `dashboard.attentionNotify` to `true` for a desktop notification with each new request. This works in Ghostty, iTerm2, WezTerm, and kitty. A terminal that already shows Hub or that session gets none. Some terminals also hide notifications while their window is in front.
+
+### Follow view default
+
+Choose **Follow view by default: Off** in `:` to turn it on. Hub then opens [follow view](FEATURES.md#follow-view) at startup, and reopens it after you archive, stop, or delete the session it shows. If you close it with `o`, it stays closed until you press `o` again.
+
+### Slow-ticket limits
+
+`dashboard.stallMinutes` sets how many minutes a [ticket](FEATURES.md#ticket-runs) can stay in one step before Hub marks it as slow. The defaults are `PL` 30, `EX` 45, `RV` 45, `RF` 30, and `CM` 15. Use the short step names your workflow reports. Each value must be a whole number above 0.
+
+### Open handoff sites over SSH
+
+`V` opens a website on the computer that runs Hub. If you use Hub over SSH, set `dashboard.siteLinks` to `true` there. `V` then shows a link to open in your own terminal, for example with Cmd-click in Ghostty. The terminal and tmux must support links.
+
+If the address is `127.0.0.1` on the remote computer, forward its port first and keep this running:
+
+```bash
+ssh -N -L 127.0.0.1:4747:127.0.0.1:4747 user@host
+```
+
+### Dashboard view state
+
+Hub saves your view, filter, and folded sections in `ui-state.json`. Folded repositories and unfolded subagents reset when the dashboard closes.
+
+## Web app
+
+`pi-hub web [--port N]` serves the [web app](WEB.md) at `127.0.0.1`, on port 4747 by default. Only this computer can reach it.
+
+To use it from your phone, publish it on your tailnet with [Tailscale Serve](https://tailscale.com/kb/1312/serve):
+
+```bash
+pi-hub web                    # keep this running, for example in a tmux window
+tailscale serve --bg 4747     # prints https://<machine>.<tailnet>.ts.net
+tailscale serve reset         # stop sharing
+```
+
+**Keep the page private.** Hub has no login. Anyone who can open the page can read your conversations and pictures, make your agents act, see folder names, and start sessions in any folder on this computer. If you share your tailnet with other people, check that its access rules let only your devices reach this computer. Do not use Tailscale Funnel or a public tunnel.
+
+You can also [start it from the dashboard](WEB.md#start-from-the-dashboard).
+
+### Notifications on your phone
+
+On an iPhone:
+
+1. Open the `https://…ts.net` address in Safari.
+2. Choose **Share → Add to Home Screen**.
+3. Open Hub from the Home Screen and tap the bell.
+
+Other browsers can subscribe from a normal tab. Notification text is encrypted, so the push service cannot read it. Delivery is not guaranteed.
+
+To forget all devices, delete `web-push.json` in Hub's state folder.
+
+### If the web app does not start or connect
+
+- **Start refuses because `pi-hub-web` exists.** Run `tmux attach -t pi-hub-web` to see why the last server stopped.
+- **The address dialog shows only `127.0.0.1`.** Hub looks for a Tailscale Serve address over HTTPS that points at the server from the root path, `/`.
+- **The page is refused.** Hub accepts only loopback and `.ts.net` addresses.
+
+## Dashboard shortcuts
+
+A shortcut sends one line of text to the selected session, such as a Pi command:
+
+```json
+{
+  "version": 1,
+  "dashboard": {
+    "shortcuts": [
+      { "key": "C-n", "label": "refresh name", "send": "/session-name-refresh" }
+    ]
+  }
+}
+```
+
+- Write keys as one character, `C-x` for Ctrl, or `M-x` for Alt.
+- A shortcut works when the agent is idle, with no waiting message, open question, or unsent text in Pi. It does not run shell commands and does not work on subagents.
+- Shortcuts also appear in `:` and in the web app.
+- **Hub does not start if a shortcut uses one of its own keys.** The error names the key. Press `?` for Hub's keys. `E`, `h`, and `l` are exceptions: your shortcut takes the key, and Hub's action stays in `:`.
+
+## New-session worktree default
+
+```bash
+pi-hub config set worktree-default true
+pi-hub config unset worktree-default
+```
+
+New-session forms then start in worktree mode. `Ctrl+T` changes it for one session.
+
+## Session prelude
+
+The prelude is a shell command that runs before Pi in every new, restarted, or forked session. Use it to start an SSH agent or load `direnv`. **Do not put secrets in it.**
+
+```bash
+pi-hub config set session-prelude 'eval "$(ssh-agent -s)" >/dev/null'
+pi-hub config unset session-prelude
+```
+
+If the prelude fails, Pi does not start and the row reads `Pi exited with status N`. Press `Enter` on the row to see the output, or `r` to restart. The dashboard itself does not run the prelude.
+
+## Skills configuration
+
+The `s` picker lists skills from a folder that holds one folder per skill, such as `my-skills/prime/SKILL.md`. `Alt+E` changes that folder. If you set several in `skills.poolDirs`, saving from the picker replaces them with one.
+
+Your selection is saved in `<project>/.pi/sessions/skills.json`. With several repos, the project is the main one.
+
+## MCP configuration
+
+List your MCP servers in `<state folder>/mcp.json`, or the file set in `mcp.catalogPath`:
+
+```json
+{
+  "version": 1,
+  "servers": {
+    "filesystem": {
+      "type": "stdio",
+      "command": "mcp-filesystem",
+      "args": ["."],
+      "pool": false
+    }
+  }
+}
+```
+
+Then press `m` to choose servers for a project. The selection is saved in `<project>/.pi/sessions/mcp.json`:
+
+```json
+{
+  "version": 1,
+  "enabledServers": ["filesystem"]
+}
+```
+
+Servers connect one at a time after the session starts. One that fails, or does not answer within 60 seconds, is skipped, and Pi shows a notice.
+
+To share servers between sessions, set `"pool": true` and keep this running:
+
+```bash
+pi-hub mcp-pool
+```
+
+## Theme behavior
+
+Press `t` to choose a theme. The list has Pi's `dark` and `light` themes and the ones you installed for all projects. Themes that belong to one project are left out.
+
+- **Sync to Pi on** (the default): Hub uses Pi's theme. Choosing one here changes it in Pi and in all running sessions.
+- **Sync to Pi off**: Hub keeps its own theme and leaves Pi alone.
+- **Automatic**: a light and a dark theme. On macOS, Hub follows the system setting. Elsewhere it uses the terminal's `COLORFGBG` value, or dark.
+
+If a theme is missing or broken, Hub uses its own dark colors and keeps your setting. The web app uses the same theme.
+
+## Plain terminals
+
+| Variable | Effect |
+| --- | --- |
+| `PI_AGENT_HUB_GLYPHS=nerd` | Icons, as in the screenshots. Needs a [Nerd Font](https://www.nerdfonts.com) 3.4 or later on every device that shows the dashboard |
+| `PI_AGENT_HUB_GLYPHS=ascii` | ASCII symbols and borders only |
+| `NO_COLOR=1` | No colors. This also turns off the theme picker |
+| `PI_AGENT_HUB_REDUCED_MOTION=1` | No short emphasis when a message is accepted |
+
+Hub reads them when the dashboard starts:
+
+```bash
+NO_COLOR=1 PI_AGENT_HUB_GLYPHS=ascii pi-hub
+```
+
+They change only the dashboard, not your Pi sessions or the text your agents write. Without them, Hub uses plain Unicode symbols that work in any font.
+
+## Two installed copies
+
+Hub can be installed twice: by `npm install -g pi-agent-hub`, and by `pi install npm:pi-agent-hub`, which keeps its own copy in `~/.pi/agent/npm/`. If the older one comes first on your `PATH`, `pi-hub` opens the old version.
+
+After each install or update, run `pi-hub doctor` and look for a `cli package` warning. To always use Pi's copy:
+
+```bash
+mkdir -p ~/.local/bin
+ln -sf ~/.pi/agent/npm/node_modules/.bin/pi-hub ~/.local/bin/pi-hub
+# Put ~/.local/bin before the global npm bin folder in PATH.
+```
+
+In Windows PowerShell, Pi's copy is in this folder:
+
+```powershell
+$PiBin = "$env:USERPROFILE\.pi\agent\npm\node_modules\.bin"
+# Put $PiBin before the global npm prefix in your user PATH.
+# Or run: & "$PiBin\pi-hub.cmd" doctor
+```
+
+Hub still needs tmux and a compatible shell there.
+
+## Runtime state
+
+Hub keeps its files in one state folder: `PI_AGENT_HUB_DIR` if you set it, otherwise `<PI_CODING_AGENT_DIR>/pi-agent-hub`, normally `~/.pi/agent/pi-agent-hub`.
+
+| Path | Holds |
+| --- | --- |
+| `config.json` | Your settings |
+| `mcp.json`, `skills/pool/` | Default places for MCP servers and skills |
+| `registry.json`, `registry.json.prev` | The session list, and the copy from before the last change |
+| `registry.lock` | The lock on the session list, shared with `pi-tmux-subagents` |
+| `session-favorites.json`, `repo-history.json` | Favorites and recent folders |
+| `ui-state.json` | View, filter, and folded sections |
+| `worktrees/<repo>/<session>-<branch>` | Git worktrees that Hub made |
+| `workspaces/<session-id>` | Folders of links for sessions with several repos |
+| `heartbeats/`, `interactions/` | Live status and connections of running sessions |
+| `usage/*.json` | Usage data, written by another package |
+| `web/`, `web-push.json` | Running web servers; notification keys and devices |
+| `theme-command.json`, `return-key/`, `pool/pool.sock` | Short-lived theme, key, and MCP pool state |
+
+In each project, `.pi/sessions/skills.json` and `.pi/sessions/mcp.json` hold your choices, and `.pi/skills` holds the attached skills.
+
+The dashboard's tmux session is `pi-agent-hub`. Your agents' tmux sessions start with `pi-agent-hub-`.
+
+### Check and repair
+
+`pi-hub doctor` checks the setup. It reports the session list and its lock, sessions whose tmux session is gone, and leftover files. It does not repair or delete anything.
+
+- **`registry.json` cannot be read.** Look at `registry.json.prev`, the copy from before the last change. Hub does not restore it for you.
+- **Writes time out on the lock.** Hub takes over the lock of a process that ended. Only an older version of Hub or `pi-tmux-subagents` can leave one without an owner. Stop the sessions that still run that version, then remove `registry.lock`.
+
+### Automatic cleanup
+
+The dashboard and the web app clean up at start and at most once an hour. They remove only these files, and only when they are more than a day old:
+
+- A heartbeat or connection socket whose ID is not in the session list. A heartbeat stays unless tmux answers and has no session for it. A socket stays if something still answers on it.
+- An unfinished `*.tmp` write in the state folder or `heartbeats/`, unless its process still runs.
+
+Cleanup never follows a linked `heartbeats/` or `interactions/` folder, and never touches Pi conversations, backups, `workspaces/`, `worktrees/`, `usage/`, `web/`, or anything outside the state folder. The unused `session-metadata/` and `session-summary/` folders are removed at start.
+
+Hub also [forgets archived sessions](FEATURES.md#backlog-and-archive) after seven days.
+
+## Your own integrations
+
+This part is for people who write Pi extensions. Hub reads three things:
+
+- [Session context](#generic-session-context): tickets and requests.
+- [Workflow data](#workflow-heartbeat-bridge): steps, progress, and ticket runs.
+- [Usage snapshots](#usage-snapshot): JSON files with limits, tokens, and cost.
+
+Hub has no plugin loader or widget API, and it never runs or advances a workflow.
 
 A replacement package meets these limits:
 
@@ -140,7 +427,7 @@ Each file has this envelope. `accounts` and `history` are optional and validated
 - The envelope requires `version: 1`, a nonblank producer, and `updatedAt`. Unknown fields are ignored. Bad envelopes are ignored; bad sections and rows do not hide valid siblings.
 - Account `id`, `provider`, and `label` are required. `plan`, `checkedAt`, `fetchedAt`, `resetCredits`, and `error` are optional. Use labels such as `Codex 1`, not account emails. Window `id`, `label`, and `remainingPercent` are required; `resetAt` and `durationMs` are optional. Positive `durationMs` enables pace; zero or invalid duration omits it.
 - History requires `source`, `generatedAt`, and an IANA `timeZone` accepted by `Intl.DateTimeFormat`. `source` identifies the indexed input, not the producer, so independent indexers of the same logs use the same source identity. `firstDay` and provider display labels are optional. Rollup collections can be absent. Daily/hourly rows require all fields shown except `cacheSavings`. Project rows require all fields shown.
-- Every displayed string passes through `plainTerminalText`, then is trimmed and bounded: IDs and labels 80 characters; provider/model identities 120; plan 40; error 150; project/source 1,024. Empty required strings drop their row. Control sequences never reach the terminal.
+- Every displayed string passes through `plainTerminalText`, then is trimmed and bounded: IDs and labels 80 characters; provider IDs and model names 120; plan 40; error 150; project/source 1,024. Empty required strings drop their row. Control sequences never reach the terminal.
 - Numbers must be finite and nonnegative. Remaining percentages are capped at 100. Timestamps use epoch milliseconds and must fall between 2000-01-01 and now + 400 days. Days must be real `YYYY-MM-DD` dates in that range. Hourly timestamps must fall on an epoch-hour boundary. Producers should send only the last seven days of hourly rows.
 - `estimatedCost` is a dollar amount or `null` for unpriced models. Optional `cacheSavings` is dollars avoided because cache reads cost less than normal input; the producer calculates it. It can also be `null`. Hub has no price table.
 - Per-file caps: 32 accounts, eight windows per account, 50,000 daily rows, 10,000 hourly rows, 20,000 project rows, and 64 provider labels. Excess input rows are dropped. Keep each producer file at or below 16 MiB.
@@ -158,33 +445,6 @@ Accounts deduplicate by producer + account ID, keeping the newest `fetchedAt`, t
 - `24h` uses hourly rows for the current hour and preceding 23 hours. `7d`, `30d`, and `90d` include today in the producer's time zone. All uses weekly chart buckets. Prior-period change compares the preceding equal interval; it is absent without a positive prior total. Projects use daily data and are unavailable at `24h`.
 - A quota reading is stale when `fetchedAt` is missing or older than 15 minutes. An account error also makes retained windows stale. `checkedAt` does not refresh cached readings. Expired windows show `?????` until the producer publishes a new reading. Errors remain visible in Limits even with cached windows.
 - Pace compares elapsed fraction `e = 1 - (resetAt - now) / durationMs` with used fraction `u = 1 - remainingPercent / 100`. More than five percentage points ahead warns about fast use and projects exhaustion when it falls before reset; five points under means room to spare. The bar's `┃` (`|` in ASCII) marks expected remaining capacity at even pace. Local reset times are display-only; the producer time zone defines history days.
-
-## Runtime state
-
-- Global state: `PI_AGENT_HUB_DIR` or `<PI_CODING_AGENT_DIR>/pi-agent-hub` or `~/.pi/agent/pi-agent-hub`
-- Config: `config.json` (`skills.poolDirs`, `mcp.catalogPath`, optional managed-session `session.prelude`, `session.worktreeDefault`, dashboard theme sync/override, shortcuts, attention bell and notifications, follow view default, and web app autostart)
-- Registry: `registry.json`, its lock directory `registry.lock` (shared with `pi-tmux-subagents`), and `registry.json.prev`, the copy Hub keeps before each change. If `registry.json` cannot be read, the error names both files; Hub does not restore the copy for you. The lock names its holder, and the next write takes it over once that process is dead. Only an older build of either package can leave a lock with no owner: if writes time out on one, stop the sessions still running that build, then remove `registry.lock`. `pi-hub doctor` shows the holder. A crash can leave a small `registry.lock.<pid>.…` entry beside it, which blocks nothing.
-- Heartbeats: `heartbeats/<session-id>.json`
-- Optional usage input: `usage/*.json` (producer-owned; read-only and transient in Hub)
-- Latest one-time managed-session theme request: `theme-command.json`
-- Multi-repo workspaces: `workspaces/<session-id>`
-- Hub-owned Git worktrees: `worktrees/<repo-name>/<first-12-session-id-chars>-<branch-slug>`
-- Recent repo history: `repo-history.json`
-- Dashboard view preferences: `ui-state.json`
-- Running web app servers: `web/<pid>.json`
-- Interaction bridge sockets: `interactions/<session-id>.sock`
-- Web app push keys and device subscriptions: `web-push.json`
-- Named new-session directory favorites: `session-favorites.json`
-- Dashboard tmux session: `pi-agent-hub`
-- Managed Pi tmux sessions: `pi-agent-hub-<first-12-session-id-chars>`
-- Materialized project skills: `<project>/.pi/skills`
-- Project skill state: `<project>/.pi/sessions/skills.json`
-- Project MCP state: `<project>/.pi/sessions/mcp.json`
-- MCP catalog: `<global-state>/mcp.json` by default, configurable in `config.json`
-- MCP pool socket: `<global-state>/pool/pool.sock`
-- Temporary tmux return binding state: `return-key/active.json` and `return-key/previous.tmux`
-
-A dashboard process (the TUI or `pi-hub web`) cleans the state directory once at start and then at most once an hour. It removes a heartbeat or interaction socket only when it is older than a day and no registry row has its ID. It keeps a heartbeat unless tmux answers and lists no session for it under Hub's or `pi-tmux-subagents`' name (a tmux server that is not running counts as cannot check), and a socket that answers or does not refuse at once. It also removes interrupted `*.tmp` writes older than a day from the state directory and `heartbeats/`, unless the process ID in the file name is still running. It never follows a symlinked `heartbeats/` or `interactions/` directory. It never touches registry backups, `backups/`, `cleanup-backups/`, `workspaces/`, `worktrees/`, `usage/`, `web/`, Pi conversations, or anything outside the state directory. The retired `session-metadata/` and `session-summary/` directories are removed at start. `pi-hub doctor` repairs, unlocks and removes nothing (it only creates the state directory if missing): it prints `registry` (row count, or the read error with a non-zero exit), `lock` (age and whether its owner is alive), `tmux missing` (rows with no tmux session) and `orphans` (what a cleanup would remove now).
 
 ### Generic session context
 
@@ -333,260 +593,3 @@ Hub's own extension adds `activity` to the heartbeat: the tool call in progress 
 Compaction is separate from mode, workflow and attention. `activity.compaction` is `{ phase, at, before?, after?, error? }`: `phase` is `running`, `done`, `cancelled` or `failed`, `at` the time that phase began, the sizes are tokens, and `error` is at most 240 characters. `after` is Pi's estimate and known only for a compaction Hub started. The last result stays until the next compaction, a move to another branch or the end of the Pi process. A helper's heartbeat belongs to its producer, so Hub's extension in the helper keeps a running compaction in its own file, `heartbeats/<session-id>.compaction.json`, only while it runs; it changes no state. Like the rest of `activity` it shows only from a fresh heartbeat and never enters `registry.json`. `contextUsage` is `{ tokens?, window, afterCompaction? }`: from a compaction until the next response `afterCompaction` is `true` and `tokens` is that estimate, or absent when nobody knows it, never the size before. `extension` is a number that Hub raises when sessions must reload Pi to report something new; a live parent with a lower one, or none, says in Details that it runs an older Hub. The heartbeat's `operation` belongs only to **Fork and compact** (`kind: "fork-compact"`).
 
 The snapshot drives the per-session rail and canonical lanes in the read-only `S` workflow board. Modes change the active step's display only; pipeline identity and lane placement continue to use the ordered base step ids. When visible Active parents report different ordered-id pipelines, Hub deterministically selects the most prevalent pipeline, treats label/short-only versions as compatible, and uses the newest compatible vocabulary. Incompatible and workflowless Active parent trees render once in synthetic `OTHER ACTIVE`; Backlog/Archived stay off the board. Heartbeats fire when an agent run starts and when it settles, after any retries, and every 15 seconds. Final context is immediate; other producer changes still have the periodic fallback.
-
-## Global config
-
-Optional global config lives at `config.json` under the global state directory:
-
-```json
-{
-  "version": 1,
-  "skills": {
-    "poolDirs": [
-      "~/.pi/agent/skills",
-      "~/.pi/agent/pi-agent-hub/skills/pool"
-    ]
-  },
-  "mcp": {
-    "catalogPath": "~/.pi/agent/pi-agent-hub/mcp.json"
-  },
-  "session": {
-    "prelude": "eval \"$(ssh-agent -s)\" >/dev/null",
-    "worktreeDefault": false
-  },
-  "dashboard": {
-    "themeSync": true,
-    "attentionBell": false,
-    "attentionNotify": false,
-    "followDefault": false,
-    "siteLinks": false,
-    "webAutostart": false,
-    "stallMinutes": { "EX": 45 },
-    "shortcuts": [
-      {
-        "key": "C-n",
-        "label": "refresh name",
-        "send": "/session-name-refresh"
-      }
-    ]
-  }
-}
-```
-
-Use the CLI for common config changes:
-
-```bash
-pi-hub config get
-pi-hub config set session-prelude '<shell snippet>'
-pi-hub config unset session-prelude
-pi-hub config set worktree-default true
-pi-hub config unset worktree-default
-```
-
-### Attention bell
-
-`dashboard.attentionBell` enables a best-effort BEL when a fresh request is delivered externally. It defaults to `false`. Use the unbound **Attention bell: On/Off** action in the `:` palette to persist the setting. BEL remains silent when any attached client is already showing Hub or a request in the fresh batch. Text delivery to other eligible clients still proceeds.
-
-### Slow-ticket limits
-
-`dashboard.stallMinutes` sets how many minutes an orchestrated ticket may stay in one step before the card, board and ticket map mark it slow, by step short. Defaults are `PL` 30, `EX` 45, `RV` 45, `RF` 30 and `CM` 15, set from one observed hour of real runs; a key can be any step short of 1–16 characters that a producer sends (a key no producer sends never matches), and each value must be a whole number above 0, or the config fails to load with an error naming the field. The dashboard and `pi-hub web` read it at start.
-
-### Follow view default
-
-`dashboard.followDefault` opens follow view (`o`) when the dashboard starts and reopens it after the followed session is archived, stopped, or deleted. It defaults to `false`. Use the unbound **Follow view by default: On/Off** action in the `:` palette to persist the setting; the change applies to the running dashboard at once. Pressing `o` to leave follow view keeps it closed until you press `o` again.
-
-### Open handoff sites over SSH
-
-By default, `V` opens a website on the computer running Hub. For a remote dashboard, set `dashboard.siteLinks` to `true` in that computer's Hub config and restart the dashboard. Press `V`, then follow the link in your terminal (Cmd-click in Ghostty on macOS). The terminal and tmux client must support hyperlinks. The URL also appears as text.
-
-A loopback address points to the computer running the browser. For a service on the SSH host, forward its port from your laptop. For example, run `ssh -N -L 127.0.0.1:4747:127.0.0.1:4747 user@host` in a separate terminal and keep it running while you visit `http://127.0.0.1:4747/`. Public sites need no forwarding.
-
-### Desktop notifications
-
-`dashboard.attentionNotify` raises a desktop notification on each attached tmux client that receives a fresh-request message; requests that arrive together share one notification. It defaults to `false`. Hub writes an OSC 9 escape sequence straight to that client's terminal, so it works while the dashboard pane is hidden and needs no tmux passthrough setting. Ghostty, iTerm2, WezTerm and kitty show it; other terminals ignore it. Some terminals or OS settings hide it while the terminal window is in front. The rules that suppress the text message also suppress the notification, so a client already showing Hub, the requesting session or its pin gets none. Restart the dashboard after changing the setting.
-
-### Web app
-
-`pi-hub web [--port N]` serves the [web app](WEB.md) on `127.0.0.1` only (default port 4747). Hub has no login of its own: publish the page to your own devices with [Tailscale Serve](https://tailscale.com/kb/1312/serve), which adds HTTPS and limits access to your tailnet.
-
-```bash
-pi-hub web                    # keep this running, for example in a tmux window
-tailscale serve --bg 4747     # prints https://<machine>.<tailnet>.ts.net
-tailscale serve reset         # stop sharing
-```
-
-Anyone who can open the page can read your conversations, with the pictures you sent in them, and can make your agents act, change their model, resume them, archive or backlog them, see the folder names on this computer, and start new sessions in any of its folders, also in new worktrees, so do not publish it with Tailscale Funnel or a public tunnel. The server refuses requests whose `Host` is not a loopback name or a `.ts.net` name, and writes that do not come from the page's own origin.
-
-To get notifications on an iPhone, open the `https://…ts.net` address in Safari, choose **Share → Add to Home Screen**, open Hub from the Home Screen, then tap the bell and choose **All requests** or **Questions and blockers**. iOS offers notifications only to Home Screen web apps. Other browsers can subscribe from a normal tab.
-
-The dashboard can start and stop the server: see [Start from the dashboard](WEB.md#start-from-the-dashboard). It runs `pi-hub web` in the tmux session `pi-hub-web`, from your home directory, with the dashboard's resolved `PI_CODING_AGENT_DIR` and `PI_AGENT_HUB_DIR`, so the server reads the same state. If that tmux session already exists without a running server, Start refuses; attach with `tmux attach -t pi-hub-web` to see why. Stop sends `SIGTERM` to every running server in the state directory and waits for each to exit.
-
-Each running server writes `web/<pid>.json` under the global state directory (`pid`, `port`, a random `instanceId`, `startedAt`) and removes it on shutdown. The dashboard counts a server as running only when the pid is alive and `GET /api/instance` on its port returns the same `instanceId`, so a stale record or a reused pid never reads as running or gets signalled. A record whose pid is dead is deleted on the next read.
-
-The address dialog reads `tailscale serve status --json` and never changes Serve. The page counts as published only through an HTTPS Serve root mount (`/`) that proxies to the port of a running web app server, because it loads root-relative files such as `/app.js`; the dialog then shows `https://<host>`, with `:<port>` when Serve does not use 443. Without Tailscale, or for any other setup, it shows `http://127.0.0.1:<port>` and the command `tailscale serve --bg <port>`.
-
-`dashboard.webAutostart` starts the server once when the dashboard opens, if none runs and tmux is available. It defaults to `false`. Use the unbound **Start web app with dashboard: On/Off** action in the `:` palette to persist it. A server that exits later is not restarted, and a failed start shows a message without blocking the dashboard.
-
-`pi-hub web` runs as a headless dashboard: it refreshes session status and prunes expired archived rows like the terminal dashboard, with or without one open. When it observes a new request with a producer request ID in the inbox's active tiers, it tries to notify each device whose choice includes that kind; requests that existed when it started send none, and changing a choice sends nothing. A deferral (**Later**) it saw can end with one reminder, **Reminder · …**, with the request's own tag and link, to devices whose choice includes that kind; [Requests and notifications](FEATURES.md#requests-and-notifications) has when one is sent. Delivery depends on the server's refresh and the push service, so it is neither instant nor guaranteed. Notification text is encrypted for the device, so the browser's push service cannot read it. Signing keys and device subscriptions (at most 16) with each device's choice live in `web-push.json` under the global state directory; a subscription without a choice gets all requests. Delete the file to forget all devices; a device then chooses again on the bell, which replaces its subscription without a new permission prompt.
-
-### Dashboard view state
-
-`ui-state.json` stores presentation preferences. `grouping` selects the fleet (`project`) or workflow board (`stage`); optional `fleetGrouping` selects `status` or `repo`, with `status` used when absent. `S` retains that fleet choice across board visits. The dashboard filter is saved as JSON-safe data with `text`, an ordered `lifecycle` array, and optional exact `status` and `group` strings. Lifecycle values are `active`, `backlog`, and `archived`; the selected values match with OR semantics. For example, `lifecycle:archived,backlog release` shows matching Archived or Backlog rows narrowed by `release`, and `status:error group:"my api"` shows rows whose status is `error` in the group `my api`. The file also stores independent collapse flags for HEALTH, WORKING, RESTING, and ARCHIVED. FOR YOU and NEW are always expanded. Repo-section folds and individual subagent disclosure last only for the current dashboard process. Filtered reveals, navigator state and card richness are not persisted. Legacy string filters are normalized when loaded; unknown values are ignored.
-
-The lowercase `b` dashboard command toggles Backlog in the saved lifecycle selection. It changes visibility only. Uppercase `B` remains the lifecycle action that moves the selected session to Backlog.
-
-## Dashboard shortcuts
-
-`dashboard.shortcuts` binds extra normal-mode dashboard keys to one-line Pi input for the selected live session. Commands use Pi's input/template pipeline and require an idle session with no queued messages, blocking prompt, or editor draft. There is no tmux-paste fallback; `p` opens the card Reply editor instead. Shortcuts are ignored in filters, forms, pickers, help, and other edit modes. Valid shortcuts also appear in the `:` intent palette for the selected live parent session. They cannot target stopped, error, or subagent rows.
-
-```json
-{
-  "version": 1,
-  "dashboard": {
-    "shortcuts": [
-      {
-        "key": "C-n",
-        "label": "refresh name",
-        "send": "/session-name-refresh"
-      }
-    ]
-  }
-}
-```
-
-Supported key spelling includes plain single characters, `C-x`/`ctrl+x`, and `M-x`/`alt+x`. Built-in dashboard and tmux focus/return keys are reserved, including `1`–`4` exact slot assignment, `M-1`–`M-4` (`Alt+1`–`Alt+4`) slot focus, `P` next-free/focus, `o` follow view, `x` selected-pin close, `+`/`-` resize, `M-q` (`Alt+Q`, reserved for Pi message editing), `C-q` return, the intent palette `:`, theme settings `t`, and fleet grouping `v`; conflicting entries are rejected rather than shadowing Hub behavior. `Ctrl+N` is configurable in normal dashboard mode, but forms and the command palette keep precedence for their own cycling/navigation behavior. Every built-in dashboard key is reserved, including `F` (Fork and compact), `S` (workflow board), and `o` (follow view), except `E` (Earlier messages) and the board's `h` / `l`: a shortcut you configure on one of them takes the key, and the action stays in `:`. `O` and `L` are available for explicit configured sends. Move any configured `v`, `o`, or `z` send to a free key before starting the dashboard; `v` is reserved for fleet grouping, `o` for follow view, and `z` for Undo. Shifted digit characters such as `!` are also available. `send` must be one nonblank line; this is not a shell-command or macro facility.
-
-Legacy `syncPiNameAfterMs` values remain readable but schedule no delayed copy. Native Pi name changes trigger an immediate heartbeat. The example uses Rules’ `/session-name-refresh` to reread a linked ticket’s title. To rename an unlinked session, press `R`.
-
-## New-session worktree default
-
-New-session forms open with worktree mode off. Set `session.worktreeDefault` to `true` to start every new form in worktree mode instead. In the form, focus the Worktree row and press `Space`, or use `Ctrl+T` from any field, to toggle it for an individual session. Omitting or unsetting the option restores the normal-session default.
-
-```bash
-pi-hub config set worktree-default true
-pi-hub config unset worktree-default
-```
-
-## Session prelude
-
-`session.prelude` is an optional shell snippet that runs before `pi` starts in every new, restarted, or forked managed session. It is useful for machine-local setup such as starting an SSH agent, unlocking an OS credential store, or loading `direnv`; do not store raw secrets in it.
-
-Configure it without editing JSON manually:
-
-```bash
-pi-hub config set session-prelude 'eval "$(ssh-agent -s)" >/dev/null'
-pi-hub config unset session-prelude
-```
-
-On macOS, a machine-local keychain prelude can be configured the same way when needed.
-
-If the prelude exits non-zero, Pi does not start; the tmux pane stays open with the prelude's output, and the row reads "Pi exited with status N" until you press Enter in that pane (open it with `Enter` on the row) or restart it with `r`.
-
-The dashboard itself and direct `pi-hub tui` runs do not run `session.prelude`.
-
-## Skills configuration
-
-If `skills.poolDirs` is omitted, `pi-agent-hub` uses `<global-state>/skills/pool`. Each pool directory contains skill folders, for example `my-skills/prime/SKILL.md`.
-
-The `s` picker lists skills from these directories, shows the active pool path, and lets you edit it with `Alt+E`. The picker edits one pool directory for simplicity; saving replaces `skills.poolDirs` with that single path. Missing or empty directories are allowed and show an empty picker so you can create or populate the pool later.
-
-Applying the picker writes the final project selection to:
-
-```text
-<project>/.pi/sessions/skills.json
-```
-
-`<project>` is the selected session's primary cwd, or the TUI/dashboard current working directory when no session is selected.
-
-## MCP configuration
-
-Available MCP servers come from the configured catalog path or `<global-state>/mcp.json` by default.
-
-Example catalog:
-
-```json
-{
-  "version": 1,
-  "servers": {
-    "filesystem": {
-      "type": "stdio",
-      "command": "mcp-filesystem",
-      "args": ["."],
-      "pool": false
-    }
-  }
-}
-```
-
-Enable per project:
-
-```json
-{
-  "version": 1,
-  "enabledServers": ["filesystem"]
-}
-```
-
-The `m` picker writes project MCP state for the selected session's primary cwd, or the TUI/dashboard current working directory when no session is selected:
-
-```text
-<project>/.pi/sessions/mcp.json
-```
-
-In multi-repo sessions, Skills/MCP state applies to the primary repo only; the runtime workspace exposes that state through its `.pi` symlink.
-
-Each managed session connects its enabled servers in the background, one at a time, after it starts. A slow server never delays the session, but it delays the servers after it. A server that fails or does not answer within the MCP SDK's 60-second request deadline is skipped, and Pi shows one notice naming every server that failed; the others still register their tools.
-
-Servers with `pool: true` require `pi-hub mcp-pool`; they are not started automatically. Without a running pool, the notice says to run it.
-
-```bash
-pi-hub mcp-pool
-```
-
-## Plain terminals
-
-Set `NO_COLOR` to any non-empty value to remove dashboard foreground and background colors, including the selection plate, LCD strip and bands. Bold stays available: keycaps become bold words. Field labels, meter glyphs and the LCD's labels-above-values layout carry their meaning without color. The selected session keeps its stripe marker in reverse video. An empty `NO_COLOR` value does not disable color. While color is disabled, Hub skips Pi theme synchronization and disables the dashboard theme picker.
-
-Set `PI_AGENT_HUB_GLYPHS=ascii` to use ASCII dashboard symbols, borders, navigation hints, and truncation marks:
-
-```sh
-NO_COLOR=1 PI_AGENT_HUB_GLYPHS=ascii pi-hub
-```
-
-Set `PI_AGENT_HUB_REDUCED_MOTION=1` to show the final Accepted receipt without its one-time 600 ms emphasis change. `NO_COLOR` also disables that change. This switch does not change running-session indicators.
-
-Set `PI_AGENT_HUB_GLYPHS=nerd` to draw the dashboard with [Nerd Font](https://www.nerdfonts.com) icons. Use it only with a Nerd Font 3.4 or later, on every device that shows the dashboard; other fonts show empty boxes or question marks.
-
-| Area | What changes |
-| --- | --- |
-| Session state | Filled dot (running), unread mail (waiting), small ring (idle), filled cross (error), square (stopped). The selected running row shows an arc spinner. |
-| Requests | Filled check circle (ready), question circle (question), blocked sign (blocked) on rows, cards and banners. |
-| Tiers | An icon before each Status fleet heading: bell (FOR YOU), pulse (HEALTH), sparkle (NEW), play (WORKING), moon (RESTING), archive (ARCHIVED). The header fleet meter uses the same icons. No row state reuses a tier icon. |
-| Fields | An icon before each card and row label such as `DOING`, `WHERE`, `NOW`, `LOG` and `AGENT`. Request and error labels (`READY`, `ASKS`, `BLOCKED`, `ERROR`) get none, because the state icon beside the title already shows them. Values start two cells further right. |
-| Tool calls | A per-tool icon in `NOW` and `LOG`: terminal, eye, pencil, new file, search, globe, agent, else tools. |
-| Workflow | A check for a finished step, a dot circle for the active step, and capped task and quota meters. |
-| Markers | Worktree branch, ready to merge, cleanup check, orchestration, repository count, running subagents, artifact, note, favorite, pin, abandoned, ticket, usage warning, and expand and collapse chevrons. |
-| Chrome | A pi logo before `pi hub`, a folder before each group name, and rounded pills for keycaps and the mode label. A pill is as wide as the square keycap. Pills need a theme that paints keycaps and are not used with `NO_COLOR`. |
-| Model tag | A vendor icon: a star for Claude, a camera iris for OpenAI, the Google logo, or a robot for other vendors. Hub detects the vendor from the model id, then the provider. |
-
-Separators, rules, the selection stripe and dialog frames stay Unicode. Each state keeps its own shape, so rows read without color. Every icon is one cell wide.
-
-The glyph set is selected once when the dashboard process starts. Unset or other values keep the default Unicode symbols without icons. All three variables survive dashboard recreation. They are not saved in `config.json`. ASCII mode covers Hub-owned chrome only. User and producer text is not transliterated. Pi's Markdown message formatting in Conversation stays unchanged, including Unicode quote and table borders. These options do not change managed Pi sessions or tmux chrome.
-
-## Theme behavior
-
-Press `t` to open dashboard theme settings. The list contains Pi's `dark` and `light` themes plus custom/package themes from global Pi resources. Project-local themes are deliberately excluded because a synchronized choice becomes Pi's global default.
-
-Moving through fixed themes previews the dashboard immediately. Selecting Automatic exposes separate light and dark choices; `←`/`→` changes the focused choice. Those choices remain intact when browsing fixed themes and returning to Automatic within the same dialog. `Space` toggles **Sync to Pi**, `Enter` saves, and `Escape` restores the theme active when the dialog opened. Preview updates dashboard ANSI, dashboard status chrome, and sidebar pane borders only. It does not write settings or alter managed Pi sessions.
-
-Synchronization defaults on when `dashboard.themeSync` is absent or `true`. Pi's global `theme` in `<PI_CODING_AGENT_DIR>/settings.json` is then the source of truth; Hub does not mirror it. Confirming saves through Pi's settings manager, clears any detached Hub override, and asks every currently live managed session, including subagents, to apply the resolved concrete theme once. New managed and unmanaged Pi processes inherit the saved global setting normally. A running session may change its own theme afterward because Hub does not continuously enforce the choice.
-
-Set `dashboard.themeSync` to `false` by toggling Sync off in the dialog. Hub snapshots the visible Pi theme setting into `dashboard.theme` and thereafter uses that independent override without writing Pi settings or changing Pi sessions. Re-enabling sync pushes the visible Hub setting to Pi globally. The old `dashboard.themeSessionId` anchor is obsolete and is removed the next time theme preferences are saved.
-
-Pi represents Automatic as `<light-theme>/<dark-theme>`. On macOS, Hub follows system light/dark appearance and rechecks it through the dashboard's theme refresh loop. On other platforms, Hub uses its process's `COLORFGBG` value, or dark when no usable value is available. Appearance changes recolor the dashboard without rewriting the saved pair or sending another theme command to Pi sessions. Saving with sync enabled sends the currently resolved theme once to live managed sessions, including subagents; new or restarted Pi processes use Pi's normal Automatic behavior from the saved pair.
-
-The web app (`pi-hub web`) takes its colours from the same setting: `dashboard.themeSync` and `dashboard.theme` choose its theme as they choose the dashboard's, and it rechecks every 5 seconds. It shows a single theme whatever the browser's light or dark setting, and lets the browser choose from an Automatic pair. Pi's built-in `dark` and `light` leave the page on its own palette. Its **Theme…** picker saves the same two settings as the dashboard's, through the same code. On both surfaces a save that fails changes nothing: Pi's setting is put back when Hub's cannot be written. When only the request to running sessions fails, the theme is saved and a note says that they keep theirs.
-
-The dashboard periodically checks the lightweight effective setting and selected source file. It reads the list of installed themes again when the picker opens and once when a saved theme is not in it. Missing or invalid selected themes render with Hub's bounded dark theme fallback without rewriting the saved setting.
-
-Managed sessions continue publishing their actual `ctx.ui.theme` snapshot through heartbeats for their own tmux footer and chrome. Session entry, panel assignment, selection movement, and heartbeat freshness never choose or recolor the dashboard theme. The dashboard uses `selectedBg` for the selected card, `accent` for focus cues and slot markers, and `border` or `dim` for inactive dialog chrome. It derives the remaining surfaces from the theme: keycaps and the selected agent's LCD strip from `selectedBg`, and the header/footer bands from `statusLineBg` (or `selectedBg` when unset). Themes with a non-hex `selectedBg` show the same layout without painted bands, LCD strip, or keycap backgrounds. The Status and Repo fleet uses `warning` for every request, `error` for faults, `accent` for controls, and `success` only for running work; finished marks and healthy quota bars use `text`.

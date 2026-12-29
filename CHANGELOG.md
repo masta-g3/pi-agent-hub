@@ -6,6 +6,15 @@ Release notes for `pi-agent-hub` npm and GitHub releases.
 
 Use this section while developing. Move entries into a versioned section before publishing.
 
+This release will be 2.0.0.
+
+### Upgrade from 1.2
+
+- Update Pi to 1.11.0 or later and Node.js to 22.19 or later first.
+- `K` / `J` no longer reorder rows. Hub sorts them by what needs you, then by last interaction.
+- After the update, quit and reopen every dashboard, and run `/reload` in open Pi sessions. Update `pi-tmux-subagents` too if you use it.
+- If you import the package in code, see the removed exports under **Changed**.
+
 ### Added
 
 - Give a session a message from a script with `pi-hub send`: it waits for a new session to start and confirms that Pi took the message. `pi-hub explain` now ends with the agent's latest message.
@@ -111,7 +120,7 @@ Use this section while developing. Move entries into a versioned section before 
 - An open conversation, on the web or with `c`, no longer makes Pi work through the whole conversation at each check, so a session with thousands of messages stays responsive. Run `/reload` in existing sessions to use it.
 - Delete and Archive finish faster for a session with many subagents: their tmux sessions end together instead of one by one.
 - An open web page uses far less data on a larger fleet, from about 30 sessions with full details: a change sends only what changed instead of almost the whole list.
-- Removed unused public exports `McpTool`, `PiToolDefinition`, `buildPiCommand`, `sessionDir`, `tmuxMissing`, and `mcpCatalogPath`; removed the unused singular worktree-removal wrapper. The SemVer decision for the narrowed package surface remains deferred to publishing.
+- Removed unused public exports `McpTool`, `PiToolDefinition`, `buildPiCommand`, `sessionDir`, `tmuxMissing`, and `mcpCatalogPath`; removed the unused singular worktree-removal wrapper.
 
 ### Fixed
 
