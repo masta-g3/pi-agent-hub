@@ -70,7 +70,7 @@ This release will be 2.0.0.
 
 ### Changed
 
-- Web app: clearer request and command keys. **Reply instead** stands beside **Send answer**, commands go by their own name with the next step brighter, evidence comes before the advice, and keys that move on say **& next**. **Restart…** names the session and warns when it stops a turn, and Board headings count questions, blockers and handoffs apart.
+- Web app: clearer request and command keys. Commands go by their own name with the next step brighter, evidence comes before the advice, and keys that move on say **& next**. **Restart…** names the session and warns when it stops a turn, and Board headings count questions, blockers and handoffs apart.
 - Web app: read or compare option previews without choosing an answer. Questions show how many are left, and the conversation puts your answers and notes first, with the options one tap away.
 - Web app: the model panel opens with its search ready over every model, and lists the current model first, then the ones you used most in the last 30 days.
 - Fold finished subagents under one line, such as `18 finished`, in the web list and the dashboard. Running, waiting and failed ones stay in view.
@@ -114,7 +114,7 @@ This release will be 2.0.0.
 - Archive ends the parent's failed and stopped subagents; running ones keep going. Dashboard processes remove orphan heartbeats, sockets, and interrupted writes older than a day.
 - Hub heartbeat, interaction-bridge, and MCP failures show a notice and never stop Pi. MCP servers start in the background.
 - The dashboard uses fewer resources while idle and opens sessions faster.
-- Web app: less on screen. A question's form and the reply box show one at a time (**Reply instead** / **Answer instead**), **All actions** lists only what can be done now until you type, the fleet counts and row **Answer** keys are gone, a quota shows only at 25% or less, Help is shorter, and filters and repo grouping stay in the address through a reload.
+- Web app: less on screen. A question's form and the reply box show one at a time (answer in your own words with **Type an answer**), **All actions** lists only what can be done now until you type, the fleet counts and row **Answer** keys are gone, a quota shows only at 25% or less, Help is shorter, and filters and repo grouping stay in the address through a reload.
 - Conversation (`c`) scrolls and refreshes without wrapping every loaded message again, so long, formatted conversations respond at once.
 - With Hub installed by `npm install -g`, managed sessions start faster and each uses about 75 MB less memory: the extension reuses the running Pi instead of loading the copy installed beside Hub.
 - An open conversation, on the web or with `c`, no longer makes Pi work through the whole conversation at each check, so a session with thousands of messages stays responsive. Run `/reload` in existing sessions to use it.

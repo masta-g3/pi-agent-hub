@@ -88,7 +88,7 @@ const state = {
   spent: new Set(),            // "id:requestId" answered or marked read here, until the snapshot drops it; page memory
   retired: new Map(),          // [id, piSessionId, instanceId, toolCallId] answered here -> { ..., requestId, at: detail read count then, settled? }, until the bridge changes; page memory
   activeForms: new Map(),      // "id:piSessionId" -> the toolCallId of the questionnaire shown open; page memory
-  replyInstead: new Set(),     // "id:toolCallId" forms the reader set aside with Reply instead; page memory
+  replyInstead: new Set(),     // "id:toolCallId" forms that wait beside a reply being written; page memory
   paneHeld: undefined,         // the right pane's request the reader is working on: { id, piSessionId, requestId }; page memory
   paneDetail: undefined,       // the passive split preview's bounded detail read; page memory
   carried: undefined,          // an act-and-advance receipt shown on its destination: { from, to, next } (to is a session id or "pane"; next the session it names)
@@ -2567,7 +2567,7 @@ function questionForm(session, request, requestId) {
         onkeydown: (event) => { if (event.repeat && event.key === "Enter") event.preventDefault(); }, onclick: () => { if (leftCompare()) return; if (answersFor(request, form)) void send(); else go(firstOpen()); } }, sendWord)
     : h("button", { class: "btn primary", type: "button", disabled: busy, "data-focus": `next:${base}`, onclick: () => { if (!leftCompare()) go(at + 1); } }, "Next question");
   submit.classList.add("form-key");
-  // From 760, where Reply instead and Answer instead stand (`syncDockBar()`).
+  // From 760, where Answer instead stands (`syncDockBar()`).
   const mode = h("span", { class: "q-mode" });
   const sendRow = h("span", { class: "q-send", "data-answer": "" },
     at > 0 && h("button", { class: "btn q-back", type: "button", disabled: busy, "data-focus": `back:${base}`, onclick: () => go(at - 1) }, "Back"),
@@ -3109,6 +3109,7 @@ function composer(session, interaction, blocked, keys) {
     if (typed) rest();
     // Keep anything typed while the reply was in flight.
     clearSent(() => (draftOf(key) ?? "").trim() === text, recalled);
+    returnToForm(session);
   };
   /**
    * After an accepted send: the draft clears only while `unchanged()` says it still holds what was sent. A `recalled`
@@ -3148,6 +3149,7 @@ function composer(session, interaction, blocked, keys) {
     redrawShots(key);
     // Any edit after Send, even one back to the same text, is newer and stays.
     clearSent(() => revisionOf(key) === revision, recalled);
+    returnToForm(session);
   };
   // The box grows upward; under it one quiet row: the keys, then the send buttons at the right.
   const tools = h("div", { class: "compose-tools" }, keys);
@@ -3256,22 +3258,43 @@ function composer(session, interaction, blocked, keys) {
   return compose;
 }
 
+const openForm = () => sessionRoot().hubParts?.get("body")?.el.querySelector(".block .qform");
 /**
- * The open session's reply box, shown: a form gives way to it as `Reply instead` does, keeping its
- * page, answers and notes for `Answer instead`.
+ * The open session's reply box, shown, for text the reader puts in it: a form gives way, keeping its page, answers and
+ * notes for `Answer instead`.
  */
 function showComposer(id) {
   // Reply never writes into an edit: it steps aside with its text.
   if (state.edit) pauseEdit(false);
-  const form = sessionRoot().hubParts?.get("body")?.el.querySelector(".block .qform");
+  const form = openForm();
   if (form && !state.replyInstead.has(`${id}:${form.dataset.tool}`)) { state.replyInstead.add(`${id}:${form.dataset.tool}`); render(false); }
   return document.querySelector(".dock textarea");
 }
 
 /**
- * One input at a time: while an answer form is open the reply box is hidden, and `Reply instead` stands beside the
- * form's keys. A phone moves them all into the bottom bar. While the reader replies, only `Answer instead` stands there:
- * a send key would submit the answer set aside. Keep the same form and reply box through a switch.
+ * The Reply key and command: the reply box, or the typed answer while a form stands in its place. The agent waits inside
+ * its question, so a message would reach it only after the answer.
+ */
+function goToReply(id) {
+  const form = openForm();
+  if (!form || state.replyInstead.has(`${id}:${form.dataset.tool}`)) { showComposer(id)?.focus(); return; }
+  if (state.edit) { pauseEdit(false); render(false); }
+  openForm()?.querySelector('[data-role="typed"]')?.focus();
+}
+
+/** A reply sent beside an open question waits for the answer, so the form takes its place again. */
+function returnToForm(session) {
+  const form = openForm();
+  if (!form || viewKey() !== viewOf(session) || document.querySelector(".dock .compose")?.hubReady?.()) return;
+  state.replyInstead.delete(`${session.id}:${form.dataset.tool}`);
+  document.activeElement?.blur();
+  render(false);
+}
+
+/**
+ * One input at a time: while an answer form is open the reply box is hidden. A phone moves the form's keys into the
+ * bottom bar. A question that arrives while the reader writes waits, and only `Answer instead` stands there: a send key
+ * would submit the answer set aside. Keep the same form and reply box through a switch.
  */
 function syncDockBar(dock, body, session, open) {
   const form = body.querySelector(".block .qform");
@@ -3287,9 +3310,8 @@ function syncDockBar(dock, body, session, open) {
   const answering = Boolean(form) && !(open && replying);
   const docked = answering && !pad.matches;
   if (compose) compose.hidden = answering;
-  const mode = form && open ? (answering ? "Reply instead" : "Answer instead") : undefined;
-  const toggle = () => {
-    if (answering) { showComposer(session.id)?.focus(); return; }
+  const waits = Boolean(form) && open && !answering;
+  const answer = () => {
     // The press kept focus in the box, which would count as still writing.
     document.activeElement?.blur();
     if (state.edit) pauseEdit(false);
@@ -3297,10 +3319,10 @@ function syncDockBar(dock, body, session, open) {
     render(false);
     focusChoiceOf(formId, form.hubPage);
   };
-  const modePart = (here) => ["mode", [mode, formId, form?.hubPage], here && mode && (() => h("button", { class: "btn mode-key", type: "button", onclick: toggle }, mode))];
+  const modePart = (here) => ["mode", [formId, form?.hubPage], here && waits && (() => h("button", { class: "btn mode-key", type: "button", onclick: answer }, "Answer instead"))];
   if (form) {
     sync(form.hubMode, [modePart(pad.matches)]);
-    form.classList.toggle("set-aside", Boolean(mode) && !answering);
+    form.classList.toggle("set-aside", waits);
   }
   sync(dock.hubParts.get("form").el, [
     modePart(!pad.matches),
@@ -5982,7 +6004,7 @@ function runAction(action, shown) {
     evidence: () => activateEvidence(action.token),
     // An action on the session shown, not a pick: it keeps the way that session was reached.
     answer: () => answerSession(shown.id, queued()),
-    send: () => showComposer(shown.id)?.focus(),
+    send: () => goToReply(shown.id),
     "next-skill": () => write(shown, "next", { ...target(shown), skill: action.skill }),
     shortcut: () => write(shown, "shortcut", { ...target(shown), index: action.index, send: action.send }),
     "mark-read": () => markRead(shown, shown.requestId),
@@ -6008,12 +6030,12 @@ function activateEvidence(token) {
 let keyBusy = false;
 async function directKey(name) {
   // A subagent's page has the reply key; every other one acts on a session.
-  if (name === "send" && childRoute() && !state.edit) { showComposer(childRoute())?.focus(); return; }
+  if (name === "send" && childRoute() && !state.edit) { goToReply(childRoute()); return; }
   const row = openRow();
   // A write in flight for this session holds its keys, also the ones that only open a step.
   if (!row || keyBusy || state.pending.has(row.id)) return;
   // The reply box is there only while the bridge takes replies: focus it at once, so the next keys are text.
-  if (name === "send" && document.querySelector(".dock textarea")) { showComposer(row.id).focus(); return; }
+  if (name === "send" && document.querySelector(".dock textarea")) { goToReply(row.id); return; }
   const shown = shownTarget(row);
   let actions;
   // One key at a time, from the lookup to the action: a second press while it reads does nothing.
@@ -7438,12 +7460,13 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ...(outcomeBefore ? [outcomePart] : []),
     you,
     ["agent", true, message && (() => cardField("Agent", h("div", { class: "agent-said" })))],
-    ...(outcomeBefore ? [] : [outcomePart]), runFact,
+    ...(outcomeBefore ? [] : [outcomePart]),
     ["now", true, nowLines.length > 0 && (() => cardField("Now"))],
+    runFact,
     ...progressParts, waiting.part,
   ];
   const goalFact = ["goal", goal, goal && (() => cardField("Goal", goal))];
-  // An orchestrator's tickets are its work: they follow the goal and what was said, as on the terminal's card.
+  // An orchestrator's tickets are its work: they follow the goal, what was said and what it does now.
   const runFact = ["run", true, card?.run && (() => h("section", { class: "preview-run", "aria-label": "Run" }))];
   const artifact = attention?.artifact;
   const proof = session.evidence && !spentRequest(session) ? session.evidence : undefined;

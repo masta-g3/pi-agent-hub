@@ -1607,7 +1607,7 @@ check("the preview puts an orchestrator's run after what was said, and keeps its
       .map((el) => el.matches(".preview-run") ? "Run" : el.matches(".preview-headline, .preview-fault") ? "Lead" : el.matches(".qform") ? "Form" : el.textContent);
     return text.filter((name) => names.includes(name));
   }, labels);
-  const names = ["Lead", "Form", "Goal", "You", "Agent", "Outcome", "Run", "Queued"];
+  const names = ["Lead", "Form", "Goal", "You", "Agent", "Outcome", "Now", "Run", "Queued"];
   const picks = 13;
   const message = "A long paragraph about the shop and what comes next. ".repeat(6).concat("\n\n").repeat(8);
   for (const [width, height] of [[390, 844], [1440, 900]]) {
@@ -1625,7 +1625,7 @@ check("the preview puts an orchestrator's run after what was said, and keeps its
     await open(page, "/#/preview/a");
     const run = page.locator(".preview-run");
     await page.locator(".card-label", { hasText: /^Queued$/u }).waitFor();
-    assert.deepEqual(await order(names), ["Goal", "You", "Agent", "Run", "Queued"], `working at ${width}`);
+    assert.deepEqual(await order(names), ["Goal", "You", "Agent", "Now", "Run", "Queued"], `working at ${width}`);
     // The working message is cut, so the tickets start on the first screen.
     assert.ok(await run.evaluate((el) => el.getBoundingClientRect().top < document.querySelector(".preview-dock").getBoundingClientRect().top), `the run starts above the reply box at ${width}`);
     await run.getByText("View ticket map").click();
@@ -1647,6 +1647,13 @@ check("the preview puts an orchestrator's run after what was said, and keeps its
     assert.ok(await picked.evaluate((el) => el === document.activeElement));
     assert.ok(await page.evaluate(() => scrollY > 0), `still scrolled at ${width}`);
     assert.ok(Math.abs(await top() - at) <= 2, `the reading place holds at ${width}: ${at} to ${await top()}`);
+    // Its turn ended while its subagents still work: what it waits for follows what was said too.
+    reset([orchestratorOf("a", 8, { title: "Shop", status: "waiting" }), session("kid", { kind: "subagent", parentId: "a", agentName: "critic", status: "running" })]);
+    world.said.set("a", "The critic reads it.");
+    world.prompts.set("a", "Please ship it");
+    await open(page, "/#/preview/a");
+    await factOf(page, "Now").getByText("Waiting for critic").waitFor();
+    await assertSoon(async () => assert.deepEqual(await order(names), ["Goal", "You", "Agent", "Now", "Run"], `waiting at ${width}`));
     // At rest the producer's outcome joins what was said, still before the run.
     reset([orchestratorOf("a", 8, { title: "Shop", context: { version: 1, updatedAt: 10, attention: { requestId: "r0", kind: "ready", text: "Two parts are done" } }, dismissedRequestId: "r0" })]);
     world.said.set("a", "I am done for now.");
@@ -1920,11 +1927,6 @@ check("preview question, Next request and palette search navigate without open s
   await rowOf(page, "Question owner").locator(".row-main").click();
   await page.waitForURL(/#\/preview\/q$/u);
   await page.getByRole("radio").first().check();
-  await sessionBar(page).getByRole("button", { name: "Reply instead" }).click();
-  await reply(page).fill("draft");
-  await blurReply(page);
-  await sessionBar(page).getByRole("button", { name: "Answer instead" }).click();
-  assert.equal(await page.getByRole("radio").first().isChecked(), true);
   await page.getByRole("button", { name: "Search" }).click();
   await palField(page).fill("Search target");
   await palItem(page, "Search target default").click();
@@ -2499,22 +2501,6 @@ check("a picked session stays after an image reply and after Later, keeps the re
     assert.equal(await hashOf(wide), "#/s/q");
     await wide.keyboard.press("]");
     await wide.waitForURL(/#\/preview\/a$/u);
-    // A reader who went to the reply box during the send keeps it and the draft.
-    reset([ASK("q", "Asker"), ...QUEUE()]);
-    world.pending.set("q", [QUESTION]);
-    await open(wide, "/#/s/q");
-    await wide.locator("#app .qform").getByRole("radio", { name: /Bubbles/u }).check();
-    let release;
-    await wide.route("**/api/sessions/q/answer", async (route) => { await new Promise((resolve) => { release = resolve; }); await route.continue(); });
-    await wide.locator("#app").getByRole("button", { name: "Send answer" }).click();
-    await wide.locator("#app").getByRole("button", { name: "Reply instead" }).click();
-    await wide.keyboard.type("thanks ]");
-    release();
-    await wide.locator("#app .receipt", { hasText: /^Accepted · Bubbles/u }).waitFor();
-    await wide.waitForTimeout(200);
-    assert.equal(await wide.evaluate(() => document.activeElement?.matches(".dock textarea")), true);
-    assert.equal(await reply(wide).inputValue(), "thanks ]");
-    assert.equal(await hashOf(wide), "#/s/q");
   });
 });
 
@@ -5779,10 +5765,17 @@ async function press(page, locator, during) {
 const blurReply = (page) => reply(page).evaluate((box) => box.blur());
 /** Leave a draft in the reply box behind an open form. */
 async function draftBehind(page, text) {
-  await page.locator("#app").getByRole("button", { name: "Reply instead" }).click();
-  await reply(page).fill(text);
-  await page.locator("#app").getByRole("button", { name: "Answer instead" }).click();
   await reply(page).waitFor({ state: "hidden" });
+  await reply(page).evaluate((box, value) => { box.value = value; box.dispatchEvent(new Event("input")); }, text);
+}
+/** A reply being written when the question arrives: the box stays and the form waits. `row` and `asked` are the session with it. */
+async function questionOver(page, path, row, asked, text) {
+  reset([session(row.id, { status: "running" })]);
+  await open(page, path);
+  await reply(page).fill(text);
+  change(() => { world.pending.set(row.id, [asked]); world.sessions = [row]; });
+  await page.locator("#app .qform").waitFor();
+  await page.getByRole("button", { name: "Answer instead" }).waitFor({ state: "attached" });
 }
 
 check("a press on Stop, Send, Queue, Steer or a dock chip sends whether the reply box has focus or not, and the dock does not move under it", async (page) => {
@@ -7062,12 +7055,11 @@ check("Compare names the choice, its keys lead back to the choices, and Markdown
 
 check("no key sends an answer set aside for a reply", async (page) => {
   await desktop(page, async (wide) => {
-    reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") })]);
-    world.pending.set("ask", [QUESTION]);
-    await open(wide, "/#/s/ask");
+    await questionOver(wide, "/#/s/ask", session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") }), QUESTION, "wait");
     const choice = wide.getByRole("radio").first();
     await choice.check();
-    await wide.getByRole("button", { name: "Reply instead" }).click();
+    // The draft goes, so Command+Enter has no reply to send either.
+    await reply(wide).fill("");
     await blurReply(wide);
     await wide.keyboard.press(CMD_ENTER);
     await choice.focus();
@@ -8516,8 +8508,7 @@ check("a subagent that ends keeps the unsent text as text with Copy, and nothing
   await page.locator(".qform").getByLabel("Type an answer").fill("Neither, use a list");
   await waitMenu(page, "also check the phone", "Edit");
   await waitBox(page).fill("also check the watch");
-  await page.getByRole("button", { name: "Reply instead" }).click();
-  await reply(page).fill("one more thing: the tablet");
+  await draftBehind(page, "one more thing: the tablet");
   world.pending.delete("k1");
   kidEnds("k1");
   const unsent = page.locator(".unsent");
@@ -12036,7 +12027,7 @@ check("phone dock: Next request stays in the readout for sessions and previews, 
   assert.equal(await sessionBar(page).isVisible(), false);
 });
 
-check("phone dock: a multi-question form docks only its controls, hides the composer, and Reply instead / Answer instead switch", async (page) => {
+check("phone dock: a multi-question form docks only its controls, and hides the composer", async (page) => {
   reset([session("ask", { status: "waiting", ...attention("question", "r1", "Three questions") }), session("other", { status: "waiting", ...attention("ready", "r2", "Done") })]);
   world.pending.set("ask", [{ toolCallId: "call-3", params: { questions: THREE } }]);
   await open(page, "/#/s/ask");
@@ -12044,8 +12035,7 @@ check("phone dock: a multi-question form docks only its controls, hides the comp
   const nextQ = dock.getByRole("button", { name: "Next question" });
   await nextQ.waitFor();
   await phoneNext(page).waitFor();
-  assert.deepEqual(await dock.getByRole("button").allTextContents(), ["Reply instead", "Next question"]);
-  assert.equal((await nextQ.boundingBox()).y, (await dock.locator(".mode-key").boundingBox()).y);
+  assert.deepEqual(await dock.getByRole("button").allTextContents(), ["Next question"]);
   assert.equal(await page.locator(".transcript .qform").getByRole("button", { name: "Next question" }).count(), 0, "the key is not inline");
   assert.equal(await reply(page).isVisible(), false, "the composer hides while the form is docked");
   assert.deepEqual(await filled(page), ["Next question"]);
@@ -12053,30 +12043,15 @@ check("phone dock: a multi-question form docks only its controls, hides the comp
   await nextQ.click();
   await page.locator(".qform").getByText("Question 2 of 3").waitFor();
   await dock.getByRole("button", { name: "Back" }).waitFor();
-  // The switch acts on the form shown now, after its page was rebuilt.
-  // Reply instead: the composer returns, the form's keys go inline, and the draft is kept.
-  await sessionBar(page).getByRole("button", { name: "Reply instead" }).click();
-  await reply(page).waitFor();
-  await reply(page).fill("a draft");
-  // The bar gives way while the reply box has focus.
-  await reply(page).evaluate((box) => box.blur());
-  await page.locator(".transcript .qform").getByRole("button", { name: "Next question" }).waitFor();
-  assert.equal(await dock.getByRole("button", { name: "Next question" }).count(), 0);
-  await sessionBar(page).getByRole("button", { name: "Answer instead" }).click();
-  await nextQ.waitFor();
-  assert.equal(await reply(page).isVisible(), false);
-  await page.locator(".qform").getByText("Question 2 of 3").waitFor();
   await dock.getByRole("button", { name: "Back" }).click();
   assert.equal(await page.locator(".qform").getByRole("radio", { name: /Bubbles/u }).isChecked(), true, "the choice is kept");
-  await sessionBar(page).getByRole("button", { name: "Reply instead" }).click();
-  assert.equal(await reply(page).inputValue(), "a draft", "the draft is kept");
-  // From 760 the choice stays: the row inline, the composer shown.
+  // From 760 the keys stand in the form.
   await page.setViewportSize({ width: TABLET, height: 900 });
   await page.locator(".transcript .qform").getByRole("button", { name: "Next question" }).waitFor();
-  await reply(page).waitFor();
+  assert.equal(await reply(page).isVisible(), false);
 });
 
-check("phone dock: a question has no Use as reply; the palette's Reply and p reveal the hidden composer, and Answer instead returns to the same page", async (page) => {
+check("phone dock: a question has no Use as reply; the palette's Reply and p go to the typed answer, never to a hidden composer", async (page) => {
   reset([session("ask", { status: "waiting", context: { version: 1, updatedAt: 10, attention: { requestId: "r1", kind: "question", text: "Three questions", recommendation: "Pick bubbles.", reply: "Bubbles, please." } } })]);
   world.pending.set("ask", [{ toolCallId: "call-3", params: { questions: THREE } }]);
   await open(page, "/#/s/ask");
@@ -12088,32 +12063,19 @@ check("phone dock: a question has no Use as reply; the palette's Reply and p rev
   assert.equal(await reply(page).isVisible(), false, "the composer hides while the form is docked");
   // The form answers it: no suggested reply and no key for one.
   assert.equal(await page.getByRole("button", { name: "Use as reply" }).count() + await page.locator(".suggested").count(), 0);
-  await sessionBar(page).getByRole("button", { name: "Reply instead" }).click();
-  await reply(page).fill("Pick bubbles.");
-  await blurReply(page);
-  // Answer instead: the same page, the choice kept, and the draft kept.
-  await sessionBar(page).getByRole("button", { name: "Answer instead" }).click();
-  await page.locator(".qform").getByText("Question 2 of 3").waitFor();
-  assert.equal(await reply(page).isVisible(), false);
-  await page.locator(".qform").getByRole("button", { name: "Back" }).or(dock.getByRole("button", { name: "Back" })).first().click();
-  assert.equal(await page.locator(".qform").getByRole("radio", { name: /Bubbles/u }).isChecked(), true, "the choice is kept");
-  await dock.getByRole("button", { name: "Next question" }).click();
-  await page.locator(".qform").getByText("Question 2 of 3").waitFor();
-  // The palette's Reply: the composer shows and has focus, the draft kept.
+  const typed = page.locator(".qform").getByLabel("Type an answer");
+  const inTyped = () => assertSoon(async () => assert.equal(await typed.evaluate((box) => box === document.activeElement), true, "the typed answer has focus"));
   await allActions(page.locator(".chat-band")).click();
   await palItem(page, /^Reply/u).click();
-  await reply(page).waitFor();
-  assert.equal(await reply(page).inputValue(), "Pick bubbles.", "the draft is kept");
-  await assertSoon(async () => assert.equal(await reply(page).evaluate((box) => box === document.activeElement), true, "the reply box has focus"));
-  await blurReply(page);
-  await sessionBar(page).getByRole("button", { name: "Answer instead" }).click();
-  await page.locator(".qform").getByText("Question 2 of 3").waitFor();
-  // p with a hardware keyboard: the same.
+  await inTyped();
   await page.evaluate(() => document.activeElement?.blur());
+  // p with a hardware keyboard: the same.
   await page.keyboard.press("p");
-  await reply(page).waitFor();
-  assert.equal(await reply(page).evaluate((box) => box === document.activeElement), true, "p focuses the reply box");
-  assert.equal(await reply(page).inputValue(), "Pick bubbles.");
+  await inTyped();
+  await page.locator(".qform").getByText("Question 2 of 3").waitFor();
+  assert.equal(await reply(page).isVisible(), false);
+  assert.equal(await page.getByRole("button", { name: /instead$/u }).count(), 0);
+  assert.deepEqual(world.calls, []);
 });
 
 const releaseDetail = (fail) => { const held = world.detailHeld; world.detailHeld = []; for (const answer of held) answer(fail); };
@@ -12644,11 +12606,13 @@ check("delete with a sheet opened while it runs: the sheet closes and the page r
 
 check("phone dock: scroll clearance follows the header and answer bar after a resize at 200%", async (page) => {
   reset([{ ...READOUT(), status: "waiting", workflow: undefined, ...attention("question", "rq", "Choose") }, session("q", { status: "waiting", ...attention("ready", "r2", "Done") })]);
-  world.pending.set("a", [POLICY]);
+  world.pending.set("a", [{ toolCallId: "call-3", params: { questions: THREE } }]);
   await page.addInitScript(() => document.addEventListener("DOMContentLoaded", () => { document.documentElement.style.fontSize = "200%"; }));
   await page.setViewportSize({ width: 610, height: 740 });
   await open(page, "/#/s/a");
-  await page.locator(".dock-form .form-key").waitFor();
+  // Back joins the bar on the second question.
+  await page.locator(".dock-form .form-key").click();
+  await page.locator(".dock-form .q-back").waitFor();
   await hubFonts(page);
   const heights = () => page.evaluate(() => [document.querySelector(".chat-band").offsetHeight, document.querySelector(".dock").offsetHeight]);
   const [header, dock] = await heights();
@@ -12691,7 +12655,6 @@ check("phone dock: with a form docked every action stays reachable at 360x740 an
     await reach(page.getByText("Here is where I stand."), "the last message");
     await reach(page.locator(".dock-form .form-key"), "the form's key");
     assert.ok((await boxOf(page.locator(".dock-form")))[1] <= 96, "at most two rows at 200%");
-    await reach(sessionBar(page).getByRole("button", { name: "Reply instead" }), "Reply instead");
     await reach(phoneNext(page), "Next request");
     await reach(page.getByLabel("Back to inbox"), "Back to the list");
     await reach(page.locator(".ro-summary"), "the summary");
@@ -12842,11 +12805,6 @@ check("workspace: a long phone questionnaire opens at the question, not its last
   await page.locator(".chat-band").waitFor();
   await page.locator(".dock-form .form-key").waitFor();
   assert.equal(await visible(), true, "the conversation also opens at the prompt");
-  // Returning to the end by hand must not make every change in dock height restart the question.
-  await scrollTo(page, 100_000);
-  await page.getByRole("button", { name: "Reply instead" }).click();
-  await reply(page).waitFor();
-  assert.ok(await fromEnd(page) <= 2, "the reader stays at the end when switching to reply");
   for (const viewport of [{ width: 360, height: 740 }, VIEWPORT]) {
     await page.setViewportSize(viewport);
     await page.reload();
@@ -17660,14 +17618,13 @@ check("clear actions: Command+Enter sends a complete answer once from a choice, 
       assert.equal(await reply(wide).inputValue(), "a draft");
       await reply(wide).fill("");
     }
-    // From the reply box the same key sends the reply, and leaves a complete form alone.
-    await setup("/#/s/ask");
-    for (const n of [1, 2]) { await at(n); await form.locator(".option input").first().click(); await wide.locator("#app").getByRole("button", { name: "Next question" }).click(); }
-    await form.getByRole("radio").first().click();
-    await wide.locator("#app").getByRole("button", { name: "Reply instead" }).click();
-    await reply(wide).fill("one moment");
+    // From the reply box the same key sends the reply and leaves the form alone, which then takes the box's place.
+    await questionOver(wide, "/#/s/ask", session("ask", { status: "waiting", ...attention("question", "r1", "Three questions") }), { toolCallId: "call-over", params: { questions: THREE } }, "one moment");
     await wide.keyboard.press(CMD_ENTER);
-    await assertSoon(() => assert.deepEqual(sends(), ["send:ask:send:one moment"]));
+    await assertSoon(() => assert.equal(sends().length, 1));
+    assert.match(sends()[0], /^send:ask:\w+:one moment$/u);
+    await reply(wide).waitFor({ state: "hidden" });
+    await form.getByRole("button", { name: "Next question" }).waitFor();
     assert.deepEqual(answers(), []);
   });
 });
@@ -17677,11 +17634,7 @@ check("clear actions: Command+Enter never sends a reply draft that is not on scr
   reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") })]);
   world.pending.set("ask", [QUESTION]);
   await open(page, "/#/s/ask");
-  await page.getByRole("button", { name: "Reply instead" }).click();
-  await reply(page).fill("hidden draft");
-  await blurReply(page);
-  await page.getByRole("button", { name: "Answer instead" }).click();
-  await page.locator(".compose").waitFor({ state: "hidden" });
+  await draftBehind(page, "hidden draft");
   await page.evaluate(() => document.activeElement?.blur());
   await page.keyboard.press(CMD_ENTER);
   await page.waitForTimeout(150);
@@ -18028,7 +17981,7 @@ check("clear actions: Rename… in the summary opens its field, and says why bef
 
 // ---- web-next-010: what the second round's test users ran into ----
 
-check("answer keys: what the form prints works without focus in it, from j, ] and beside the reply box; a letter that only types is not shown", async (page) => {
+check("answer keys: what the form prints works without focus in it, from j and ], and in the typed answer; a letter that only types is not shown", async (page) => {
   await desktop(page, async (p) => {
     const start = async (path) => {
       reset([ASK("q", "Asker"), ASK("z", "Other"), session("b", { title: "Beta" })]);
@@ -18088,15 +18041,15 @@ check("answer keys: what the form prints works without focus in it, from j, ] an
     await p.keyboard.press(`${MOD_KEY}+Enter`);
     assert.equal(await p.evaluate(() => document.activeElement.matches(".option input")), true);
     assert.deepEqual(answers(), []);
-    // The list and the reply box keep their own keys; j and ] still move.
+    // The list and the typed answer keep their own keys; j and ] still move.
     await p.locator("#side .row-main", { hasText: "Asker" }).focus();
     assert.equal(await shown(".q-go"), "hidden", "Enter belongs to the row");
     await p.keyboard.press("2");
     assert.equal(await p.getByRole("radio", { name: /Beta/u }).isChecked(), true);
-    await p.locator("#app").getByRole("button", { name: "Reply instead" }).click();
+    await p.keyboard.press("t");
     await p.keyboard.type("13t");
-    assert.equal(await reply(p).inputValue(), "13t");
-    await blurReply(p);
+    assert.equal(await p.getByLabel("Type an answer").inputValue(), "13t");
+    await p.evaluate(() => document.activeElement.blur());
     await p.keyboard.press("j");
     await p.keyboard.press("]");
     await p.locator("#app .band-name", { hasText: "Other" }).waitFor();
@@ -18715,7 +18668,7 @@ for (const width of [390, 1440]) for (const [screen, path] of [["a conversation"
   await reply(p).waitFor({ state: "hidden" });
 }));
 
-check("one input: from 760 the reply box is hidden with a form; p, Reply instead and Answer instead switch it and keep the draft and the choices", async (page) => {
+check("one input: from 760 the reply box is hidden with a form; p goes to the typed answer and keeps the choices", async (page) => {
   await withPage(page, { viewport: { width: 1440, height: 900 } }, async (p) => {
     for (const [id, path] of [["one", "/#/s/one"], ["two", "/#/preview/two"]]) {
       reset([session(id, { status: "waiting", ...attention("question", "r1", "Three questions") }), session("b")]);
@@ -18731,16 +18684,9 @@ check("one input: from 760 the reply box is hidden with a form; p, Reply instead
       await form.getByText("Question 2 of 3").waitFor();
       await p.evaluate(() => document.activeElement.blur());
       await p.keyboard.press("p");
-      assert.equal(await reply(p).evaluate((box) => box === document.activeElement), true, "p shows the box");
-      await p.keyboard.type("a draft");
-      // Only the way back stands in the form while the reader replies: a send key there would send the answer set aside.
-      assert.equal(await form.getByRole("button", { name: "Reply instead" }).count(), 0);
-      await form.getByRole("button", { name: "Answer instead" }).click();
-      await reply(p).waitFor({ state: "hidden" });
-      assert.equal(await p.evaluate(() => Boolean(document.activeElement.closest(".question"))), true, "focus goes to the question");
-      await form.getByRole("button", { name: "Reply instead" }).click();
-      assert.deepEqual(await reply(p).evaluate((box) => [box === document.activeElement, box.value]), [true, "a draft"]);
-      await form.getByRole("button", { name: "Answer instead" }).click();
+      assert.equal(await form.getByLabel("Type an answer").evaluate((box) => box === document.activeElement), true, "p goes to the typed answer");
+      assert.equal(await reply(p).isVisible(), false);
+      assert.equal(await p.getByRole("button", { name: /instead$/u }).count(), 0);
       await form.getByText("Question 2 of 3").waitFor();
       await p.locator("#app").getByRole("button", { name: "Back", exact: true }).click();
       assert.equal(await form.getByRole("radio", { name: /Bubbles/u }).isChecked(), true);
