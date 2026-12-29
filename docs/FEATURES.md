@@ -223,7 +223,7 @@ A new request shows a short band in the dashboard and a tmux message elsewhere. 
 
 ## Answer from a card
 
-Press `Tab` on a session that asks a question. This needs the [question package](CONFIG.md#inline-questions).
+Press `Tab` on a session that asks a question, or `p` to type your own answer at once. This needs the [question package](CONFIG.md#inline-questions).
 
 | Key | Action |
 | --- | --- |

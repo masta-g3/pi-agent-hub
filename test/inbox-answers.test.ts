@@ -66,9 +66,35 @@ test("supported questions use the approved key line without fallback guidance", 
   });
   view.render(80); await view.refreshInteraction();
   const rendered = text(view, 80);
-  assert.match(rendered, /Tab Answer\s+p Reply\s+Enter Open in Pi/);
+  assert.match(rendered, /Tab Answer\s+Enter Open in Pi/);
   assert.doesNotMatch(rendered, /Answer in the Pi session/);
-  assert.doesNotMatch(rendered, /a Mark read/);
+});
+
+test("p on an open question types its answer: a reply could reach the agent only after it", async () => {
+  for (const status of ["waiting", "running"] as const) {
+    const answers: AnswerInput[][] = [], sent: string[] = [];
+    const view = new SessionsView(new SessionsController({ version: 1, sessions: [{ ...session, status }] }), () => {}, { terminalRows: () => 40, interactionTarget,
+      loadInteractionState: async () => ({ answerChannel: "rpiv-events", questionProtocol: true, pending: [request], messageDelivery: "busy" }),
+      submitAnswer: async (_target, _call, given) => { answers.push(given); }, sendMessage: async (_target, words) => { sent.push(words); }, attachOutsideTmux: () => {},
+    });
+    view.render(120); await view.refreshInteraction();
+    view.handleInput("p");
+    assert.doesNotMatch(text(view), /REPLY|Steer/);
+    for (const char of "Neither") view.handleInput(char);
+    // Leaving and coming back goes on with the same words.
+    view.handleInput("\x1b"); view.handleInput("\x1b"); view.handleInput("p"); view.handleInput("!");
+    view.handleInput("\r"); await tick();
+    assert.deepEqual([answers, sent], [[[{ questionIndex: 0, kind: "custom", text: "Neither!" }]], []], status);
+  }
+});
+
+test("a question only Pi can answer leaves p to Reply", async () => {
+  const view = new SessionsView(new SessionsController({ version: 1, sessions: [session] }), () => {}, { terminalRows: () => 40, interactionTarget,
+    loadInteractionState: async () => ({ answerChannel: "rpiv-events", questionProtocol: true, pending: [request], questionUnavailableReason: "This prompt can only be answered in Pi", messageDelivery: "busy" }),
+    submitAnswer: async () => {}, sendMessage: async () => {}, attachOutsideTmux: () => {} });
+  view.render(120); await view.refreshInteraction();
+  view.handleInput("p");
+  assert.match(text(view), /REPLY/);
 });
 
 test("focused answers replace the collapsed question and restore it after Escape", async () => {
@@ -260,7 +286,7 @@ test("staged answers and uncertainty are exact-target bound across selection and
 for (const editor of ["answer", "reply"]) test(`Escape releases the narrow-board ${editor} workspace so fleet navigation works immediately`, async () => {
   const controller = new SessionsController({ version: 1, sessions: [structuredClone(session), { ...session, id: "other", piSessionId: "pi-other" }] });
   const view = new SessionsView(controller, () => {}, { terminalRows: () => 24, interactionTarget, initialViewState: { grouping: "stage" },
-    loadInteractionState: async () => ({ answerChannel: "rpiv-events", questionProtocol: true, pending: [request], messageDelivery: "idle" }),
+    loadInteractionState: async () => ({ answerChannel: "rpiv-events", questionProtocol: true, pending: editor === "answer" ? [request] : [], messageDelivery: "idle" }),
     submitAnswer: async () => { assert.fail("Escape must not answer"); }, sendMessage: async () => { assert.fail("Escape must not reply"); },
   });
   view.render(60); await view.refreshInteraction(); view.handleInput(editor === "answer" ? "\t" : "p"); view.render(60); view.handleInput("\x1b");

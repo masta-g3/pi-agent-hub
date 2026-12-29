@@ -1144,6 +1144,14 @@ export class SessionsView implements Component {
     this.setCardPanel(target, renderQuestionPanel(this.inlineQuestion, this.lastWidth, this.theme), this.questionPanelInput);
   }
 
+  /** Reply, or the typed answer while a question is open: the agent waits inside it, so a message would arrive only after the answer. */
+  private replyOrAnswer(): void {
+    const state = this.interaction.state;
+    if (!state?.questionProtocol || !state.pending.length || !this.actions.submitAnswer || answerUnavailableReason(state)) { this.startReply(); return; }
+    this.openQuestion();
+    if (this.cardPanel?.handleInput === this.questionPanelInput && !this.inlineQuestion?.custom) this.handleQuestion("t");
+  }
+
   private handleQuestion(data: string): void {
     const dialog = this.inlineQuestion;
     if (!dialog) return;
@@ -1664,7 +1672,7 @@ export class SessionsView implements Component {
         case "focus-follow": this.focusFollow(command.targetSessionId!); return;
         case "open": this.attachSelected(); return;
         case "restart": this.restartSelected(); return;
-        case "send": this.startReply(); return;
+        case "send": this.replyOrAnswer(); return;
         case "next-skill": this.sendNextSkill(); return;
         case "rename": this.openDialog((ctx) => openFormDialog(ctx, "renameSession")); return;
         case "sync-name": this.syncPiNameSelected(); return;

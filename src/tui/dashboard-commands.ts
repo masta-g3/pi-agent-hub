@@ -445,9 +445,9 @@ export function selectWorkspaceCommands(
       .filter((command) => command.group === "actions" && command.targetSessionId === session.id && command.enabled)
       .map((command) => [command.action, command]),
   );
-  if (actionsByName.has("answer") && !actionNames.includes("answer")) actionNames = ["answer", "open", ...actionNames.filter(name => name !== "open")];
+  if (actionsByName.has("answer") && !actionNames.includes("answer")) actionNames = ["answer", "open", ...actionNames.filter(name => name !== "open" && name !== "send")];
   if (attention?.kind === "question" && actionsByName.has("answer")) {
-    actionNames = ["answer", "send", "open", "mark-read", "later"];
+    actionNames = ["answer", "open", "mark-read", "later"];
     guidance = undefined;
     guidanceAction = undefined;
   }

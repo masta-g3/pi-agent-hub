@@ -75,8 +75,8 @@ test("nothing typed keeps nothing: a choice alone, blank text and an untouched s
   const hub = setup({ sessions: [row("s", { context: { version: 1, updatedAt: 1, attention: { kind: "ready", requestId: "r", text: "Done", reply: "Go on" } } })] });
   await hub.poll();
   hub.view.handleInput(TAB); hub.view.handleInput("2"); hub.view.handleInput("t"); type(hub.view, "   "); hub.view.handleInput(ESC); hub.view.handleInput(ESC);
+  hub.live.pending = []; await hub.poll();
   hub.view.handleInput("p"); assert.match(hub.text(), /Go on/); hub.view.handleInput(ESC);
-  hub.live.pending = [];
   hub.session().interaction = { version: 1, instanceId: "two" };
   assert.doesNotMatch(await hub.poll(), /KEPT/);
 });
@@ -96,10 +96,11 @@ test("a second question starts empty, and the first one's text is not lost to it
 
 test("a reload, another conversation and a stop keep answers and replies, and never bring them back into an editor", async () => {
   for (const change of [{ interaction: { version: 1 as const, instanceId: "two" } }, { piSessionId: "pi-new" }, { status: "stopped" as const }]) {
-    const hub = setup();
+    const hub = setup({ pending: [] });
+    await hub.poll(); hub.view.handleInput("p"); type(hub.view, "my reply"); hub.view.handleInput(ESC);
+    hub.live.pending = [ask("call")];
     await typed(hub, "my answer", "");
     hub.view.handleInput(ESC); hub.view.handleInput(ESC);
-    hub.view.handleInput("p"); type(hub.view, "my reply"); hub.view.handleInput(ESC);
     Object.assign(hub.session(), change);
     hub.live.pending = [ask("call")];
     const shown = await hub.poll();
@@ -109,6 +110,7 @@ test("a reload, another conversation and a stop keep answers and replies, and ne
     hub.view.handleInput(TAB); hub.view.handleInput("t");
     assert.doesNotMatch(/Type something\.[^]*/.exec(hub.text())![0], /my answer/);
     hub.view.handleInput(ESC); hub.view.handleInput(ESC);
+    hub.live.pending = []; await hub.poll();
     hub.view.handleInput("p");
     assert.doesNotMatch(/REPLY[^]*/.exec(hub.text())![0], /my reply/);
     assert.deepEqual([hub.answered, hub.sent], [[], []]);
@@ -117,7 +119,7 @@ test("a reload, another conversation and a stop keep answers and replies, and ne
 
 test("a key that arrives as Pi changes never acts on the fleet", async () => {
   for (const key of ["q", "R", "d", ENTER]) for (const open of ["answer", "reply"]) {
-    const hub = setup();
+    const hub = setup(open === "reply" ? { pending: [] } : {});
     if (open === "answer") await typed(hub, "my words", ""); else { await hub.poll(); hub.view.handleInput("p"); type(hub.view, "my words"); }
     hub.text();
     hub.session().piSessionId = "pi-new";
@@ -140,7 +142,7 @@ test("a key meant for a panel that closed by itself is dropped until its end was
     "reply sent": async (hub) => { await hub.poll(); hub.view.handleInput("p"); type(hub.view, "my words"); hub.view.handleInput(ENTER); hub.text(); await tick(); },
   };
   for (const [name, close] of Object.entries(closings)) {
-    const hub = setup(name === "answer refused" ? { answer: async () => { throw new Error("Question answered elsewhere"); } } : {});
+    const hub = setup(name === "answer refused" ? { answer: async () => { throw new Error("Question answered elsewhere"); } } : name === "reply sent" ? { pending: [] } : {});
     await close(hub);
     for (const key of ["q", "q", ENTER, "R"]) assert.doesNotThrow(() => hub.view.handleInput(key), name);
     assert.doesNotMatch(hub.text(), /Rename/, name);
@@ -150,7 +152,7 @@ test("a key meant for a panel that closed by itself is dropped until its end was
 
 test("a panel the user closed takes no further key", async () => {
   for (const open of ["answer", "reply"]) {
-    const hub = setup();
+    const hub = setup(open === "reply" ? { pending: [] } : {});
     await hub.poll(); hub.view.handleInput(open === "answer" ? TAB : "p"); hub.text();
     hub.view.handleInput(ESC);
     reachesFleet(hub);
@@ -205,8 +207,9 @@ test("Clear drops only this session's kept text, and a silent bridge neither sho
 });
 
 test("Put in reply joins the text to the reply in hand, sends nothing by itself, and Enter sends it once", async () => {
-  const hub = setup();
+  const hub = setup({ pending: [] });
   await hub.poll(); hub.view.handleInput("p"); type(hub.view, "and more"); hub.view.handleInput(ESC);
+  hub.live.pending = [ask("call")];
   await typed(hub);
   hub.live.pending = [];
   await hub.poll();
@@ -271,7 +274,7 @@ test("long kept text folds, C opens it, and the short strip, Backlog and a pin s
 });
 
 test("Ctrl+U in the reply box clears for good", async () => {
-  const hub = setup();
+  const hub = setup({ pending: [] });
   await hub.poll(); hub.view.handleInput("p"); type(hub.view, "gone"); hub.view.handleInput(CTRL_U); hub.view.handleInput(ESC);
   hub.session().piSessionId = "pi-new";
   assert.doesNotMatch(await hub.poll(), /KEPT|gone/);
