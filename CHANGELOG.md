@@ -6,6 +6,8 @@ Release notes for `pi-agent-hub` npm and GitHub releases.
 
 Use this section while developing. Move entries into a versioned section before publishing.
 
+- Web: the New session choices all have one height. A long path shortens from its start, so its folder name stays in view.
+
 ## 2.0.0 - 2026-12-30
 
 Hub now has a web app, and both it and the dashboard bring you the agents that need you.

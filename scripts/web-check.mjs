@@ -3334,7 +3334,25 @@ check("New session: a long list filters, keeps its scroll and focus on a choice,
   await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
   await page.getByRole("checkbox", { name: "New worktree" }).check();
   await page.getByRole("button", { name: "Save as favorite…" }).click();
-  assert.deepEqual(await sheet(page).evaluate((el) => [el, ...el.querySelectorAll("*")].filter((item) => item.clientWidth && item.scrollWidth > item.clientWidth + 1 && !["INPUT"].includes(item.tagName) && !item.classList.contains("chip-label")).map((item) => item.className)), [], "no sideways scroll");
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/rows-200.png` });
+  assert.deepEqual(await sheet(page).evaluate((el) => [el, ...el.querySelectorAll("*")].filter((item) => item.clientWidth && item.scrollWidth > item.clientWidth + 1 && !["INPUT"].includes(item.tagName) && !item.matches(".chip-label, .repos .option > span > span")).map((item) => item.className)), [], "no sideways scroll");
+});
+
+check("New session: every choice is one line, a long path loses its start, and a missing folder says why in full", async (page) => {
+  const repos = ["/Users/me/Code/wf", "/Users/me/Code/agents/pi-tmux-subagents", "/Users/me/Code/agents/pi-session-summary", "/Users/me/Code/agents/gone"];
+  await newForm(page, { repos, missing: [repos[3]], favorites: FORM.favorites.slice(0, 1) });
+  const rows = page.locator(".repos .option:not(.gone)");
+  for (const width of [340, 390, 575, 1280]) {
+    await page.setViewportSize({ width, height: 844 });
+    assert.equal(new Set(await rows.evaluateAll((all) => all.map((row) => Math.round(row.getBoundingClientRect().height)))).size, 1, `one height at ${width}`);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  const path = rows.filter({ hasText: "pi-tmux-subagents" }).locator(".path");
+  assert.equal(await path.getAttribute("title"), repos[1]);
+  assert.ok(await path.evaluate((el) => el.scrollWidth > el.clientWidth && el.firstChild.getBoundingClientRect().right <= el.getBoundingClientRect().right + 1), "the end of the path shows");
+  if (process.env.SHOTS) for (const width of [390, 575]) { await page.setViewportSize({ width, height: 844 }); await page.screenshot({ path: `${process.env.SHOTS}/rows-${width}.png` }); }
+  const reason = page.locator(".repos .option.gone .path");
+  assert.ok(await reason.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), "the reason is not cut");
 });
 
 check("the band shows the tightest quota and it opens Usage, whose Limits list every window", async (page) => {

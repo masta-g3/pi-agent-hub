@@ -8596,9 +8596,9 @@ async function openNewSession() {
   // The choices: favorites and recent repositories, or, while adding, every offered repository as a checkbox.
   const filter = field("Filter repositories", { placeholder: "Filter", spellcheck: false, oninput: () => drawList() });
   const list = h("div", { class: "repos" });
-  const row = (type, { title, detail, path, checked, disabled, onchange }) => h("label", { class: `option${disabled ? " off" : ""}` },
+  const row = (type, { title, detail, path, checked, disabled, gone, onchange }) => h("label", { class: `option${disabled ? " off" : ""}${gone ? " gone" : ""}` },
     h("input", { type, name: type === "radio" ? "repo" : undefined, checked, disabled, onchange }),
-    h("span", {}, h("span", { class: "option-label" }, title), h("span", { class: path ? "path muted" : "muted" }, detail)));
+    h("span", {}, h("span", { class: "option-label" }, title), path ? h("span", { class: "path muted", title: detail }, h("bdi", { dir: "ltr" }, detail)) : h("span", { class: "muted" }, detail)));
   // Tapped rather than walked through with the arrows: the list folds to the choice, so what follows it is in view.
   let tapped = false;
   list.addEventListener("pointerdown", () => { tapped = true; });
@@ -8624,7 +8624,7 @@ async function openNewSession() {
       const main = form.cwds[0] === cwd;
       return row(form.adding ? "checkbox" : "radio", {
         title: baseName(cwd), detail: missing.has(cwd) ? `Folder not available: ${cwd}` : cwd, path: true,
-        checked: form.adding ? form.cwds.includes(cwd) : main && !form.favorite, disabled: missing.has(cwd) || (form.adding && main),
+        checked: form.adding ? form.cwds.includes(cwd) : main && !form.favorite, disabled: missing.has(cwd) || (form.adding && main), gone: missing.has(cwd),
         onchange: () => form.adding ? toggle(cwd) : chosenRow(() => pickMain(cwd)),
       });
     };
@@ -8635,7 +8635,7 @@ async function openNewSession() {
       favorites.length && h("p", { class: "label" }, "Favorites"),
       ...favorites.map((favorite) => {
         const gone = favorite.cwds.filter((cwd) => missing.has(cwd));
-        return row("radio", { title: favorite.name, checked: form.favorite?.id === favorite.id, disabled: gone.length > 0,
+        return row("radio", { title: favorite.name, checked: form.favorite?.id === favorite.id, disabled: gone.length > 0, gone: gone.length > 0,
           detail: gone.length ? `Folder not available: ${gone.join(", ")}` : favorite.cwds.length === 1 ? label(favorite.cwds[0]) : plural(favorite.cwds.length, "repository"),
           onchange: () => chosenRow(() => pick([...favorite.cwds], favorite)) });
       }),
