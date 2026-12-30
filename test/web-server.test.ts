@@ -1218,7 +1218,7 @@ async function evidenceToken(h: Harness, label: string): Promise<string> {
 test("site redirects only to the exact visible handoff, without a read, stamp or referrer", async () => {
   const url = "https://www.mg3.dev/records?q=Tainy#asks";
   await withServer(async (h) => {
-    const token = await evidenceToken(h, "Open site");
+    const token = await evidenceToken(h, "Open www.mg3.dev");
     const path = `/api/sessions/ask/site?token=${token}`;
     const site = (suffix = path) => fetch(h.base + suffix, { redirect: "manual" });
     const ok = await site();

@@ -1271,9 +1271,9 @@ check("handoff evidence: real separate tab from passive split, phone and chat; s
   await assertSoon(async () => assert.deepEqual(await filled(page), ["Conversation"]));
   await launch(() => page.keyboard.press("V"));
   await page.keyboard.press(":");
-  await palItem(page, /Open site/u).waitFor();
+  await palItem(page, new RegExp(`Open ${host}`, "u")).waitFor();
   assert.equal(await palItem(page, /Mark read/u).count(), 0, "passive preview does not expose writes");
-  await launch(() => palItem(page, /Open site/u).click());
+  await launch(() => palItem(page, new RegExp(`Open ${host}`, "u")).click());
   assert.equal(await hashOf(page), "");
   await rowOf(page, "Price Engine Workflow").click();
   await page.setViewportSize(VIEWPORT);
@@ -1281,17 +1281,17 @@ check("handoff evidence: real separate tab from passive split, phone and chat; s
   if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, "site-390.png") });
   await launch(() => button.click());
   await page.keyboard.press(":");
-  await launch(() => palItem(page, /Open site/u).click());
+  await launch(() => palItem(page, new RegExp(`Open ${host}`, "u")).click());
   assert.deepEqual([...world.opens, ...world.calls], []);
   await open(page, "/#/s/a");
   await page.locator(".block .path", { hasText: site }).waitFor();
   await launch(() => button.click());
   await page.keyboard.press(":");
-  await palItem(page, /Open site/u).waitFor();
+  await palItem(page, new RegExp(`Open ${host}`, "u")).waitFor();
   const unsafe = "https://user:secret@localhost/records";
   change(() => { world.sessions = [handoffSession(unsafe)]; });
   await page.locator(".block .path", { hasText: unsafe }).waitFor();
-  await palItem(page, /Open site/u).waitFor({ state: "detached" });
+  await palItem(page, new RegExp(`Open ${host}`, "u")).waitFor({ state: "detached" });
   await page.keyboard.press("Escape");
   assert.equal(await page.locator(".ev a").count(), 0);
   await page.getByRole("button", { name: `Copy ${unsafe}` }).waitFor();
@@ -9464,6 +9464,32 @@ check("a running subagent's question shows in its row, and on its parent while f
     await page.waitForFunction(() => !document.querySelector(".micro .glyph.request"));
     assert.notEqual(await row.locator(".micro-text").textContent(), "Auth \u00b7 Which provider?");
     await press(page, fold);
+  }
+});
+
+check("a parent's page shows a running subagent's question first, in place of its task", async (page) => {
+  const kid = (id, over = {}) => session(id, { kind: "subagent", parentId: "a", status: "running", agentName: id, taskPreview: `Task of ${id}`, createdAt: Number(id.replace(/\D/gu, "")), piSessionId: undefined, interaction: undefined, ...over });
+  const asks = { statusEvidence: { observedAt: 10, reason: "heartbeat-active", tmux: { state: "present" }, heartbeat: { freshness: "fresh", state: "running", updatedAt: 10, stateSince: 1 }, acknowledgement: { state: "not-applicable" }, workflow: { source: "absent" } },
+    question: { requestId: "rq", kind: "question", text: "Which cart should I read?" } };
+  const rows = (extra) => [session("a", { title: "Parent", status: "running" }), kid("k1"), kid("k2"), kid("k3", extra)];
+  for (const [width, height] of [[390, 844], [1200, 900]]) {
+    await page.setViewportSize({ width, height });
+    reset(rows(asks));
+    await open(page, "/#/preview/a");
+    const field = factOf(page, "Subagents");
+    const lines = async () => (await field.locator(".fact-helper").allInnerTexts()).map((text) => text.replace(/\s+/gu, " ").trim());
+    await field.waitFor();
+    assert.deepEqual(await lines(), [`k3 ${nerd.requestQuestion} Which cart should I read?`, "k1 Task of k1"]);
+    if (process.env.SHOTS) { await hubFonts(page); await page.screenshot({ path: join(process.env.SHOTS, `parent-question-${width}.png`) }); }
+    change(() => { world.sessions = rows({}); });
+    await assertSoon(async () => assert.deepEqual(await lines(), ["k1 Task of k1", "k2 Task of k2"]));
+    reset(rows(asks));
+    await open(page, "/#/s/a");
+    await page.getByRole("button", { name: "3 running subagents" }).click();
+    const row = subs(page).locator(".sub-row", { hasText: "k3" });
+    assert.match(await row.locator(".sub-task").innerText(), /Which cart should I read\?$/u);
+    assert.equal(await row.locator(".sub-task").count(), 1);
+    await page.keyboard.press("Escape");
   }
 });
 

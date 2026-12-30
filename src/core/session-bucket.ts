@@ -13,6 +13,11 @@ export function sessionSection(session: ManagedSession): SessionSection {
   return session.bucket ?? "active";
 }
 
+/** The sessions "restart all" restarts. */
+export function restartAllTargets<T extends ManagedSession>(sessions: readonly T[]): T[] {
+  return sessions.filter((session) => session.kind !== "subagent" && sessionSection(session) === "active");
+}
+
 export function sectionRank(session: ManagedSession): number {
   switch (sessionSection(session)) {
     case "active": return 0;

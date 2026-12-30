@@ -7,6 +7,7 @@ import { footerHits } from "../src/tui/dialog-mouse.js";
 import type { ManagedSession } from "../src/core/types.js";
 import type { SessionsViewActions } from "../src/tui/dialog.js";
 import { managedSession } from "./helpers.js";
+import { viewOf } from "./tui-helpers.js";
 
 const session = (id: string, title: string) => managedSession(id, { title, cwd: `/tmp/${title}` });
 
@@ -135,6 +136,25 @@ test("archive and restart choice rows send their keys", () => {
   dashboard.instance.handleInput("r");
   dashboard.click("Restart selected");
   assert.deepEqual(events, ["archive:api:done", "restart:api"]);
+});
+
+test("Restart warns in a line only when it stops work, and its keys still act after the status changes", () => {
+  const events: string[] = [];
+  const actions = { restart: (id: string) => { events.push(id); } };
+  const dialog = (sessions: ManagedSession[]) => { const { view, controller } = viewOf(sessions, actions); view.render(100); view.handleInput("r"); return { view, controller, text: () => stripAnsi(view.render(100).join("\n")) }; };
+  const rest = dialog([managedSession("a", { status: "idle" })]);
+  assert.match(rest.text(), /a restarts every Active session\./);
+  assert.doesNotMatch(rest.text(), /working/i);
+  const other = dialog([managedSession("a", { status: "idle" }), managedSession("b", { status: "running" }), managedSession("s", { status: "running", kind: "subagent", parentId: "a" }), managedSession("z", { status: "running", bucket: "backlog" })]);
+  assert.doesNotMatch(other.text(), /Working now/);
+  assert.match(other.text(), /a restarts every Active session \(1 working\)\./);
+  const live = dialog([managedSession("a", { status: "running" })]);
+  assert.match(live.text(), /Working now: r and n stop its turn\./);
+  assert.match(live.text(), /\(1 working\)/);
+  live.controller.snapshot().registry.sessions[0]!.status = "idle";
+  assert.doesNotMatch(live.text(), /working/i);
+  live.view.handleInput("r");
+  assert.deepEqual(events, ["a"]);
 });
 
 test("delete choices stay keyboard-only while Esc is tappable", () => {

@@ -497,6 +497,138 @@ test("Conversation polls send the held newest page's token, keep the view on unc
   view.disposeInteraction();
 });
 
+/** `count` turns from `from`: a prompt `u<n>` and an answer of three lines. */
+const turns = (from: number, count: number, size = 0) => Array.from({ length: count }, (_, index) => from + index).flatMap((n) => [
+  { id: `u${n}`, role: "user" as const, text: `Prompt ${n}` },
+  { id: `p${n}`, role: "assistant" as const, text: `Answer ${n}\n\nline\n\nline${"x".repeat(size)}` },
+]);
+const topOf = (reader: ConversationReader, height = 8) => stripAnsi(reader.render(60, height)[1]!).trim();
+
+test("a jump puts your previous or next prompt at the top, also the last ones, and stays there as messages arrive", () => {
+  const reader = new ConversationReader();
+  reader.accept({ branchId: "b", revision: "1", items: turns(1, 4) });
+  reader.render(60, 8);
+  assert.equal(reader.jumpPrompt(1), false, "nothing comes after the live end");
+  assert.equal(reader.following, true);
+  for (const n of [4, 3, 2, 1]) { assert.equal(reader.jumpPrompt(-1), true); assert.equal(topOf(reader), `Prompt ${n}`); }
+  assert.equal(reader.jumpPrompt(-1), false);
+  for (const n of [2, 3, 4]) { assert.equal(reader.jumpPrompt(1), true); assert.equal(topOf(reader), `Prompt ${n}`); }
+  assert.equal(reader.jumpPrompt(1), false);
+  reader.accept({ branchId: "b", revision: "2", items: [...turns(1, 4), { id: "late", role: "assistant", text: "Late" }] });
+  assert.equal(topOf(reader), "Prompt 4"); assert.equal(reader.newMessages, true);
+  // From the middle of an answer, back is the prompt it answers.
+  reader.jumpPrompt(-1); reader.render(60, 8); reader.scroll(3); reader.render(60, 8);
+  assert.equal(reader.jumpPrompt(-1), true); assert.equal(topOf(reader), "Prompt 3");
+});
+
+test("an older page read for a jump keeps its prompt when the reader is full", () => {
+  const reader = new ConversationReader();
+  reader.accept({ branchId: "b", revision: "1", items: turns(10, 4, 250 * 1024), before: "u10" });
+  reader.render(60, 8); reader.home(); reader.render(60, 8);
+  assert.equal(reader.jumpPrompt(-1), false);
+  assert.equal(reader.acceptPrompts({ branchId: "b", revision: "1", items: turns(8, 2, 250 * 1024), before: "u8" }), true);
+  assert.equal(topOf(reader), "Prompt 9");
+  assert.equal(reader.revision, undefined, "newer turns went, so the end is read again");
+  assert.equal(reader.acceptPrompts({ branchId: "b", revision: "1", items: [{ id: "only", role: "assistant", text: "No prompt here" }] }), false);
+  assert.equal(reader.acceptPrompts({ branchId: "other", revision: "1", items: turns(1, 1) }), false);
+  assert.equal(reader.branchId, "b");
+});
+
+test("K and J in Conversation walk your prompts, read older pages until one has a prompt, and end at the newest message", async () => {
+  const pages: ConversationPage[] = [
+    { branchId: "b", revision: "1", items: turns(5, 2), before: "c1" },
+    { branchId: "b", revision: "1", items: [{ id: "n1", role: "assistant", text: "A long stretch of work" }], before: "c2" },
+    { branchId: "b", revision: "1", items: turns(3, 2) },
+  ];
+  const reads: unknown[] = [];
+  const quits: string[] = [];
+  let now = 0;
+  let gate: Promise<void> | undefined;
+  const controller = new SessionsController({ version: 1, sessions: [liveSession("a"), liveSession("z")] });
+  controller.selectSession("a");
+  const view = new SessionsView(controller, () => { quits.push("quit"); }, {
+    interactionTarget, loadInteractionState: async () => ({ questionProtocol: false, pending: [], messageDelivery: "idle" }), terminalRows: () => 34, now: () => now,
+    loadConversation: async (_target, read) => { reads.push(read); if (read && "before" in read) await gate; return read && "before" in read ? pages[read.before === "c1" ? 1 : 2]! : pages[0]!; },
+    sidePaneState: () => ({ slots: [], capacity: 2, constrained: false, splitPercent: 50 }), sendMessage: () => {},
+  });
+  const shown = () => stripAnsi(view.render(120).join("\n"));
+  const top = () => /CONVERSATION[^\n]*\n[^\n]*\n([^\n]*)/u.exec(shown())?.[1]?.trim();
+  const press = async (key: string) => { now += 30; view.handleInput(key); await tick(); await tick(); await tick(); shown(); };
+  view.render(120); view.handleInput("c"); await tick();
+  assert.match(shown(), /K\/J Your prompts/);
+  now += 1000;
+  // Held down: each repeat steps, and none reads as typing.
+  await press("K"); assert.equal(top(), "Prompt 6");
+  await press("K"); assert.equal(top(), "Prompt 5");
+  await press("K"); assert.equal(top(), "Prompt 4");
+  assert.deepEqual(reads.slice(1).map((read) => (read as { before?: string }).before), ["c1", "c2"]);
+  assert.doesNotMatch(shown(), /keys ignored/);
+  await press("K"); assert.equal(top(), "Prompt 3");
+  await press("K"); assert.match(shown(), /First prompt/); assert.equal(top(), "Prompt 3");
+  now += 1000; for (const n of [4, 5, 6]) { await press("J"); assert.equal(top(), `Prompt ${n}`); }
+  await press("J"); assert.match(shown(), /line/); assert.notEqual(top(), "Prompt 6");
+  // With the keyboard in the list they do nothing.
+  now += 1000; view.handleInput("\x1b"); const list = shown(); await press("K"); assert.equal(shown(), list);
+  assert.deepEqual(quits, []);
+  view.disposeInteraction();
+});
+
+test("K pressed again while an older page is on its way asks for no other page once it arrives", async () => {
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => { open = resolve; });
+  let now = 0;
+  const reads: unknown[] = [];
+  const controller = new SessionsController({ version: 1, sessions: [liveSession("a")] });
+  controller.selectSession("a");
+  const view = new SessionsView(controller, () => {}, {
+    interactionTarget, loadInteractionState: async () => ({ questionProtocol: false, pending: [] }), terminalRows: () => 34, now: () => now,
+    loadConversation: async (_target, read) => {
+      reads.push(read);
+      if (read && "before" in read) { await gate; return { branchId: "b", revision: "1", items: turns(1, 2) }; }
+      return { branchId: "b", revision: "1", items: turns(3, 1), before: "c" };
+    },
+  });
+  view.render(120); view.handleInput("c"); await tick(); view.render(120);
+  for (let press = 0; press < 3; press++) { now += 1000; view.handleInput("K"); await tick(); view.render(120); }
+  open(); await tick(); await tick();
+  assert.match(stripAnsi(view.render(120).join("\n")), /Prompt 2/);
+  now += 2000; await view.refreshInteraction();
+  assert.equal(reads.filter((read) => read && "before" in (read as object)).length, 1);
+  view.disposeInteraction();
+});
+
+test("a page that arrives after you left the session, or moved on, never takes you to a prompt", async () => {
+  for (const leave of ["session", "scroll"]) {
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    const controller = new SessionsController({ version: 1, sessions: [liveSession("a"), liveSession("z")] });
+    controller.selectSession("a");
+    const view = new SessionsView(controller, () => {}, {
+      interactionTarget, loadInteractionState: async () => ({ questionProtocol: false, pending: [] }), terminalRows: () => 34, now: () => 0,
+      loadConversation: async (target, read) => {
+        if (read && "before" in read) { await gate; return { branchId: "b", revision: "1", items: turns(1, 2) }; }
+        return target.managedId === "a" ? { branchId: "b", revision: "1", items: [{ id: "p", role: "assistant", text: "Tail\n\n".repeat(40) }], before: "c" } : { branchId: "z", revision: "1", items: turns(9, 1) };
+      },
+    });
+    view.render(120); view.handleInput("c"); await tick(); view.render(120);
+    view.handleInput("K"); await tick();
+    if (leave === "session") { controller.selectSession("z"); view.render(120); await view.refreshInteraction(); } else { view.handleInput("\x1b[B"); }
+    open(); await tick(); await tick();
+    const shown = stripAnsi(view.render(120).join("\n"));
+    assert.doesNotMatch(shown, /Prompt [12]/, leave);
+    if (leave === "session") assert.match(shown, /Prompt 9/);
+    view.disposeInteraction();
+  }
+});
+
+test("a configured shortcut keeps K or J, and Conversation names only free keys", () => {
+  const commands = (keys: string[]) => buildDashboardCommands({ sessions: [], conversation: true, conversationFocused: true, configuredShortcuts: keys.map((key) => ({ key, send: "/x" })) }).filter(({ id }) => id.endsWith("-prompt"));
+  assert.deepEqual(commands([]).map(({ displayKey, bindings, enabled }) => [displayKey, bindings.length, enabled]), [["K", 1, true], ["J", 1, true]]);
+  assert.deepEqual(commands(["K"]).map(({ displayKey, bindings, enabled }) => [displayKey, bindings.length, enabled]), [[undefined, 0, true], ["J", 1, true]]);
+  assert.deepEqual(buildDashboardCommands({ sessions: [], conversation: true }).filter(({ id }) => id.endsWith("-prompt")).map(({ bindings }) => bindings.length), [0, 0]);
+  assert.deepEqual(validateDashboardShortcuts([{ key: "K", send: "/x" }]).length, 1);
+});
+
 test("the reader drops its token when it evicts the newest items, so the next poll reads a page", () => {
   const reader = new ConversationReader();
   const big = (id: string) => ({ id, role: "assistant" as const, text: "x".repeat(300 * 1024) });

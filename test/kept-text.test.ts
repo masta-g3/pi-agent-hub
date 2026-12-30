@@ -215,11 +215,11 @@ test("Put in reply joins the text to the reply in hand, sends nothing by itself,
   await hub.poll();
   hub.action("Put kept text in reply");
   const shown = hub.text(160);
-  assert.match(shown, /Use the second CDN ask Ana first and more|Use the second CDN ask Ana first█? ?and more/);
+  assert.match(shown, /Use the second CDN\s*\n[^\n]*ask Ana first\s*\n[^\n]*and more█/);
   assert.doesNotMatch(shown, /KEPT/);
   assert.deepEqual(hub.sent, []);
   hub.view.handleInput(ENTER); await tick();
-  assert.deepEqual(hub.sent.map(({ text }) => text), ["Use the second CDN ask Ana first and more"]);
+  assert.deepEqual(hub.sent.map(({ text }) => text), ["Use the second CDN\nask Ana first\nand more"]);
 });
 
 test("Put in reply is refused while a reply is being sent, and the text stays", async () => {

@@ -237,6 +237,40 @@ export class ConversationReader implements Transcript {
     this.following = false;
     this.anchorAt(this.lines[this.top]!);
   }
+  /**
+   * Goes to your previous or next prompt from the first row on screen, or from the newest one at the live end. False
+   * when no loaded one is that way.
+   */
+  jumpPrompt(delta: 1 | -1): boolean {
+    if (this.following && delta > 0) return false;
+    const prompts = new Set(this.items.filter((item) => item.role === "user").map((item) => item.id));
+    const rows = this.lines.flatMap((line, row) => line.offset === 0 && prompts.has(line.id) ? [{ row, id: line.id }] : []);
+    const next = delta > 0 ? rows.find(({ row }) => row > this.top) : this.following ? rows.at(-1) : rows.filter(({ row }) => row < this.top).at(-1);
+    if (!next) return false;
+    this.showPrompt(next.id);
+    this.top = next.row;
+    return true;
+  }
+  /** Puts a prompt's first row at the top, also near the end, where scrolling stops at the last full screen. */
+  private showPrompt(id: string): void {
+    this.following = false;
+    this.revealId = undefined;
+    this.anchor = { id, offset: 0, item: id };
+  }
+  /** Takes an older page a jump back asked for, and goes to its newest prompt; false when it holds none. */
+  acceptPrompts(page: ConversationPage): boolean {
+    const first = this.items[0];
+    // The page is read for its prompt: what goes to make room for it is newer than the first item, never the page.
+    if (first && this.branchId === page.branchId) {
+      this.following = false;
+      this.anchor = { id: first.id, offset: 0, item: first.id, ...(first.interim ? { run: first.id } : {}) };
+    }
+    this.accept(page, true);
+    const older = this.items.slice(0, first ? this.items.findIndex((item) => item.id === first.id) : undefined);
+    const prompt = older.filter((item) => item.role === "user").at(-1);
+    if (prompt) this.showPrompt(prompt.id);
+    return Boolean(prompt);
+  }
   /** Opens or closes the marked turn or call, or the one drawn at `row`. */
   toggle(row?: number): boolean {
     const target = row === undefined ? this.targets().find((each) => each === this.mark) : this.shown[row]?.target;

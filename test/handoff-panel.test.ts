@@ -144,7 +144,7 @@ test("Open site displays the destination, only launches explicitly and leaves a 
     throw new Error("private opener output");
   }, copy: text => copied.push(text) });
   const card = render();
-  assert.match(card, /V +Open site/);
+  assert.match(card, /V +Open www\.mg3\.dev/);
   assert.ok(card.includes(url));
   assert.deepEqual(opened, []);
   view.handleInput("V");
@@ -232,9 +232,9 @@ test("stale site clicks, keys and changes during refresh cannot open a replaceme
     const lines = render().split("\n");
     if (path === "palette") for (const key of ":open site") view.handleInput(key);
     if (path !== "refresh") attention.artifact = "https://example.org/two";
-    const row = lines.findIndex(line => line.includes("V Open site"));
+    const row = lines.findIndex(line => line.includes("V Open example.org"));
     assert.ok(row >= 0);
-    view.handleInput(path === "palette" ? "\r" : path === "click" ? `\x1b[<0;${lines[row]!.indexOf("Open site") + 1};${row + 1}M` : "V");
+    view.handleInput(path === "palette" ? "\r" : path === "click" ? `\x1b[<0;${lines[row]!.indexOf("Open example.org") + 1};${row + 1}M` : "V");
     await setImmediate();
     assert.deepEqual(opened, []);
   }
@@ -273,7 +273,7 @@ test("synthetic targets, children, dismissed requests and invalid destinations h
       view.handleInput("j");
       assert.equal(view.selectedSessionTarget, session.id);
     }
-    assert.doesNotMatch(render(), /V +(Review diff|Open site)/);
+    assert.doesNotMatch(render(), /V +(Review diff|Open )/);
     view.handleInput("V");
     await setImmediate();
     assert.deepEqual(calls, []);

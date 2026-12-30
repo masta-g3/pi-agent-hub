@@ -5,7 +5,7 @@ import type { DashboardShortcut } from "../core/dashboard-shortcuts.js";
 import { createSessionTreeIndex, matchesFilter } from "../core/session-tree.js";
 import { sessionClosure } from "../core/session-bucket.js";
 import { effectiveSnooze, isUnread, outstandingAttention, visibleAttention } from "../core/unread.js";
-import { declaredRun, handoffEvidence } from "../core/row-lead.js";
+import { declaredRun, evidenceAction, handoffEvidence } from "../core/row-lead.js";
 import { parseDashboardFilter } from "../core/dashboard-filter.js";
 import { nextSkill } from "../core/skill-reply.js";
 import { historicalForks, historicalForkSource } from "../core/registry.js";
@@ -98,6 +98,8 @@ export interface DashboardCommandInput {
   selectedId?: string;
   interactionState?: SessionInteractionState;
   conversation?: boolean;
+  /** Conversation has the keyboard, so its own keys act. */
+  conversationFocused?: boolean;
   /** The selected session has an unsent message edit, which stays reachable whatever its state. */
   heldForkEdit?: boolean;
   /** Set while the selected session keeps typed text; names exactly that text, so a stale command never acts on another. */
@@ -584,10 +586,8 @@ function actionCommand(spec: ActionSpec, session: RuntimeSession, input: Dashboa
       ? "Open in Pi"
     : spec.name === "restore" && closed
       ? "Reopen"
-    : spec.name === "evidence" && evidence?.kind === "file"
-      ? "Review diff"
-    : spec.name === "evidence" && evidence?.kind === "site"
-      ? "Open site"
+    : evidence
+      ? evidenceAction(evidence, visibleAttention(session)?.artifact ?? "")
     : spec.name === "next-skill" && availability.enabled
       ? `Next: /${nextSkill(session.workflow, input.interactionState?.skills ?? [])}`
     : spec.name === "pin" && isPinned
@@ -628,7 +628,7 @@ function actionCommand(spec: ActionSpec, session: RuntimeSession, input: Dashboa
     action: spec.name,
     enabled: availability.enabled,
     disabledReason: availability.reason,
-    searchText: `${keys.join(" ")} ${label} ${hint}`,
+    searchText: `${keys.join(" ")} ${label} ${hint}${evidence?.kind === "site" ? " open site" : ""}`,
   });
 }
 
@@ -737,6 +737,7 @@ function viewCommands(input: DashboardCommandInput): DashboardCommand[] {
       searchText: "v fleet group grouping status repo repository view",
     }),
     ...laneCommands(input),
+    ...promptCommands(input),
     makeCommand({
       id: "view:backlog",
       group: "views",
@@ -876,6 +877,26 @@ function laneCommands(input: DashboardCommandInput): DashboardCommand[] {
       enabled: input.grouping === "stage",
       disabledReason: "open the workflow board first",
       searchText: `${free ? key : ""} ${side} lane column step workflow board`,
+    });
+  });
+}
+
+/** Conversation-only keys, free for a configured shortcut as the lane keys are. */
+const PROMPT_KEYS = { previous: "K", next: "J" } as const;
+
+function promptCommands(input: DashboardCommandInput): DashboardCommand[] {
+  return (["previous", "next"] as const).map((side) => {
+    const key = PROMPT_KEYS[side];
+    const free = !input.configuredShortcuts?.some((shortcut) => shortcut.key === key);
+    return makeCommand({
+      id: `view:${side}-prompt`,
+      group: "views",
+      label: `${titleCase(side)} prompt`,
+      hint: side === "previous" ? "in Conversation, go to the message you wrote before" : "in Conversation, go to the message you wrote next, or to the end",
+      ...(free ? { displayKey: key, bindings: input.conversationFocused ? [{ key }] : [] } : {}),
+      enabled: input.conversation === true,
+      disabledReason: "open Conversation first (c)",
+      searchText: `${free ? key : ""} ${side} prompt message turn jump conversation`,
     });
   });
 }

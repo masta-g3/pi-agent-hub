@@ -61,6 +61,7 @@ Press `?` in the dashboard for this list. Press `:` to search every action, incl
 | `y` | Copy a handoff's file path or URL |
 | `a` | Mark the session read |
 | `>` | Send the next workflow step's skill |
+| `K` / `J` | In Conversation: your previous / next prompt |
 | `u` | Open Usage |
 
 ### Organize
@@ -105,7 +106,7 @@ Press `?` in the dashboard for this list. Press `:` to search every action, incl
 
 With a mouse, click to select and double-click to open. Footer keys and dialog hints are clickable too.
 
-`E`, `h`, and `l` give way to a [shortcut you configured](CONFIG.md#dashboard-shortcuts) on the same key.
+`E`, `K`, `J`, `h`, and `l` give way to a [shortcut you configured](CONFIG.md#dashboard-shortcuts) on the same key.
 
 ### Actions without a key
 
@@ -204,7 +205,7 @@ The selected agent's card sits beside the list, or below it when the window is u
 | `DOING` | What the agent does in this step |
 | `TASKS`, `FOUND`, `CANDS`, `CLOSE`, … | The step's list, such as tasks, review findings, or commits |
 | `NOW` / `RECENT` | The current tool call / the last finished ones |
-| `SUB` | A running subagent |
+| `SUB` | A running subagent, first one that asks: `?` and its question |
 | `QUEUED` | Messages that wait for the agent, and when each goes in |
 | `FROM` | The session this one was [forked from](#fork-from-message) |
 
@@ -250,7 +251,7 @@ After sending, the card shows **Accepted**, **Rejected**, or **Delivery unknown*
 
 ## Reply
 
-Press `p`, type, and press `Enter` to send. `Esc` leaves and keeps your draft. `Ctrl+U` clears it.
+Press `p`, type, and press `Enter` to send. `Ctrl+J` starts a new line, and pasted text keeps its lines. `Esc` leaves and keeps your draft. `Ctrl+U` clears it.
 
 If the agent works, choose when the message goes in. `Tab` moves to the choice, and `←` / `→` change it:
 
@@ -259,7 +260,7 @@ If the agent works, choose when the message goes in. `Tab` moves to the choice, 
 
 If a handoff suggested a reply, the box starts with it. Nothing is sent until you press `Enter`. **Accepted** means Pi took the message, not that the work is done.
 
-`↑` at the start of the text brings back your earlier messages, up to 100. `↓` returns to newer ones and then to your draft.
+`↑` / `↓` move between lines. `↑` at the start of the text brings back your earlier messages, up to 100. `↓` returns to newer ones and then to your draft.
 
 ### Skills in Reply
 
@@ -290,6 +291,7 @@ Press `c` to read the selected session's messages below the list. Close pins or 
 | Key | Action |
 | --- | --- |
 | `↑` `↓` / `PgUp` `PgDn` | Scroll |
+| `K` / `J` | Go to your previous / next prompt. `K` also loads older messages; `J` after your last prompt goes to the newest message |
 | `End` | Go to the newest message |
 | `←` / `→` | Choose a line of tool calls, or one call |
 | `Enter` | Open or close it |
@@ -303,7 +305,7 @@ A stopped session has to be restarted first. A finished subagent shows the last 
 Press `V` when a handoff names a file or a website. This does not mark the handoff read.
 
 - **Review diff** compares the file on disk with the last commit. It opens tracked text files up to 1 MiB, inside the repository. You can only read here, not stage or edit.
-- **Open site** opens the website in your browser. If the row could not show the whole address, `V` shows it first; press `V` again to open it. Over SSH, [turn on terminal links](CONFIG.md#open-handoff-sites-over-ssh).
+- For a website, the action names what it opens, such as **View PR #42**, and opens it in your browser. If the row could not show the whole address, `V` shows it first; press `V` again to open it. Over SSH, [turn on terminal links](CONFIG.md#open-handoff-sites-over-ssh).
 
 ## Changed files
 
