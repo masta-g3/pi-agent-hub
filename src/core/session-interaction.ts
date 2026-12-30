@@ -7,8 +7,9 @@ import { CONVERSATION_ROLES, ITEM_BYTES, conversationToken, validForkText, valid
 import { ACTION_DETAIL_MAX, ACTION_TOOL_MAX, CALL_TEXT_CHARS } from "./tool-action.js";
 import { HELPER_TASK_CHARS, PROMPT_LABEL_CHARS, QUEUED_MAX, type QueuedMessages } from "./prompt.js";
 import { CAPTION_BYTES_MAX, IMAGE_BYTES_MAX, IMAGE_COUNT_MAX, IMAGE_MIME_TYPES, IMAGE_PIXELS_MAX, IMAGE_TOTAL_BYTES_MAX, IMAGE_REPLY_TYPE, imageDimensions, type ImageMimeType } from "./image-header.js";
+import { LAST_MESSAGE_CHARS } from "./earlier.js";
 
-export { CAPTION_BYTES_MAX, IMAGE_BYTES_MAX, IMAGE_COUNT_MAX, IMAGE_MIME_TYPES, IMAGE_PIXELS_MAX, IMAGE_TOTAL_BYTES_MAX, IMAGE_REPLY_TYPE, imageDimensions, type ImageMimeType };
+export { LAST_MESSAGE_CHARS, CAPTION_BYTES_MAX, IMAGE_BYTES_MAX, IMAGE_COUNT_MAX, IMAGE_MIME_TYPES, IMAGE_PIXELS_MAX, IMAGE_TOTAL_BYTES_MAX, IMAGE_REPLY_TYPE, imageDimensions, type ImageMimeType };
 
 export const INTERACTION_BYTE_CAP = 256 * 1024;
 export const OPTION_PREVIEW_BYTE_CAP = 8 * 1024;
@@ -67,7 +68,6 @@ export function imageReplyError(text: unknown, images: unknown): string | undefi
     if (dimensions.width * dimensions.height > IMAGE_PIXELS_MAX) return "Image larger than 16 megapixels";
   }
 }
-export const LAST_MESSAGE_CHARS = 2_000;
 export const SKILL_LIST_MAX = 48;
 export const SKILL_DESCRIPTION_CHARS = 160;
 export interface SessionSkill { name: string; description?: string }

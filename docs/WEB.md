@@ -32,7 +32,7 @@ A preview shows what the session wants, what the agent last said, and what it do
 - **An error** shows the reason. **Resume** restarts a stopped session. After **Turn failed** or **Interrupted**, reply to continue.
 - **Without a request**, it reads in order: **Goal**, **You**, **Agent**, **Now**, an orchestrator's tickets, the workflow step, **Tasks**, and **Queued** messages.
 
-**3 earlier messages** lists what the agent wrote before its latest message. **Show full message** opens a long one.
+**3 earlier messages** lists what the agent wrote before its latest message. **Show full message** opens a long one, whole up to 64 KB.
 
 The evidence key says what it opens: **Review diff**, **View PR #42**, or **Open** with the site's name. A website opens on the device you use. See [Inspect a handoff](FEATURES.md#inspect-a-handoff) and [Changed files](FEATURES.md#changed-files) for what Hub can show, and what it hides because it may be secret.
 

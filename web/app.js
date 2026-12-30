@@ -1,6 +1,6 @@
 // Web app for pi-agent-hub. Producer text only ever reaches the page through text nodes.
 import { acceptPage, callParts, callResult, clearTranscript, newTranscript, runSummary, shownItems, sizeLabel, toolCount, hunkLabel, otherChanges, groupSummary, partsSummary, runParts, runningLabel } from "/transcript.js";
-import { earlierLabel, earlierRows, messageTitle, newEarlier, readEarlier, sameTurn, showNewest } from "/earlier.js";
+import { earlierLabel, earlierRows, findWhole, isCut, messageTitle, newEarlier, readEarlier, readWhole, sameTurn, showNewest, wantsWhole, wholeOf } from "/earlier.js";
 import { editRefusal, settleSent, settleWaiting, storedEdit, waitingTurns } from "/chat.js";
 import { editablePrompt, promptHistory, promptLabel, readBack, QUEUED_SENT, QUEUED_WHEN, queuedLabel, queuedLines, queuedRest, repeatsText, splitPrompt } from "/prompt.js";
 import { closeOpenMarks, diffNodes, renderMarkdown } from "/markdown.js";
@@ -5632,6 +5632,11 @@ function helperTime({ run, ended }) {
 
 /** The words of a helper whose bridge sends none, from its transcript: the message being written, else its latest one. */
 const wordsRead = ({ writes, words } = {}) => writes ? { lastMessage: writes.text, lastMessageAt: writes.at, writing: true } : words && { lastMessage: words.text, lastMessageAt: words.at };
+/** A long message its state cut, whole from the transcript this page already holds. */
+function wholeWords(words, chat) {
+  const found = isCut(words.lastMessage) && chat && findWhole({ text: words.lastMessage, at: words.lastMessageAt, writing: words.writing }, chat.items, chat.writes);
+  return found ? { ...words, lastMessage: found.text, partial: found.partial } : words;
+}
 
 /**
  * A helper's page above its transcript, in the preview's format. While it works: what it was asked and by whom, its latest
@@ -5651,7 +5656,7 @@ function syncHelper(root, session, data, chat, asks) {
   // Saved, else what ended the conversation this page holds.
   const answer = live ? undefined : result?.text !== undefined ? result : chat?.answer && { text: chat.answer.text, at: chat.answer.at, said: true };
   // Its bridge's words, with their time and count; an older one leaves the transcript's.
-  const said = answer ? undefined : interaction?.lastMessage ? interaction : live ? wordsRead(chat) : undefined;
+  const said = answer ? undefined : interaction?.lastMessage ? wholeWords(interaction, chat) : live ? wordsRead(chat) : undefined;
   if (memo.earlier && !sameTurn(memo.earlier, said?.turn)) memo.earlier = undefined;
   // With its conversation open they stand there, where they will be recorded.
   const waiting = waitingField(session, interaction?.queued, memo, []);
@@ -7317,8 +7322,10 @@ function drawFoldKeys(root, folds, opened, toggle) {
 
 /** The agent's message as Markdown. Cut (`showSaid()`), about four lines and a key for the rest; `memo[name]` keeps it open. */
 function saidSection(memo, label = "Latest message", name = "said", text = h("div", { class: "preview-copy md" })) {
-  const key = h("button", { class: "link-btn said-key", type: "button", hidden: true, onclick: () => { memo[name] = !memo[name]; root.hubFit(); } });
-  const root = h("section", { class: "preview-said", "aria-label": label }, text, key);
+  const key = h("button", { class: "link-btn said-key", type: "button", hidden: true, onclick: () => { memo[name] = !memo[name]; root.hubFit(); root.hubOpened?.(); } });
+  const rest = h("p", { class: "notice said-rest", role: "status", hidden: true });
+  const root = h("section", { class: "preview-said", "aria-label": label }, text, rest, key);
+  root.hubRest = rest;
   root.hubText = text;
   root.hubFit = () => {
     const cut = root.hubCut && !memo[name];
@@ -7328,7 +7335,7 @@ function saidSection(memo, label = "Latest message", name = "said", text = h("di
     key.setAttribute("aria-expanded", String(Boolean(memo[name])));
   };
   // A link past the cut is never focused out of sight.
-  text.addEventListener("focusin", () => { if (text.classList.contains("short")) { memo[name] = true; root.hubFit(); } });
+  text.addEventListener("focusin", () => { if (text.classList.contains("short")) { memo[name] = true; root.hubFit(); root.hubOpened?.(); } });
   new ResizeObserver(() => { if (root.isConnected) root.hubFit(); }).observe(text);
   return root;
 }
@@ -7339,7 +7346,46 @@ function showSaid(root, message, writing, cut) {
   root.hubFit();
 }
 
+/**
+ * The agent's message from the state, which cuts a long one. The rest is read once the page shows it whole: at rest, or
+ * opened with its key.
+ */
+function showWords(root, session, memo, words, cut) {
+  const whole = memo.whole = wholeOf(memo.whole, { text: words.lastMessage, at: words.lastMessageAt, writing: Boolean(words.writing) });
+  const open = !cut || memo.said;
+  root.hubOpened = whole && (() => render(false));
+  if (whole && open && wantsWhole(whole, Date.now())) void loadWhole(session, memo);
+  showSaid(root, whole?.text ?? words.lastMessage, Boolean(words.writing), cut);
+  const partial = whole ? whole.partial : words.partial;
+  const note = !open ? undefined : whole?.error !== undefined ? `Could not load the rest · ${whole.error}`
+    : whole?.loading && whole.text === undefined ? "Loading the rest…" : partial ? "Still writing · The rest shows when the message is finished" : undefined;
+  if (root.hubNote === note) return;
+  root.hubNote = note;
+  root.hubRest.hidden = !note;
+  root.hubRest.replaceChildren(...(note ? [note] : []), ...(whole?.error === undefined || !open ? [] : [" ", h("button", { class: "link-btn", type: "button", onclick: () => { if (memo.whole) memo.whole.error = memo.whole.readAt = undefined; render(false); } }, "Retry")]));
+}
+async function loadWhole(session, memo) {
+  const { whole } = memo;
+  const current = () => memo.whole === whole;
+  await readWhole(whole, Date.now, current, conversationReads(session));
+  if (current()) render(false);
+}
+
 const agoSpan = (at) => h("span", { class: "ago", "data-at": String(at) }, agoText(at));
+
+/** A session's own conversation, bound to the Pi and bridge this page shows. */
+function conversationReads(session) {
+  const expected = session.parentId ? new URLSearchParams(target(session)) : `expectedPi=${encodeURIComponent(session.piSessionId)}`;
+  return {
+    newest: async (since) => {
+      const { session: row, conversation, unavailable } = await getJson(`${apiOf(session)}?${expected}${since === undefined ? "" : `&since=${encodeURIComponent(since)}`}`);
+      if (!conversation) throw new Error(unavailable ?? "Session is not running");
+      if (row.piSessionId !== session.piSessionId || row.instanceId !== session.instanceId) throw new Error("The conversation changed");
+      return conversation;
+    },
+    before: (cursor, branchId) => getJson(`${apiOf(session)}/conversation?before=${encodeURIComponent(cursor)}&branch=${encodeURIComponent(branchId)}&${expected}`),
+  };
+}
 
 /**
  * Read them through the conversation's own pages, for this preview's body (`memo`) alone: an answer that comes after the
@@ -7351,16 +7397,15 @@ async function loadEarlierRows(session, memo, words, older = false) {
   const { chat, turn } = earlier;
   Object.assign(earlier, { loading: true, error: undefined, older, seen: words.turn.messages });
   render(false);
-  const expected = session.parentId ? new URLSearchParams(target(session)) : `expectedPi=${encodeURIComponent(session.piSessionId)}`;
+  const read = conversationReads(session);
   try {
     await readEarlier(earlier, words, older, () => memo.earlier === earlier, {
       newest: async () => {
-        const { session: row, conversation, unavailable } = await getJson(`${apiOf(session)}?${expected}${chat.revision === undefined ? "" : `&since=${encodeURIComponent(`${chat.branchId}:${chat.revision}`)}`}`);
-        if (!conversation) throw new Error(unavailable ?? "Session is not running");
-        if (row.piSessionId !== session.piSessionId || row.instanceId !== session.instanceId || conversation.branchId !== turn.branchId) throw new Error("The conversation changed");
+        const conversation = await read.newest(chat.revision === undefined ? undefined : `${chat.branchId}:${chat.revision}`);
+        if (conversation.branchId !== turn.branchId) throw new Error("The conversation changed");
         return conversation.unchanged ? undefined : conversation;
       },
-      before: (cursor) => getJson(`${apiOf(session)}/conversation?before=${encodeURIComponent(cursor)}&branch=${encodeURIComponent(turn.branchId)}&${expected}`),
+      before: (cursor) => read.before(cursor, turn.branchId),
     });
   } catch (error) { earlier.error = `Could not load · ${error.message}`; }
   finally {
@@ -7432,7 +7477,7 @@ function syncAgent(root, session, memo, words, cut) {
   const label = `${earlier ? "Hide " : ""}${earlierLabel(count)}`;
   if (toggle && toggle.textContent !== label) toggle.textContent = label;
   toggle?.setAttribute("aria-expanded", String(Boolean(earlier)));
-  showSaid(root.hubParts.get("said").el, words.lastMessage, Boolean(words.writing), cut);
+  showWords(root.hubParts.get("said").el, session, memo, words, cut);
   if (!earlier) return;
   const { loading, error } = earlier;
   const { rows, older } = earlierRows(earlier, words);
@@ -7745,7 +7790,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   if (part("asked")) sync(part("asked"), [you]);
   // Also at rest an orchestrator's message is cut, so its tickets stay near the top.
   const cut = active || Boolean(card?.run);
-  if (part("said")) showSaid(part("said").lastElementChild, message, Boolean(interaction?.writing), cut);
+  if (part("said")) showWords(part("said").lastElementChild, session, memo, words, cut);
   if (part("request")) sync(part("request"), request?.parts ?? []);
   if (part("quiet")) { const text = quietLine(session); if (part("quiet").textContent !== text) part("quiet").textContent = text; }
   // Another turn, branch or bridge never shows the messages read for this one.
@@ -7761,7 +7806,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     drawWork(part("facts"), { nowLines, progress, waiting, memo });
   }
   if (part("folds")) drawFoldKeys(part("folds"), folds, opened, (name) => { if (!memo.folds.delete(name)) memo.folds.add(name); render(false); });
-  if (part("fold-message")) { sync(part("fold-message"), [["said", true, () => saidSection(memo)]]); showSaid(part("fold-message").firstElementChild, message, Boolean(interaction?.writing), false); }
+  if (part("fold-message")) { sync(part("fold-message"), [["said", true, () => saidSection(memo)]]); showWords(part("fold-message").firstElementChild, session, memo, words, false); }
   if (part("fold-commands")) sync(part("fold-commands"), [["log", JSON.stringify(card.log), () => cardLog(card.log)]]);
   if (part("fold-details")) sync(part("fold-details"), [["fields", JSON.stringify([card, session.contextUse, session.steps, session.orchestrator, data.details, ordinary, active]), () => h("div", { class: "card-fields" }, extra)]]);
   returnPlace();

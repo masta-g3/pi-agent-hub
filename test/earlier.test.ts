@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ConversationItem, ConversationPage } from "../src/core/conversation.js";
-import { earlierCount, earlierRows, messageTitle, newEarlier, readEarlier, showNewest, type TurnWords } from "../src/core/earlier.js";
+import { earlierCount, earlierRows, findWhole, isCut, LAST_MESSAGE_CHARS, messageTitle, newEarlier, readEarlier, readWhole, showNewest, wantsWhole, wholeOf, type TurnWords } from "../src/core/earlier.js";
 
 test("a title is the message's own first line as plain text", () => {
   for (const [text, title] of [
@@ -140,4 +140,35 @@ test("after a failed walk back from a newer turn, opening again shows nothing un
   assert.deepEqual(earlierRows(earlier, words), { rows: [], older: false });
   await readEarlier(earlier, words, false, () => true, hub.read);
   assert.deepEqual(earlierRows(earlier, words).rows.map(({ id }) => id), ["m1", "m2"]);
+});
+
+test("a message is cut only past the state's limit, never for its own ellipsis", () => {
+  assert.equal(isCut("and so on\u2026"), false);
+  assert.equal(isCut("x".repeat(LAST_MESSAGE_CHARS)), false);
+  assert.equal(isCut(`${"x".repeat(LAST_MESSAGE_CHARS)}\u2026`), true);
+  assert.equal(isCut(`${"🎉".repeat(LAST_MESSAGE_CHARS)}\u2026`), true);
+});
+
+test("the whole message is found by its time and start, past pages of tool calls, and grows while it is written", async () => {
+  const start = "x".repeat(LAST_MESSAGE_CHARS);
+  const cut = `${start}\u2026`;
+  const full = { ...item("m", "assistant", `${start} the end`), at: 5, started: 3 };
+  assert.equal(findWhole({ text: cut, at: 4 }, [full]), undefined, "another message with the same start");
+  const hub = bridge([item("u", "user"), full, ...Array.from({ length: 12 }, (_, index) => item(`t${index}`, "compaction"))]);
+  const whole = wholeOf(undefined, { text: cut, at: 5 })!;
+  assert.equal(wantsWhole(whole, 0), true);
+  await readWhole(whole, () => 100, () => true, hub.read);
+  assert.equal(whole.text, `${start} the end`);
+  assert.equal(hub.asked.length, 3);
+  assert.equal(wantsWhole(whole, 1_000_000), false);
+  // Written: read again after a while; once recorded, what was read stays until the last read.
+  const writing = wholeOf(undefined, { text: cut, at: 3, writing: true })!;
+  const live = { newest: async () => ({ branchId: "b", revision: "1", unchanged: true as const, live: { at: 3, text: `${start} so far` } }), before: hub.read.before };
+  await readWhole(writing, () => 100, () => true, live);
+  assert.equal(writing.text, `${start} so far`);
+  assert.deepEqual([wantsWhole(writing, 200), wantsWhole(writing, 5_000)], [false, true]);
+  const recorded = wholeOf(writing, { text: cut, at: 5 })!;
+  assert.deepEqual([recorded.text, wantsWhole(recorded, 200)], [`${start} so far`, true]);
+  await readWhole(recorded, () => 300, () => true, hub.read);
+  assert.equal(recorded.text, `${start} the end`);
 });

@@ -1,6 +1,6 @@
 // The agent's earlier messages of one turn, as rows: shared by the dashboard card and the web page, which loads the
 // compiled file. So it uses no Node API and imports only the transcript beside it.
-import type { ConversationItem, ConversationPage, TurnMessages } from "./conversation.js";
+import type { ConversationItem, ConversationPage, ConversationRead, LiveText, TurnMessages } from "./conversation.js";
 import { acceptPage, newTranscript, type Transcript } from "./transcript.js";
 
 /** Rows shown at first, the newest ones, and how many more **Show older** adds of those already read. */
@@ -85,6 +85,65 @@ export async function readEarlier(earlier: Earlier, words: TurnWords, older: boo
 function showMore(earlier: Earlier, words: TurnWords): void {
   const said = earlierMessages(earlier, words);
   earlier.first = said[Math.max(0, said.findIndex((item) => item.id === earlier.first) - EARLIER_MORE)]?.id;
+}
+
+// ---- the whole of a message the state cut ----
+
+/** A session's state carries its latest message up to here, so a poll stays small; the conversation has the rest. */
+export const LAST_MESSAGE_CHARS = 2_000;
+/** A message still being written is read again this long after the last read. */
+const WRITING_READ_MS = 1_500;
+
+/** A message as the state gives it. */
+export interface StateMessage { text: string; at?: number; writing?: boolean }
+export interface WholeMessage {
+  of: StateMessage;
+  /** What was read of it; `partial` while the conversation holds only the start of one still being written. */
+  text?: string; partial?: boolean;
+  token?: string; readAt?: number; loading?: boolean; error?: string;
+}
+
+export const isCut = (text: string): boolean => text.endsWith("\u2026") && [...text].length > LAST_MESSAGE_CHARS;
+
+/** What is known of this message's whole text, or undefined when the state has all of it. One read before it was recorded keeps its text. */
+export function wholeOf(was: WholeMessage | undefined, of: StateMessage): WholeMessage | undefined {
+  if (!isCut(of.text)) return undefined;
+  if (was?.of.text !== of.text) return { of };
+  return was.of.at === of.at && Boolean(was.of.writing) === Boolean(of.writing) ? was : { of, text: was.text, partial: was.partial, token: was.token };
+}
+/** Whether it has to be read now. A failed read waits for the reader. */
+export const wantsWhole = ({ of, readAt, loading, error }: WholeMessage, now: number): boolean =>
+  !loading && error === undefined && (readAt === undefined || Boolean(of.writing) && now - readAt >= WRITING_READ_MS);
+
+/** The message in a page, known by its time and its start. */
+export function findWhole(of: StateMessage, items: readonly ConversationItem[], live?: LiveText): { text: string; partial?: boolean } | undefined {
+  const start = of.text.slice(0, -1);
+  const is = (text: string, at: number | undefined) => (of.at === undefined || at === of.at) && text.trimStart().startsWith(start);
+  if (of.writing && live && is(live.text, live.at)) return { text: live.text, ...(live.truncated ? { partial: true } : {}) };
+  const item = [...items].reverse().find((each) => each.role === "assistant" && is(each.text, of.writing ? each.started : each.at));
+  return item && { text: item.text };
+}
+
+/** Reads back from the newest page until the message is there: many tool calls can follow it. Its outcome is kept in `whole`. */
+export async function readWhole(whole: WholeMessage, now: () => number, current: () => boolean, read: {
+  newest: (since?: string) => Promise<ConversationRead>; before: (cursor: string, branchId: string) => Promise<ConversationPage>;
+}): Promise<void> {
+  whole.loading = true;
+  whole.error = undefined;
+  try {
+    let page = await read.newest(whole.token);
+    if ("unchanged" in page && !findWhole(whole.of, [], page.live)) page = await read.newest();
+    const token = `${page.branchId}:${page.revision}`;
+    let found = findWhole(whole.of, "unchanged" in page ? [] : page.items, page.live);
+    while (!found && "items" in page && page.before !== undefined && current()) {
+      page = await read.before(page.before, page.branchId);
+      found = findWhole(whole.of, page.items);
+    }
+    if (!current()) return;
+    if (!found) throw new Error("The conversation changed");
+    Object.assign(whole, { text: found.text, partial: found.partial, token });
+  } catch (error) { whole.error = error instanceof Error ? error.message : String(error); }
+  finally { whole.loading = false; whole.readAt = now(); }
 }
 
 // ---- a message's title ----

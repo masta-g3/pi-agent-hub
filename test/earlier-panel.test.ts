@@ -8,6 +8,7 @@ import { validateDashboardShortcuts, type DashboardShortcut } from "../src/core/
 import { lastWords, readConversation, type ConversationRead } from "../src/core/conversation.js";
 import type { SessionInteractionState } from "../src/core/session-interaction.js";
 import { dashboardHelpSections } from "../src/tui/dashboard-commands.js";
+import { LAST_MESSAGE_CHARS } from "../src/core/earlier.js";
 import { SessionsView } from "../src/tui/sessions-view.js";
 import { darkTheme, stripAnsi } from "../src/tui/theme.js";
 import { managedSession } from "./helpers.js";
@@ -183,4 +184,49 @@ test("an older session says how to get the count; a configured shortcut keeps E 
   assert.deepEqual(listed(taken.text()), [1, 2, 3, 4]);
   const keyIn = (given?: DashboardShortcut[]) => dashboardHelpSections(given)[0]!.commands.find((command) => command.label === "Earlier messages")!.displayKey;
   assert.deepEqual([keyIn(), keyIn(shortcuts)], ["E", undefined]);
+});
+
+/** Longer than a state carries, its last words in one line at the end. */
+const LONG = `${"A line of the long report. ".repeat(120)}\n\nTHE VERY END`;
+const toEnd = Array(80).fill(PAGE_DOWN);
+
+test("C reads the rest of a message the state cut, once, and folding forgets it", async () => {
+  assert.ok(LONG.length > LAST_MESSAGE_CHARS);
+  const it = hub([]);
+  it.say("assistant", LONG);
+  await it.poll();
+  assert.deepEqual(it.reads, [], "folded, nothing is read");
+  await it.press("C", ...toEnd);
+  assert.match(it.text(), /THE VERY END/);
+  const { length } = it.reads;
+  await it.poll(); await it.poll();
+  assert.equal(it.reads.length, length, "a finished message is read once");
+  await it.press("C");
+  assert.doesNotMatch(it.text(), /THE VERY END/);
+});
+
+test("C reads the whole message from before your prompt too, and reads nothing for a short one", async () => {
+  const it = hub([]);
+  await it.poll(); await it.press("C");
+  assert.deepEqual(it.reads, []);
+  await it.press("C");
+  it.say("assistant", LONG); it.say("user", "and now?");
+  await it.poll(); await it.press("C", ...toEnd);
+  assert.match(it.text(), /THE VERY END/);
+});
+
+test("a failed read of the rest keeps the start, says so once, and C twice tries again", async () => {
+  const it = hub([]);
+  it.say("assistant", LONG);
+  await it.poll();
+  it.world.fail = "Bridge busy";
+  await it.press("C");
+  assert.match(it.text(), /Could not load the rest .*Bridge busy/);
+  assert.match(it.text(), /A line of the long report/);
+  const { length } = it.reads;
+  await it.poll();
+  assert.equal(it.reads.length, length, "no retry by itself");
+  it.world.fail = undefined;
+  await it.press("C", "C", ...toEnd);
+  assert.match(it.text(), /THE VERY END/);
 });

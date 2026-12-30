@@ -20500,6 +20500,68 @@ if (process.env.SHOTS) for (const scheme of ["light", "dark"]) for (const width 
   await shot("subagent");
 }));
 
+/** Longer than a session's state carries. */
+const LONG_SAID = `${"A line of the long report.\n\n".repeat(120)}THE VERY END`;
+
+check("overview: a message longer than the state carries shows whole at rest, and with its key while the agent works", async (page) => {
+  for (const [width, height] of PREVIEW_WIDTHS) {
+    await page.setViewportSize({ width, height });
+    talk();
+    say("a", "assistant", LONG_SAID);
+    let reads = 0;
+    const count = (request) => { if (/\/api\/sessions\/a(?:\?expectedPi|\/conversation)/u.test(request.url())) reads += 1; };
+    page.on("request", count);
+    await open(page, "/#/preview/a");
+    const key = agentOf(page).locator(".said-key");
+    await key.waitFor();
+    await page.waitForTimeout(1_600);
+    assert.equal(reads, 0, "cut, nothing more is read");
+    await page.route(/sessions\/a\?expectedPi/u, (route) => route.abort());
+    await key.click();
+    await agentOf(page).getByText("Could not load the rest").waitFor();
+    await agentOf(page).getByText("A line of the long report.").first().waitFor();
+    await page.unroute(/sessions\/a\?expectedPi/u);
+    await agentOf(page).getByRole("button", { name: "Retry" }).click();
+    await agentOf(page).getByText("THE VERY END").waitFor();
+    assert.equal(await agentOf(page).locator(".said-rest").isVisible(), false);
+    const done = reads;
+    await page.waitForTimeout(1_600);
+    assert.equal(reads, done, "read once");
+    await key.click();
+    assert.equal(await key.innerText(), "Show full message");
+    page.off("request", count);
+    world.busy.delete("a");
+    change(() => { world.sessions[0] = { ...world.sessions[0], status: "idle", activity: undefined }; });
+    await page.reload();
+    await agentOf(page).getByText("THE VERY END").waitFor();
+    assert.equal(await key.isVisible(), false);
+  }
+});
+
+check("overview: a long message still being written goes on past what the state carries, then shows whole", async (page) => {
+  talk();
+  const write = (text) => world.writing.set("a", { role: "assistant", timestamp: 77, content: [{ type: "text", text }] });
+  write(`${LONG_SAID} ONE`);
+  await open(page, "/#/preview/a");
+  await agentOf(page).locator(".said-key").click();
+  await agentOf(page).getByText("THE VERY END ONE").waitFor();
+  write(`${LONG_SAID} ONE TWO`);
+  await agentOf(page).getByText("THE VERY END ONE TWO").waitFor();
+  world.writing.clear();
+  say("a", "assistant", `${LONG_SAID} ONE TWO THREE`);
+  await agentOf(page).getByText("THE VERY END ONE TWO THREE").waitFor();
+});
+
+check("a running subagent's long message opens whole from the conversation its page holds", async (page) => {
+  writableKids();
+  world.busy.add("k1");
+  say("k1", "assistant", LONG_SAID);
+  await open(page, "/#/s/a/a/k1");
+  await agentOf(page).locator(".said-key").click();
+  await agentOf(page).getByText("THE VERY END").waitFor();
+  assert.equal(await agentOf(page).locator(".said-rest").isVisible(), false);
+});
+
 check("overview: many earlier messages come a page at a time, a failed read says so on its line, and a late one is dropped", async (page) => {
   talk(50);
   await open(page, "/#/preview/a");

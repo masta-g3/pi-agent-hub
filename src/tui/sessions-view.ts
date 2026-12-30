@@ -11,12 +11,12 @@ import { mergeUsageSnapshots } from "../core/usage.js";
 import { failedTurn } from "../core/turn.js";
 import { ConversationReader, inGlyphs, type LiveNow, renderConversationPane, SelectedInteractionObserver } from "./conversation.js";
 import { BRANCH_GONE, conversationToken, type ConversationRead } from "../core/conversation.js";
-import { earlierCount, readEarlier, sameTurn, type TurnWords } from "../core/earlier.js";
+import { earlierCount, readEarlier, readWhole, sameTurn, wantsWhole, wholeOf, type TurnWords, type WholeMessage } from "../core/earlier.js";
 import { callWords, SHELL_COMMAND } from "../core/tool-action.js";
 import { ageLabel } from "./age.js";
 import { isFinalAnswer, type HelperResult } from "../app/helper-result.js";
 import { otherChanges } from "../core/transcript.js";
-import { answerUnavailableReason, DELIVERY_UNCONFIRMED, INTERACTION_TIMEOUT_MS, LAST_MESSAGE_CHARS, piCommand, returnedText, sameInteractionTarget, type InteractionTarget, type MessageDelivery, type SessionSkill, type StopResult } from "../core/session-interaction.js";
+import { answerUnavailableReason, DELIVERY_UNCONFIRMED, INTERACTION_TIMEOUT_MS, LAST_MESSAGE_CHARS, piCommand, returnedText, sameInteractionTarget, type InteractionTarget, type MessageDelivery, type SessionInteractionState, type SessionSkill, type StopResult } from "../core/session-interaction.js";
 import { promptHistory, readBack, type PromptHistory } from "../core/prompt.js";
 import { nextSkill, skillMatches, toSkillCommand, workflowSkillSteps } from "../core/skill-reply.js";
 import { collapsedQuestion, createQuestionDialog, handleQuestionInput, renderQuestionPanel, type QuestionDialog, typedTexts, type KeptText } from "./question-dialog.js";
@@ -222,6 +222,8 @@ export class SessionsView implements Component {
   private fleetDetails = true;
   private workspaceEvidenceSessionId: string | undefined;
   private messageExpandedSessionId: string | undefined;
+  /** The unfolded message when the state cut it; view memory only. */
+  private wholeMessage: { target: InteractionTarget; whole: WholeMessage } | undefined;
   private cardScrollOffset = 0;
   private cardScrollSessionId: string | undefined;
   private lastWidth = 120;
@@ -732,10 +734,10 @@ export class SessionsView implements Component {
       selectedStart: this.start && this.interaction.state && nothingSaid(this.interaction.state) && sameInteractionTarget(this.start.target, this.interaction.target)
         && sameInteractionTarget(this.start.target, selected && this.actions.interactionTarget?.(selected)) ? this.start : undefined,
       selectedPrompt: sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? this.interaction.state?.lastPrompt : undefined,
-      selectedWords: sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? this.interaction.state : undefined,
+      selectedWords: sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? this.expandedWords(selected) : undefined,
       selectedQueued: sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? this.interaction.state?.queued : undefined,
       selectedEventAt: sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? this.interaction.state?.eventAt : undefined,
-      selectedMessage: this.cardAnswer(selected) ?? (sameInteractionTarget(this.interaction.target, this.readTarget(selected)) ? this.interaction.state?.lastMessage : undefined),
+      selectedMessage: this.cardAnswer(selected) ?? (sameInteractionTarget(this.interaction.target, this.readTarget(selected)) ? this.expandedWords(selected)?.lastMessage : undefined),
       // A saved answer is finished text.
       selectedWriting: !this.cardAnswer(selected) && this.interaction.state?.writing,
       selectedThinking: sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) && this.interaction.state?.thinking,
@@ -884,6 +886,7 @@ export class SessionsView implements Component {
       void this.readStart(selected, target);
     }
     this.reconcileCardPanel();
+    void this.loadWholeMessage();
     // The message that was the latest joins the rows; a failed read waits for its Retry.
     if (this.cardPanel && "earlier" in this.cardPanel.target) {
       const { earlier } = this.cardPanel.target;
@@ -1345,13 +1348,48 @@ export class SessionsView implements Component {
   private toggleMessage(): void {
     const selected = this.selectedSessionTarget;
     if (!selected) return;
-    if (this.messageExpandedSessionId === selected) { this.messageExpandedSessionId = undefined; this.cardScrollOffset = 0; return; }
+    if (this.messageExpandedSessionId === selected) { this.messageExpandedSessionId = undefined; this.wholeMessage = undefined; this.cardScrollOffset = 0; return; }
     const session = this.controller.selected();
     const target = session && this.actions.interactionTarget?.(session);
     const words = sameInteractionTarget(this.interaction.target, target) ? this.interaction.state : undefined;
     if (!this.keptDrafts(session).texts.length && !words?.lastMessage && !words?.previousMessage && !session?.context?.attention?.text) { this.flashMessage("no message to show; c opens the conversation"); return; }
     this.messageExpandedSessionId = selected;
     this.cardScrollOffset = 0;
+    void this.loadWholeMessage();
+  }
+
+  /** The state with the unfolded message whole, once it is read. */
+  private expandedWords(session: RuntimeSession | undefined): SessionInteractionState | undefined {
+    const { state, target } = this.interaction;
+    const held = this.wholeMessage;
+    if (!state || !held || held.whole.text === undefined || !session || session.id !== this.messageExpandedSessionId || !sameInteractionTarget(held.target, target)) return state;
+    if (state.lastMessage) return state.lastMessage === held.whole.of.text ? { ...state, lastMessage: held.whole.text } : state;
+    return state.previousMessage?.text === held.whole.of.text ? { ...state, previousMessage: { ...state.previousMessage, text: held.whole.text } } : state;
+  }
+
+  /** Reads the rest of an unfolded message the state cut, again as it grows. */
+  private async loadWholeMessage(): Promise<void> {
+    const session = this.controller.selected();
+    const { state, target } = this.interaction;
+    const load = this.actions.loadConversation;
+    if (!load || !state || !target || !session || session.id !== this.messageExpandedSessionId || !sameInteractionTarget(target, this.readTarget(session))) return;
+    const of = state.lastMessage ? { text: state.lastMessage, at: state.lastMessageAt, writing: state.writing } : state.previousMessage;
+    const whole = of && wholeOf(this.wholeMessage && sameInteractionTarget(this.wholeMessage.target, target) ? this.wholeMessage.whole : undefined, of);
+    if (this.wholeMessage?.whole !== whole) this.wholeMessage = whole && { target, whole };
+    const now = () => this.actions.now?.() ?? Date.now();
+    if (!whole || !wantsWhole(whole, now())) return;
+    const current = () => this.wholeMessage?.whole === whole && this.messageExpandedSessionId === session.id;
+    await readWhole(whole, now, current, {
+      newest: (since) => load(target, since === undefined ? undefined : { since }),
+      before: async (before, branchId) => {
+        const page = await load(target, { before, branchId });
+        if ("unchanged" in page) throw new Error("The conversation changed");
+        return page;
+      },
+    });
+    if (!current()) return;
+    if (whole.error !== undefined) this.flashMessage(`Could not load the rest ${glyphs.pendingStep} ${plainTerminalText(whole.error)}`);
+    this.actions.requestRender?.();
   }
 
   /** Details of a docked board card or a pin strip belong to one look at it; the fleet keeps its own switch. */
