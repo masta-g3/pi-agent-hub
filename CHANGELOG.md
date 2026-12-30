@@ -6,8 +6,6 @@ Release notes for `pi-agent-hub` npm and GitHub releases.
 
 Use this section while developing. Move entries into a versioned section before publishing.
 
-- Web: the sidebar marks the subagent you have open, not only its session.
-
 ## 2.0.0 - 2026-12-30
 
 Hub now has a web app, and both it and the dashboard bring you the agents that need you.
@@ -93,6 +91,7 @@ Hub now has a web app, and both it and the dashboard bring you the agents that n
 
 ### Changed
 
+- Web: the sidebar marks the subagent you have open, not only its session.
 - Web: the New session choices all have one height. A long path shortens from its start, so its folder name stays in view.
 - Changed files folds new files left from before the session under one line, and a handoff's count of other changed files leaves them out.
 - Use any workflow package more freely: a multi-ticket run accepts any ticket IDs, such as `#42` or `ENG-1234`, and shows them as written, and **Fork from message** accepts a worktree reset from the package that recorded the worktree. Fork errors no longer name Rules.
