@@ -381,7 +381,7 @@ test("the card carries the dashboard card's fields, bounded, windowed and withou
   assert.deepEqual(card.log.map((entry) => entry.text), ["read f1", "read f2", "read f3", "read f4"]);
   assert.deepEqual(card.subagents.map((child) => child.name), ["scout1", "scout2", "scout3", "scout4"]);
   // The readout's model key: the short tag and the level; the summary has no model line.
-  assert.equal(card.modelTag, "opus4.5");
+  assert.deepEqual([card.modelTag, card.vendor], ["opus4.5", "anthropic"]);
   assert.equal(card.thinking, "high");
   assert.equal("model" in card, false);
   assert.deepEqual(detail.session.contextUse, { tokens: 84_000, window: 200_000, percent: 42 });
@@ -580,7 +580,7 @@ test("a row carries the model's short tag only while its session is not stopped"
   const rows = new Map(buildInboxSnapshot([
     session("on", { status: "waiting", model }), session("off", { status: "stopped", model }), session("bare"),
   ], NOW).tiers.flatMap((tier) => tier.sessions).map((row) => [row.id, row]));
-  assert.equal(rows.get("on")!.modelTag, "haiku4.5");
+  assert.deepEqual([rows.get("on")!.modelTag, rows.get("on")!.vendor, rows.get("off")!.vendor], ["haiku4.5", "anthropic", undefined]);
   assert.equal(rows.get("off")!.modelTag, undefined);
   assert.equal(rows.get("bare")!.modelTag, undefined);
 });

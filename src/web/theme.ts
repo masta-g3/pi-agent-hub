@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { colorToHex, colorToOklch, colorToRgb, oklchColor, parseColor, rgbColor } from "@earendil-works/pi-tui";
 import { saveDashboardTheme } from "../app/save-theme.js";
-import { effectiveDashboardThemePreference } from "../core/config.js";
+import { dashboardFlag, effectiveDashboardThemePreference, setDashboardFlags } from "../core/config.js";
 import type { TmuxExec } from "../core/tmux.js";
 import type { ManagedSession } from "../core/types.js";
 import { createThemeDialog } from "../tui/theme-dialog.js";
@@ -15,7 +15,11 @@ export interface WebPalette { scheme: "light" | "dark"; tokens: Record<string, s
 /** The stylesheet `/theme.css` serves, and the key the snapshot carries so an open page notices a change. */
 export interface WebThemeSheet { css: string; key: string }
 /** What the page's theme picker shows: the terminal picker's choices. A theme without `marks` leaves the page its own colours. */
-export interface WebThemeChoices {
+/** The picker's two switches for the web's lists, saved for every device. */
+export interface WebMarks { projectColors: boolean; modelIcons: boolean }
+/** What one save changes: a theme with its sync choice, switches, or both. */
+export type WebThemeChange = Partial<WebMarks> & ({ setting: string; syncPi: boolean } | { setting?: undefined; syncPi?: undefined });
+export interface WebThemeChoices extends WebMarks {
   themes: { name: string; marks?: string[] }[];
   setting: string;
   syncPi: boolean;
@@ -24,11 +28,15 @@ export interface WebThemeChoices {
 }
 export interface WebThemeSource {
   current(): WebThemeSheet;
+  marks(): WebMarks;
   choices(): Promise<WebThemeChoices>;
   /** The sheet of a theme or an automatic pair, or nothing when one is not installed. Writes nothing. */
   preview(setting: string): Promise<WebThemeSheet | undefined>;
-  /** Saves as the terminal picker does; `current()` is the saved theme afterwards. Resolves with a note on a saved theme. */
-  save(setting: string, syncPi: boolean, sessions: ManagedSession[], exec?: TmuxExec): Promise<string | undefined>;
+  /**
+   * Saves as the terminal picker does; `current()` and `marks()` are the saved ones afterwards. Switches alone check no
+   * theme and leave Pi as it is. Resolves with a note on a saved theme.
+   */
+  save(change: WebThemeChange, sessions: ManagedSession[], exec?: TmuxExec): Promise<string | undefined>;
   stop(): void;
 }
 
@@ -172,6 +180,7 @@ export async function startWebTheme(options: { env?: NodeJS.ProcessEnv; interval
   /** A named theme the catalog did not have when last reloaded: the catalog is not reloaded for it again. */
   let missing: string | undefined;
   let sheet = NO_THEME;
+  let marks: WebMarks = { projectColors: true, modelIcons: false };
   let reported: string | undefined;
 
   const palette = async (name: string | undefined): Promise<WebPalette | undefined> => {
@@ -186,6 +195,7 @@ export async function startWebTheme(options: { env?: NodeJS.ProcessEnv; interval
     const file = path ? await readThemeJson(path) : undefined;
     return file && webTheme(file);
   };
+  const savedMarks = async (): Promise<WebMarks> => ({ projectColors: await dashboardFlag("webProjectColors", env), modelIcons: await dashboardFlag("webModelIcons", env) });
   const savedSetting = async () => dashboardThemeSetting(await effectiveDashboardThemePreference(env), env);
   const sheetFor = async (setting: string): Promise<WebThemeSheet> => {
     const pair = parseAutomaticTheme(setting);
@@ -193,6 +203,8 @@ export async function startWebTheme(options: { env?: NodeJS.ProcessEnv; interval
       : webThemeSheet({ fixed: await palette(resolveThemeName(setting, "dark")) });
   };
   const resolve = async (): Promise<WebThemeSheet> => {
+    // First, so a theme that cannot be read never holds the switches back.
+    marks = await savedMarks();
     const setting = await savedSetting();
     catalog ??= await loadGlobalThemeCatalog(env);
     return sheetFor(setting);
@@ -219,6 +231,7 @@ export async function startWebTheme(options: { env?: NodeJS.ProcessEnv; interval
   timer.unref();
   return {
     current: () => sheet,
+    marks: () => marks,
     async choices() {
       // Read again on every opening, so a theme installed since the start is listed.
       catalog = await loadGlobalThemeCatalog(env);
@@ -232,14 +245,19 @@ export async function startWebTheme(options: { env?: NodeJS.ProcessEnv; interval
         const colors = await palette(name);
         return { name, ...(colors ? { marks: themeMarks(colors) } : {}) };
       }));
-      return { themes, setting, syncPi, pair: createThemeDialog({ names, setting, syncPi }).automaticPair };
+      return { themes, setting, syncPi, pair: createThemeDialog({ names, setting, syncPi }).automaticPair, ...await savedMarks() };
     },
     preview: async (setting) => await catalogWith(setting) && sheetFor(setting),
-    async save(setting, syncPi, sessions, exec) {
-      const known = await catalogWith(setting);
-      if (!known) throw new Error("Theme is not installed; open Theme again");
-      const selection = dashboardThemeForSetting(known, setting, await (options.appearance ?? (() => readDashboardAppearance(env)))());
-      const note = await saveDashboardTheme({ setting, syncPi, selection, sessions, visible: () => "keep", env, ...(exec ? { exec } : {}) });
+    async save({ setting, syncPi, projectColors, modelIcons }, sessions, exec) {
+      const flags = { ...(projectColors === undefined ? {} : { webProjectColors: projectColors }), ...(modelIcons === undefined ? {} : { webModelIcons: modelIcons }) };
+      let note: string | undefined;
+      if (setting === undefined) await setDashboardFlags(flags, env);
+      else {
+        const known = await catalogWith(setting);
+        if (!known) throw new Error("Theme is not installed; open Theme again");
+        const selection = dashboardThemeForSetting(known, setting, await (options.appearance ?? (() => readDashboardAppearance(env)))());
+        note = await saveDashboardTheme({ setting, syncPi, flags, selection, sessions, visible: () => "keep", env, ...(exec ? { exec } : {}) });
+      }
       // A read that began before the save may still hold the old theme.
       await running;
       await tick();

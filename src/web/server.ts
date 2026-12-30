@@ -31,9 +31,9 @@ import { isSnoozePreset, snoozeUntil } from "../core/snooze.js";
 import { createSessionTreeIndex } from "../core/session-tree.js";
 import { sessionUndo, type RegistryChange, type RemovedHelpers, type SessionUndo, type UndoKind } from "../core/session-undo.js";
 import { archiveRefusal, messageForkRefusal, nextSkillRefusal, registryActionRefusal, webActions } from "./commands.js";
-import { boundedText, buildInboxSnapshot, childName, displayTitle, forkLinks, inboxChild, inboxDetail } from "./inbox.js";
+import { boundedText, buildInboxSnapshot, childName, displayTitle, forkLinks, inboxChild, inboxDetail, type InboxSnapshot } from "./inbox.js";
 import { ALERT_MODES, type AlertMode } from "./push.js";
-import type { WebThemeChoices } from "./theme.js";
+import type { WebMarks, WebThemeChange, WebThemeChoices } from "./theme.js";
 
 const WEB_BODY_CAP = 64 * 1024;
 /** Image replies read at once; another is refused rather than queued, so memory stays bounded. */
@@ -84,12 +84,16 @@ export interface WebServerDeps {
   staticDir: string;
   /** The Pi theme as the page's stylesheet, and the key a snapshot carries so an open page loads a changed one. Absent: the page keeps its own palette. */
   theme?: () => { css: string; key: string };
+  /** The switches for the lists' colors and icons, which every open page follows. */
+  marks?: () => WebMarks;
+  /** A project's tile color, by slot (`project-colors.ts`). */
+  projectSlot?: (name: string) => number | undefined;
   /** The theme picker. `preview` only reads, and has nothing for a theme it does not list; a rejected `save` changed nothing. */
   themes?: {
     choices(): Promise<WebThemeChoices>;
     preview(setting: string): Promise<{ css: string } | undefined>;
     /** `theme()` is the saved one afterwards; a string is a note on a theme that was saved. */
-    save(setting: string, syncPi: boolean): Promise<string | undefined>;
+    save(change: WebThemeChange): Promise<string | undefined>;
   };
   sessions(): RuntimeSession[];
   now?: () => number;
@@ -431,9 +435,17 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     (stream.zip ?? stream.res).write(text);
   };
 
+  /** The projects' tiles, while the list holds more than one project: with one they would tell nothing apart. */
+  const projectTiles = ({ tiers, backlog, archived }: InboxSnapshot): { projects?: [name: string, slot: number][] } => {
+    const names = [...new Set([...tiers.flatMap((tier) => tier.sessions), ...backlog, ...archived].map((row) => row.group))];
+    if (names.length < 2) return {};
+    return { projects: names.flatMap((name) => { const slot = name ? deps.projectSlot?.(name) : undefined; return slot === undefined ? [] : [[name, slot] as [string, number]]; }) };
+  };
   const snapshotFrame = () => {
     const at = now();
-    const snapshot = { ...buildInboxSnapshot(deps.sessions(), at), ...limitsOf(deps.usage?.(), at), ...(deps.theme ? { look: deps.theme().key } : {}) };
+    const inbox = buildInboxSnapshot(deps.sessions(), at);
+    const marks = deps.marks?.();
+    const snapshot = { ...inbox, ...limitsOf(deps.usage?.(), at), ...(deps.theme ? { look: deps.theme().key } : {}), ...(marks ? { marks } : {}), ...(marks?.projectColors ? projectTiles(inbox) : {}) };
     // Compare without the clock so an unchanged fleet sends nothing.
     return { key: JSON.stringify({ ...snapshot, now: 0 }), frame: `event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n` };
   };
@@ -736,9 +748,12 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     }
     if (path === "/api/theme" && deps.themes) {
       const { save } = deps.themes;
-      const { theme, syncPi } = body;
-      if (!onlyKeys(body, ["theme", "syncPi"]) || typeof theme !== "string" || !theme || typeof syncPi !== "boolean") throw new HttpError(400, "Invalid theme");
-      return write(res, () => save(theme, syncPi), {
+      const { theme, syncPi, ...marks } = body;
+      const themed = theme !== undefined || syncPi !== undefined;
+      if (themed && (typeof theme !== "string" || !theme || typeof syncPi !== "boolean")) throw new HttpError(400, "Invalid theme");
+      const switches = Object.entries(marks);
+      if (!themed && !switches.length || switches.some(([key, value]) => key !== "projectColors" && key !== "modelIcons" || typeof value !== "boolean")) throw new HttpError(400, "Invalid theme");
+      return write(res, () => save({ ...marks, ...(themed ? { setting: theme as string, syncPi: syncPi as boolean } : {}) } as WebThemeChange), {
         accepted: (note?: string) => ({ look: deps.theme?.().key ?? "none", ...(note ? { note: boundedText(note, 240) } : {}) }), definite: true,
       });
     }

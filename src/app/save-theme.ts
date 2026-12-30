@@ -1,5 +1,5 @@
 import { errorMessage, withFileLock } from "../core/atomic-json.js";
-import { setDashboardThemePreference } from "../core/config.js";
+import { setDashboardThemePreference, type DashboardFlag } from "../core/config.js";
 import { publishThemeCommand, themeCommandPath } from "../core/theme-command.js";
 import { configureManagedSessionStatusBar, type TmuxExec } from "../core/tmux.js";
 import type { ManagedSession } from "../core/types.js";
@@ -22,6 +22,8 @@ export function saveDashboardTheme(input: ThemeSave): Promise<string | undefined
 interface ThemeSave {
   setting: string;
   syncPi: boolean;
+  /** On/off settings saved in the same write as Hub's theme. */
+  flags?: Partial<Record<DashboardFlag, boolean>>;
   /** `setting` resolved for the current light or dark appearance. */
   selection: DashboardThemeSelection;
   sessions: ManagedSession[];
@@ -38,7 +40,7 @@ async function saveLocked(input: ThemeSave): Promise<string | undefined> {
   const before = syncPi ? await readGlobalPiThemeSetting(env) : undefined;
   if (syncPi) await saveGlobalPiTheme(setting, env);
   try {
-    await setDashboardThemePreference({ syncPi, ...(syncPi ? {} : { theme: setting }) }, env);
+    await setDashboardThemePreference({ syncPi, ...(syncPi ? {} : { theme: setting }) }, env, input.flags);
   } catch (error) {
     if (syncPi) await restoreGlobalPiTheme(before, env).catch((failed: unknown) => {
       throw new Error(`Hub's theme not saved: ${errorMessage(error)}; Pi's theme is now ${setting} and could not be put back: ${errorMessage(failed)}`);

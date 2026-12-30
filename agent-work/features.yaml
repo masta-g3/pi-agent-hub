@@ -3866,3 +3866,13 @@
     differs from the step id.
   priority: 4
   created_at: '2026-12-30'
+- id: web-look-001
+  status: done
+  title: Web app look
+  subtitle: Clearer rows, answers and conversation
+  description: The web app makes the task, the open session, the answer and the reply
+    box stand out, with optional project colors and model icons.
+  priority: 1
+  created_at: '2026-12-30'
+  plan_file: agent-work/history/20261230_web-look-001_web_app_look.md
+  completed_at: '2026-12-30'

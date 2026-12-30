@@ -57,6 +57,7 @@ interface Harness {
   /** What an undo could not bring back. */
   undoNote?: string;
   returned?: ReturnedMessages;
+  marks?: { projectColors: boolean; modelIcons: boolean };
   /** A start waits for this before it answers. */
   starting?: Promise<void>;
   publish(): void;
@@ -155,11 +156,14 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
     },
     usage: () => h.usage,
     theme: () => h.theme ?? { css: "", key: "none" },
+    marks: () => h.marks ?? { projectColors: true, modelIcons: false },
+    projectSlot: () => 3,
     themes: {
-      choices: async () => ({ themes: [{ name: "dark" }, { name: "nord", marks: ["#111111"] }], setting: "nord", syncPi: true, pair: { lightTheme: "dark", darkTheme: "dark" } }),
+      choices: async () => ({ themes: [{ name: "dark" }, { name: "nord", marks: ["#111111"] }], setting: "nord", syncPi: true, pair: { lightTheme: "dark", darkTheme: "dark" }, projectColors: true, modelIcons: false }),
       async preview(setting) { h.calls.push(`preview:${setting}`); return setting === "nord" ? { css: ":root { --page: #111111; }" } : undefined; },
-      async save(setting, syncPi) {
-        h.calls.push(`theme:${setting}:${syncPi}`);
+      async save({ setting, syncPi, ...marks }) {
+        if (setting !== undefined) h.calls.push(`theme:${setting}:${syncPi}`);
+        if (Object.keys(marks).length) h.calls.push(`marks:${JSON.stringify(marks)}`);
         if (h.fail) throw h.fail;
         h.theme = { css: "x", key: "t9" };
         return syncPi ? undefined : "a note";
@@ -268,14 +272,31 @@ test("the theme picker's routes list, preview without a write, and save only a w
     assert.equal((await fetch(`${h.base}/theme-preview.css?theme=other`)).status, 404);
     assert.equal((await fetch(`${h.base}/theme-preview.css`)).status, 404);
     h.calls.length = 0;
-    for (const body of [{}, { theme: "nord" }, { theme: "", syncPi: true }, { theme: 4, syncPi: true }, { theme: "nord", syncPi: "yes" }, { theme: "nord", syncPi: true, path: "/x" }]) assert.equal((await h.post("/api/theme", body)).status, 400, JSON.stringify(body));
+    for (const body of [{}, { theme: "nord" }, { theme: "", syncPi: true }, { theme: 4, syncPi: true }, { theme: "nord", syncPi: "yes" }, { theme: "nord", syncPi: true, path: "/x" }, { syncPi: true }, { modelIcons: "yes" }, { projectColors: true, theme: "nord" }, { projectColors: true, path: "/x" }]) assert.equal((await h.post("/api/theme", body)).status, 400, JSON.stringify(body));
     assert.equal((await h.post("/api/theme", { theme: "nord", syncPi: true }, { Origin: "https://evil.example" })).status, 403);
     assert.deepEqual(h.calls, []);
     assert.deepEqual(await (await h.post("/api/theme", { theme: "nord", syncPi: true })).json(), { status: "accepted", look: "t9" });
     assert.deepEqual(await (await h.post("/api/theme", { theme: "nord/dark", syncPi: false })).json(), { status: "accepted", look: "t9", note: "a note" });
+    h.calls.length = 0;
+    assert.equal((await h.post("/api/theme", { projectColors: false })).status, 200);
+    assert.equal((await h.post("/api/theme", { theme: "nord", syncPi: true, modelIcons: true })).status, 200);
+    assert.deepEqual(h.calls, ['marks:{"projectColors":false}', "theme:nord:true", 'marks:{"modelIcons":true}']);
     h.fail = new Error("global settings: disk full, write timed out");
     const failed = await h.post("/api/theme", { theme: "nord", syncPi: true });
     assert.deepEqual([failed.status, await failed.json()], [409, { status: "rejected", error: "global settings: disk full, write timed out" }], "a refusal is certain, whatever its words");
+  });
+});
+
+test("the snapshot carries the switches, and project tiles only while they are on and there is more than one project", async () => {
+  await withServer(async (h) => {
+    const first = async () => { const response = await fetch(`${h.base}/api/events`), reader = response.body!.getReader(); const text = new TextDecoder().decode((await reader.read()).value); await reader.cancel(); return JSON.parse(/data: (.*)\n/u.exec(text)![1]!); };
+    h.sessions = [managedSession("a", { group: "one" }), managedSession("b", { group: "two" })] as typeof h.sessions;
+    assert.deepEqual([(await first()).marks, (await first()).projects], [{ projectColors: true, modelIcons: false }, [["one", 3], ["two", 3]]]);
+    h.marks = { projectColors: false, modelIcons: true };
+    assert.deepEqual([(await first()).marks, (await first()).projects], [h.marks, undefined]);
+    h.marks = { projectColors: true, modelIcons: false };
+    h.sessions = h.sessions.slice(0, 1);
+    assert.equal((await first()).projects, undefined);
   });
 });
 

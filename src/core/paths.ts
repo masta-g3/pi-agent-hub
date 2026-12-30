@@ -43,6 +43,10 @@ export function webPushPath(env: NodeJS.ProcessEnv = process.env): string {
   return join(sessionsStateDir(env), "web-push.json");
 }
 
+export function projectColorsPath(env: NodeJS.ProcessEnv = process.env): string {
+  return join(sessionsStateDir(env), "project-colors.json");
+}
+
 export function repoHistoryPath(env: NodeJS.ProcessEnv = process.env): string {
   return join(sessionsStateDir(env), "repo-history.json");
 }

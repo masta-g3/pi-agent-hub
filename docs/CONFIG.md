@@ -85,6 +85,8 @@ Settings are in `config.json` in [Hub's state folder](#runtime-state), normally 
     "followDefault": false,
     "siteLinks": false,
     "webAutostart": false,
+    "webProjectColors": true,
+    "webModelIcons": false,
     "stallMinutes": { "EX": 45 },
     "shortcuts": [
       { "key": "C-n", "label": "refresh name", "send": "/session-name-refresh" }
@@ -101,6 +103,8 @@ Settings are in `config.json` in [Hub's state folder](#runtime-state), normally 
 | `dashboard.followDefault` | `false` | [Opens follow view](#follow-view-default) at startup | `:` |
 | `dashboard.siteLinks` | `false` | [Shows a link](#open-handoff-sites-over-ssh) instead of opening a browser | the file |
 | `dashboard.webAutostart` | `false` | Starts the [web app](#web-app) with the dashboard | `:` |
+| `dashboard.webProjectColors` | `true` | Shows [project colors](WEB.md#look) in the web app | the web app's **Theme…** |
+| `dashboard.webModelIcons` | `false` | Shows [model icons](WEB.md#look) in the web app | the web app's **Theme…** |
 | `dashboard.stallMinutes` | [see below](#slow-ticket-limits) | When a ticket counts as slow | the file |
 | `dashboard.shortcuts` | none | [Your own keys](#dashboard-shortcuts) | the file |
 | `session.worktreeDefault` | `false` | [Starts new sessions](#new-session-worktree-default) in worktree mode | `pi-hub config` |
@@ -316,6 +320,7 @@ Hub keeps its files in one state folder: `PI_AGENT_HUB_DIR` if you set it, other
 | `registry.lock` | The lock on the session list, shared with `pi-tmux-subagents` |
 | `session-favorites.json`, `repo-history.json` | Favorites and recent folders |
 | `ui-state.json` | View, filter, and folded sections |
+| `project-colors.json` | The color of each project in the web app |
 | `worktrees/<repo>/<session>-<branch>` | Git worktrees that Hub made |
 | `workspaces/<session-id>` | Folders of links for sessions with several repos |
 | `heartbeats/`, `interactions/` | Live status and connections of running sessions |
