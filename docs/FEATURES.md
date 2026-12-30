@@ -177,9 +177,16 @@ Requests lead with the request itself, then the project and title.
 | `⧉2` | Two repos |
 | `⎇` / `⇡` / `⚠` | Works in a worktree / ready to merge / worktree cleanup needs a check |
 | `⊛4/10` | Runs tickets; 4 of 10 are committed |
+| `Merge`, `Clean up`, `Check` | [Left to do](#left-to-do) after the commit |
 | `▢1` / `▣1` | Pinned in slot 1 / that pin has the keyboard |
 
 A short model name, such as `opus4.5`, shows when there is room. See [Plain terminals](CONFIG.md#plain-terminals) for ASCII and Nerd Font symbols.
+
+### Left to do
+
+After a commit, a row can say what is still left, at the right of its title: `Merge`, `Clean up`, or `Check` when a cleanup failed. With several repositories it counts them, such as `Merge 1 · Clean up 2`, or `Merge +2` where room is short. The selected session's card and the session's web page list each item with its detail, such as the pull request.
+
+The agent records this, for example through [Rules](CONFIG.md#rules-workflow). **Hub does not check GitHub**, so after you merge there, tell the agent. The label never moves a row or notifies you. No label does not prove that the work was merged.
 
 ## Details
 
@@ -461,6 +468,8 @@ Press `A`, then:
 - `d` **Done**, shown as `✓`
 - `x` **Abandoned**, shown as `⊘`
 - `a` **Archive only**, with no outcome
+
+You can also ask the agent, such as "merged, clean up and archive". It can archive, park or restore only its own session, and only when you ask.
 
 `U` returns the session to Active and clears the outcome. `z` undoes the last change, but does not reopen a pin or restart a subagent.
 

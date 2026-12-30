@@ -17,6 +17,8 @@ This release will be 2.0.0.
 
 ### Added
 
+- See what is left after a commit: a session's row says `Merge`, `Clean up` or `Check` until the agent records it as done, in the terminal and on the web. Needs the matching Rules version; run `/reload` in open sessions.
+- Ask an agent to archive its own session, such as "merged, clean up and archive". It can also park or restore it.
 - Give a session a message from a script with `pi-hub send`: it waits for a new session to start and confirms that Pi took the message. `pi-hub explain` now ends with the agent's latest message.
 - Keep every session when an agent runs a tmux cleanup that would close the live server: Hub blocks the command and tells the agent to name its own test socket. Run `/reload` in open sessions to turn it on there.
 - Edit an earlier message in the web app and continue in the same session with **Send here**. `‹ 1/2 ›` under the message switches between its versions, and the workflow step follows. **Send in new session** is still there. Run `/reload` in open sessions first, and update Rules before Hub if you use it.

@@ -3,6 +3,10 @@ import type { ManagedSession, SessionClosure } from "./types.js";
 
 export type SessionSection = "active" | "backlog" | "archived";
 
+/** Where an agent can file its own session: an outcome archives it, `active` restores it. */
+export const SESSION_MOVES = ["done", "abandoned", "backlog", "active"] as const;
+export type SessionMove = typeof SESSION_MOVES[number];
+
 export const ARCHIVE_PRUNE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 
 export function sessionSection(session: ManagedSession): SessionSection {

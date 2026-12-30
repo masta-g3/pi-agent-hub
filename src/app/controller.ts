@@ -587,7 +587,7 @@ export class SessionsController {
    * `expected` (the phone) also names the bucket and outcome it displayed, so a Restore cannot erase
    * a newer Done/Abandoned decision or act on a replaced conversation.
    */
-  async restoreSessionBucket(id: string, now = Date.now(), expected?: ParentTarget & { bucket: SessionBucket; closure?: SessionClosure }): Promise<RegistryChange | undefined> {
+  async restoreSessionBucket(id: string, now = Date.now(), expected?: ParentTarget & { bucket: SessionBucket | undefined; closure?: SessionClosure }): Promise<RegistryChange | undefined> {
     const selected = this.registry.sessions.find((session) => session.id === id);
     if (!expected && (!selected || isSubagentSession(selected))) return undefined;
     let failure: string | undefined;

@@ -3815,11 +3815,12 @@
   plan_file: agent-work/history/20261229_after-commit-001_left_to_do_label.md
   completed_at: '2026-12-29'
 - id: after-commit-002
-  status: in_progress
+  status: done
   title: Agent archives session
   subtitle: Let agents file their own session
   description: On the user request, an agent can mark its own session Done or Abandoned,
     move it to Backlog, or restore it.
   priority: 2
   created_at: '2026-12-29'
-  plan_file: agent-work/plans/after-commit-002.md
+  plan_file: agent-work/history/20261229_after-commit-002_agent_archives_session.md
+  completed_at: '2026-12-29'

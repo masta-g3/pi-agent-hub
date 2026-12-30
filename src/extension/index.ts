@@ -1,4 +1,4 @@
-import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, Theme, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { ENDPOINT_OCCUPIED, queuedSkill, startSessionInteraction } from "./session-interaction.js";
 import { heldMessages } from "./held-messages.js";
 import { messageQueue } from "./message-queue.js";
@@ -13,6 +13,7 @@ import { WORKTREE_GUIDANCE_MAX_LENGTH } from "../core/worktree-context.js";
 import { helperCompactionPath, sessionsStateDir } from "../core/paths.js";
 import { rm } from "node:fs/promises";
 import { actionDetail, actionTool, callText, CONVERSATION_TOOLS, readableCommand } from "../core/tool-action.js";
+import { SESSION_MOVES, type SessionMove } from "../core/session-bucket.js";
 import { loadThemeCommand } from "../core/theme-command.js";
 import { loadNameCommand, NAME_COMMAND_TIMEOUT_MS } from "../core/name-command.js";
 import { colorFromAnsi } from "../core/theme-color.js";
@@ -334,6 +335,30 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   pi.on("tool_call", (event) => {
     const command = event.toolName === "bash" ? (event.input as { command?: unknown }).command : undefined;
     if (typeof command === "string" && closesLiveTmux(command, process.env.TMUX)) return { block: true, reason: TMUX_GUARD_REASON };
+  });
+
+  // Only a parent files itself: a subagent follows its parent, and an unmanaged Pi has no row.
+  const ownId = process.env[SESSION_ID_ENV];
+  if (ownId && process.env[KIND_ENV] !== "subagent" && !process.env.PI_TMUX_SUBAGENTS_JOB_ID) pi.registerTool({
+    name: "move_session",
+    label: "Move Session",
+    description: "File this session in the user's pi-hub dashboard: archive it as done or abandoned, move it to the backlog, or restore it to active. It changes only this session's row; Pi keeps running and the conversation is kept. Only when the user asks, never because the work looks finished; when other work was asked for first and fails, leave the session active and say what failed.",
+    promptSnippet: "Archive, backlog or restore this session in pi-hub when the user asks",
+    promptGuidelines: [
+      "When the user asks for work before the move, such as a merge or cleanup, call move_session only after that work is verified.",
+    ],
+    // A plain schema: Hub does not depend on Pi's schema builder. Pi checks a call against it.
+    parameters: {
+      type: "object", required: ["to"], additionalProperties: false,
+      properties: { to: { type: "string", enum: SESSION_MOVES, description: "done or abandoned archives with that outcome; backlog parks it; active restores it" } },
+    } as unknown as ToolDefinition["parameters"],
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      const { to } = params as { to: SessionMove };
+      const { moveOwnSession } = await import("../app/move-own-session.js");
+      await moveOwnSession(ownId, ctx.sessionManager.getSessionId(), to);
+      const text = to === "active" ? "This session is active again." : to === "backlog" ? "This session is in the backlog." : `This session is archived as ${to}. The user can restore it with U.`;
+      return { content: [{ type: "text", text }], details: { to } };
+    },
   });
 
   pi.registerCommand?.(RELOAD_COMMAND, {
