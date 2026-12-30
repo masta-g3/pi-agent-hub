@@ -125,6 +125,14 @@ test("the last words name the newest three drawings since your prompt, by the ca
   const marked = readConversation(branch, { branchId: "b1", tools: true }).items.flatMap((item) => item.tools ?? []).filter((line) => line.widget).map((line) => line.call);
   assert.deepEqual(marked.slice(-3), drawings!.calls.map(({ call }) => call));
   assert.equal(lastWords([...branch, you("u3")], "b1", 100).drawings, undefined, "a new prompt starts without them");
+  const asked = (details: unknown, over = {}) => result("q", { toolName: "ask_user_question", details, ...over });
+  const asks = [you("u1"), says("a", draw("c1"), { type: "toolCall", id: "q", name: "ask_user_question", arguments: {} }), result("c1")];
+  const shown = (...after: unknown[]) => lastWords([...asks, ...after], "b1", 100).drawings?.calls.map(({ call }) => call);
+  assert.deepEqual(shown(), ["a:0"], "it stays while the question waits");
+  assert.equal(shown(asked({ cancelled: false, answers: [] }), says("b", { type: "text", text: "Fixed it is" })), undefined, "your answer closes it");
+  assert.deepEqual(shown(asked({ cancelled: false, answers: [] }), says("b", draw("c2")), result("c2")), ["b:0"], "one drawn after it shows");
+  assert.deepEqual(shown(asked({ cancelled: true, answers: [] })), ["a:0"]);
+  assert.deepEqual(shown(asked(undefined, { isError: true })), ["a:0"]);
 });
 
 test("the bridge gives one drawing exactly, only on the shown branch and only for a parent", async () => {

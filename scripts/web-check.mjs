@@ -21841,6 +21841,33 @@ check("drawing: the preview shows it under a request, a failed turn and the firs
   assert.equal(await page.locator(".preview-facts .drawing").count(), 1);
 });
 
+check("drawing: the preview keeps it under the question it is for and lets it go once you answer, until the next one", async (page) => {
+  const ask = QUESTION.params;
+  reset([session("a", { status: "waiting", ...attention("question", "r1", "Which layout?") })]);
+  world.spoken.add("a");
+  world.pending.set("a", [QUESTION]);
+  say("a", "user", "Show me both");
+  work("a", "Compare them.", [draws("Both layouts")]);
+  work("a", "", [["ask_user_question", ask, null]]);
+  await open(page, "/#/preview/a");
+  await insideOf(page, "Both layouts").getByText("queue").waitFor();
+  await page.locator(".block .qform").waitFor();
+  change(() => {
+    world.pending.clear();
+    ended("a", "c3-0", "ask_user_question", { details: { cancelled: false, answers: [{ questionIndex: 0, question: "Which layout?", kind: "option", answer: "Bubbles" }] } });
+    work("a", "Bubbles it is.");
+    world.sessions = [session("a", { status: "running" })];
+  });
+  await page.locator(".preview-facts").getByText("Bubbles it is.").waitFor();
+  await assertSoon(async () => assert.equal(await page.locator(".drawing").count(), 0));
+  change(() => { work("a", "", [draws("The result")]); world.sessions = [session("a", { status: "waiting", ...attention("ready", "r2", "Done") })]; });
+  await insideOf(page, "The result").getByText("queue").waitFor();
+  assert.equal(await page.locator(".drawing").count(), 1);
+  // The conversation keeps them all.
+  await openChat(page);
+  await insideOf(page, "Both layouts").getByText("queue").waitFor();
+});
+
 check("drawing: a changed theme draws it again in the new colours", async (page) => {
   reset([session("a")]);
   say("a", "user", "Draw it");

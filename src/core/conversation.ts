@@ -408,7 +408,7 @@ export interface LastWords {
   previousMessage?: { text: string; at?: number };
   drawings?: LastDrawings;
 }
-/** The newest drawings since your latest prompt, oldest first, by the calls the `widget` read takes. */
+/** The newest drawings since your latest prompt or answer, oldest first, by the calls the `widget` read takes. */
 export interface LastDrawings { branchId: string; calls: { call: string; title?: string }[] }
 export const LAST_DRAWINGS_MAX = 3;
 
@@ -448,10 +448,15 @@ const saidTexts = (entry: unknown): ConversationItem[] => {
   return message ? assistantParts(message.id, message.content, message.at).flatMap(({ said }) => said ? [said] : []) : [];
 };
 
-/** The newest drawings after `from` that the conversation shows. */
+/** You answered a questionnaire; one you cancelled says nothing about what came before it. */
+const isAnswer = (entry: unknown): boolean => isObject(entry) && entry.type === "message" && isObject(entry.message) && entry.message.role === "toolResult" && entry.message.toolName === "ask_user_question"
+  && entry.message.isError !== true && isObject(entry.message.details) && entry.message.details.cancelled === false;
+
+/** The newest drawings after `from`, and after your latest answer, that the conversation shows. */
 function lastDrawings(branch: readonly unknown[], from: number): LastDrawings["calls"] {
   const calls: LastDrawings["calls"] = [];
   for (let index = branch.length - 1; index > from && calls.length < LAST_DRAWINGS_MAX; index -= 1) {
+    if (isAnswer(branch[index])) break;
     const message = saidBy(branch[index], "assistant");
     for (let part = (message?.content.length ?? 0) - 1; part >= 0 && calls.length < LAST_DRAWINGS_MAX; part -= 1) {
       const block = message!.content[part];

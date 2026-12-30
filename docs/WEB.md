@@ -69,7 +69,7 @@ If the page loses its connection, it says **Reconnecting** and turns off sending
 
 ### Drawings
 
-Ask the agent to draw something, such as "draw how the queue works, with a slider for the workers". The drawing shows in the chat, and its sliders and buttons work. The key in its corner opens it full screen, where it starts afresh. The preview shows the newest three since your last message.
+Ask the agent to draw something, such as "draw how the queue works, with a slider for the workers". The drawing shows in the chat, and its sliders and buttons work. The key in its corner opens it full screen, where it starts afresh. The preview shows the newest three until you write or answer a question; the conversation keeps them all.
 
 - In the terminal you see its title and a link. In Pi, the link shows under the title. On the dashboard, open the call in Conversation (`c`).
 - The session must be running. If a drawing cannot load, it says why and offers **Retry**.
