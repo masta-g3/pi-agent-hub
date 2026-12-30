@@ -22,7 +22,7 @@ SOFTWARE.
 
 ---
 
-This project is a minimal Pi-native port of Agent Deck:
+This project was inspired by Agent Deck:
 https://github.com/asheshgoplani/agent-deck
 
 Agent Deck is licensed under the MIT License:

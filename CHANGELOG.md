@@ -11,7 +11,8 @@ This release will be 2.0.0.
 ### Upgrade from 1.2
 
 - Update Pi to 1.11.0 or later and Node.js to 22.19 or later first.
-- `K` / `J` no longer reorder rows. Hub sorts them by what needs you, then by last interaction.
+- `K` / `J` no longer reorder rows. Hub sorts them by what needs you, then by last interaction. In Conversation, these keys now go to your previous or next prompt.
+- If you use Rules, update it before Hub.
 - After the update, quit and reopen every dashboard, and run `/reload` in open Pi sessions. Update `pi-tmux-subagents` too if you use it.
 - If you import the package in code, see the removed exports under **Changed**.
 

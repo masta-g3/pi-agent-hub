@@ -115,6 +115,6 @@ set -g extended-keys on
 - [Changelog](CHANGELOG.md)
 - For contributors: [Development](docs/DEVELOPMENT.md) and [Structure](docs/STRUCTURE.md)
 
-## Acknowledgements
+---
 
-Hub takes its session-dashboard idea from [Agent Deck](https://github.com/asheshgoplani/agent-deck) by [Ashesh Goplani](https://github.com/asheshgoplani). It is not affiliated with Agent Deck. See `LICENSE` for its MIT notice.
+Inspired by [Agent Deck](https://github.com/asheshgoplani/agent-deck).

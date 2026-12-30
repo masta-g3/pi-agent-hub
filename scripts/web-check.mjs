@@ -13557,6 +13557,7 @@ check("readme screenshots", async (page) => {
     ["readme-web-390", VIEWPORT, "/", (themed) => rowOf(themed, "Docs refresh").waitFor()],
   ]) {
     reset(README_FLEET());
+    if (process.env.README_THEME) world.theme = webThemeSheet({ fixed: webTheme(JSON.parse(readFileSync(process.env.README_THEME, "utf8"))) });
     world.pending.set("docs", [DOCS_QUESTION]);
     world.busy.add("panel");
     const start = Date.now() - 540_000;

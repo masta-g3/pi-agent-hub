@@ -192,7 +192,7 @@ A shortcut sends one line of text to the selected session, such as a Pi command:
 - Write keys as one character, `C-x` for Ctrl, or `M-x` for Alt.
 - A shortcut works when the agent is idle, with no waiting message, open question, or unsent text in Pi. It does not run shell commands and does not work on subagents.
 - Shortcuts also appear in `:` and in the web app.
-- **Hub does not start if a shortcut uses one of its own keys.** The error names the key. Press `?` for Hub's keys. `E`, `h`, and `l` are exceptions: your shortcut takes the key, and Hub's action stays in `:`.
+- **Hub does not start if a shortcut uses one of its own keys.** The error names the key. Press `?` for Hub's keys. `E`, `K`, `J`, `h`, and `l` are exceptions: your shortcut takes the key, and Hub's action stays in `:`.
 
 ## New-session worktree default
 
