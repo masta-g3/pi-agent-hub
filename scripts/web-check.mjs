@@ -9531,6 +9531,34 @@ check("a parent's gutter key unfolds its subagents; a micro row opens the child 
   await page.waitForFunction(() => !document.querySelector(".micro"));
 });
 
+check("the open subagent's own row is the one marked in the sidebar, through updates, and its parent's while folded", async (page) => {
+  await page.setViewportSize(WIDE_1200);
+  reset(LIST_KIDS());
+  await open(page);
+  const fold = rowOf(page, "Project Notes").getByRole("button", { name: "Project Notes: subagents" });
+  await fold.click();
+  const micros = microsOf(page, "Project Notes");
+  const marked = () => page.locator('#side :is(.row-main, .micro)[aria-current="page"]').evaluateAll((all) => all.map((el) => (el.querySelector(".micro-name") ?? el.querySelector(".title")).textContent));
+  const plate = (row) => row.evaluate((el) => getComputedStyle(el.closest("li")).backgroundColor);
+  const plain = await plate(micros.first());
+  await micros.first().click();
+  await assertSoon(async () => assert.deepEqual(await marked(), ["helper-notes"]));
+  assert.notEqual(await plate(micros.first()), plain);
+  if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, "open-helper.png") });
+  await page.getByRole("button", { name: /^Next subagent/u }).click();
+  await assertSoon(async () => assert.deepEqual(await marked(), ["asker"]));
+  assert.equal(await plate(micros.first()), plain);
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "k2" ? { ...row, taskPreview: "another task" } : row); });
+  await micros.nth(1).locator(".micro-text", { hasText: "another task" }).waitFor();
+  assert.deepEqual(await marked(), ["asker"]);
+  await fold.click();
+  await assertSoon(async () => assert.deepEqual(await marked(), ["Project Notes"]));
+  await fold.click();
+  await assertSoon(async () => assert.deepEqual(await marked(), ["asker"]));
+  await rowOf(page, "Project Notes").locator(".row-main").click();
+  await assertSoon(async () => assert.deepEqual(await marked(), ["Project Notes"]));
+});
+
 check("finished subagents fold under one line: a tap lists them, a failed one stays, a search shows its match", async (page) => {
   // One time for all: a clock read each would put them in an order of its own.
   const at = Date.now() - 60_000;

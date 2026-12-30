@@ -1581,7 +1581,7 @@ const asksWords = (child) => [h("span", { class: "glyph request", role: "img", "
 /** One subagent under its parent: branch mark, state, name, its step, then its DOING or task. */
 function microRow(parent, child, depth) {
   const word = rowWord(child);
-  return nestedItem({}, depth, h("a", { class: child.attention === "ready" ? "micro ready" : "micro", href: `#/s/${parent.id}/a/${child.id}`, "data-focus": `child:${parent.id}:${child.id}`, onclick: (event) => openChildFromList(event, parent.id, child.id) },
+  return nestedItem({}, depth, h("a", { class: child.attention === "ready" ? "micro ready" : "micro", href: `#/s/${parent.id}/a/${child.id}`, "aria-current": parent.id === route() && child.id === childRoute() ? "page" : undefined, "data-focus": `child:${parent.id}:${child.id}`, onclick: (event) => openChildFromList(event, parent.id, child.id) },
     h("span", { class: "branch", "aria-hidden": "true" }, "└"),
     // The child's own request replaces its state glyph, as on the dashboard's micro row.
     stateGlyph(child, child.attention, { title: child.attention ? KIND_LABELS[child.attention] : word, "aria-hidden": "true" }),
@@ -1654,9 +1654,11 @@ function rowParts(session, board, tier, preview = false) {
   const fault = isFault(session);
   // A failed turn leads its row; the older request stays in the session's own view.
   const attention = turnFailed(session) ? undefined : session.attention;
-  const open = session.id === route();
   const fold = childFold(session, board);
   const { query, children, treeOpen, shown, ended } = fold;
+  // One row is the open one: the open subagent's own while it shows, else its parent.
+  const openChildId = session.id === route() && shown.find((child) => child.id === childRoute())?.id;
+  const open = session.id === route() && !openChildId;
   // Every working row starts with its project; under a repository heading that says the same it adds nothing.
   const archived = tier === "archived";
   const project = !archived && !(tier?.startsWith("repo:") && session.repo?.same) ? session.group : "";
@@ -1722,7 +1724,7 @@ function rowParts(session, board, tier, preview = false) {
       ["main", JSON.stringify([own, tileSlot(session.group), vendorOf(session), open, preview, board, project, showGroup, underNew, compact, hidden, expanded]), main],
       ["receipt", JSON.stringify([receipt ?? null, Boolean(receipt?.undo && state.undo?.token === receipt.undo)]), receipt && (() => receiptLine(session.id))],
     ],
-    micro: [`micro:${session.id}`, JSON.stringify([shown, more, ended, showEnded]), micro],
+    micro: [`micro:${session.id}`, JSON.stringify([shown, more, ended, showEnded, openChildId]), micro],
   };
 }
 

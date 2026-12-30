@@ -344,9 +344,9 @@ kbd {
 .row-main { display: block; padding: var(--s2) var(--s4) var(--s2) var(--pad, 0); min-height: var(--tap); line-height: var(--lh-code); }
 .row-main:focus-visible, .tier-head:focus-visible, .micro:focus-visible { outline-offset: -2px; }
 /* The open row: a tint and an edge. Its parts take the tones that read on the tint; the edge keeps the accent. */
-#side .row:has(> [aria-current], > [aria-details]) { background: var(--picked); }
-#side .row:has(> [aria-current], > [aria-details])::before { content: ""; position: absolute; inset: var(--s2) auto var(--s2) 0; width: var(--stripe); border-radius: 0 var(--stripe) var(--stripe) 0; background: var(--accent); }
-:is(#side, .board) .row:has(> [aria-current], > [aria-details]) > * {
+#side :is(.row, .micro-list > li):has(> [aria-current], > [aria-details]) { background: var(--picked); }
+#side :is(.row, .micro-list > li):has(> [aria-current], > [aria-details])::before { content: ""; position: absolute; inset: var(--s2) auto var(--s2) 0; width: var(--stripe); border-radius: 0 var(--stripe) var(--stripe) 0; background: var(--accent); }
+:is(#side, .board) :is(.row, .micro-list > li):has(> [aria-current], > [aria-details]) > * {
   --text: var(--ink); --muted: var(--on-muted); --success: var(--on-success); --warning: var(--on-warning); --error: var(--on-error); --accent: var(--on-link);
 }
 .sub-row + .sub-row { margin-top: var(--s1); }
@@ -481,7 +481,7 @@ kbd {
 }
 .key-face { display: inline-flex; align-items: center; min-height: 28px; border-radius: var(--r-key); transition: background-color var(--d-hover) var(--ease); }
 .next-request:active .key-face { background: var(--press); }
-/* Subagent micro rows: one line each, no plate, a full-height hit box. */
+/* Subagent micro rows: one line each, a plate only when open, a full-height hit box. */
 .micro-list { margin-top: calc(var(--s1) * -1); padding-bottom: var(--s1); }
 .micro {
   display: flex; align-items: center; gap: var(--s2); width: 100%; min-height: var(--tap); padding: 0 var(--s4) 0 calc(var(--pad) + var(--indent, 0px));
@@ -494,7 +494,7 @@ kbd {
 .micro-name { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 600; }
 .micro .step { flex: none; font-size: var(--t-xs); }
 .micro-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.micro-list > li { display: flex; align-items: center; }
+.micro-list > li { position: relative; display: flex; align-items: center; border-radius: var(--r-input); }
 .micro-list .micro { flex: 1 1 auto; min-width: 0; }
 .micro-remove { flex: none; padding: 0 var(--s4) 0 var(--s2); font-size: var(--t-sm); }
 .micro-remove:not(:hover, :focus-visible) { color: var(--muted); }
@@ -1553,7 +1553,7 @@ dialog[open]:has(> .file-sheet) { display: flex; flex-direction: column; overflo
 
 /* High-contrast modes draw no backgrounds: selection becomes a border, meters keep their number. */
 @media (forced-colors: active) {
-  :is(#side, .board) .row:has(> [aria-current], > [aria-details]) { outline: 2px solid Highlight; outline-offset: -2px; }
+  :is(#side, .board) :is(.row, .micro-list > li):has(> [aria-current], > [aria-details]) { outline: 2px solid Highlight; outline-offset: -2px; }
   .meter i, .readout .meter i { forced-color-adjust: none; border: 1px solid CanvasText; background: Canvas; }
   .meter i.on, .readout .meter i.on, .meter.warn i.on { background: CanvasText; }
   .readout { border: var(--hairline) solid CanvasText; }
