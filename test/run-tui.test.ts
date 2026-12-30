@@ -456,6 +456,18 @@ test("buildNewFormContext includes history paths without sessions", () => {
   assert.deepEqual(context.knownCwds, ["/dashboard", "/repo/api", "/repo/web"]);
 });
 
+test("buildNewFormContext offers no folder made for one session or ticket", () => {
+  const restore = overrideEnv({ PI_AGENT_HUB_DIR: "/hub", AGENT_WORKTREES_DIR: "/tickets" });
+  try {
+    const context = buildNewFormContext({
+      cwd: "/dashboard",
+      sessions: [session("ticket", "/tickets/web-007/hub", "hub", ["/tickets/web-007/rules", "/repo/docs"])],
+      historyCwds: ["/tickets/old-001/plaza", "/hub/worktrees/wf/gone-topic", "/hub/workspaces/abc", "/tickets-notes", "/repo/api"],
+    });
+    assert.deepEqual(context.knownCwds, ["/dashboard", "/repo/docs", "/tickets-notes", "/repo/api"]);
+  } finally { restore(); }
+});
+
 test("buildNewFormContext dedupes selected registry and history paths by rank", () => {
   const selected = session("api", "/repo/api", "backend", ["/repo/web"]);
   const context = buildNewFormContext({

@@ -8,7 +8,7 @@ import { appendFile } from "node:fs/promises";
 import { plainTerminalText } from "../core/terminal-text.js";
 import { ProcessTerminal, TuiMainScreen } from "@earendil-works/pi-tui";
 import { errorMessage, readJsonOr, writeJsonAtomic } from "../core/atomic-json.js";
-import { uiStatePath } from "../core/paths.js";
+import { isTemporaryCheckout, uiStatePath } from "../core/paths.js";
 import { loadRegistry } from "../core/registry.js";
 import { listChangedFiles, readChangedFile } from "./changed-files.js";
 import { readHandoffDiff } from "./handoff-diff.js";
@@ -160,8 +160,7 @@ export function buildNewFormContext(input: { cwd: string; sessions: ManagedSessi
     [selectedCwd],
     [input.cwd],
     selectedExtraCwds,
-    registryCwds,
-    historyCwds,
+    [...registryCwds, ...historyCwds].filter((cwd) => !isTemporaryCheckout(cwd)),
   );
   return {
     cwd: selectedCwd,

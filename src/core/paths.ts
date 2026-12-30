@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { STATE_DIR_BASENAME, STATE_ENV } from "./names.js";
 
 export function agentDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -61,6 +61,16 @@ export function multiRepoWorkspacePath(sessionId: string, env: NodeJS.ProcessEnv
 
 export function worktreesDir(env: NodeJS.ProcessEnv = process.env): string {
   return join(sessionsStateDir(env), "worktrees");
+}
+
+/** Where the shared ticket workflow keeps its worktrees; Hub does not own them. */
+export function ticketWorktreesDir(env: NodeJS.ProcessEnv = process.env): string {
+  return resolve(env.AGENT_WORKTREES_DIR ?? join(homedir(), ".local", "share", "agent-worktrees"));
+}
+
+/** A folder made for one session or ticket (a worktree or a multi-repo workspace), so never one to offer for a new session. */
+export function isTemporaryCheckout(path: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  return [worktreesDir(env), multiRepoWorkspacesDir(env), ticketWorktreesDir(env)].some((root) => path === root || path.startsWith(root + sep));
 }
 
 export function worktreePath(repoName: string, sessionId: string, branchSlug: string, env: NodeJS.ProcessEnv = process.env): string {

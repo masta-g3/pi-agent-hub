@@ -130,6 +130,7 @@ This release will be 2.0.0.
 
 ### Fixed
 
+- **New session** no longer suggests folders made for one ticket or session, such as worktrees and multi-repo workspaces, in the web app or in the terminal's recent folders.
 - Web app: a double tap on **Steer** no longer stops the turn, and a second Enter no longer sends the next step. While comparing option previews no key can send another choice, and text that a choice or **Use as reply** replaced comes back with **Undo**.
 - Web app: a preview shows what a subagent asks with a link to it, **Resume** and **Restart…** keep you on the session, and typing a command's whole name in **All actions** picks it before sessions that mention it.
 - `pi-hub restart`, and `stop` then `start`, resume the conversation of a session that ran without a dashboard or the web app, instead of starting a new one.

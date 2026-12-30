@@ -12,7 +12,6 @@ import { errorMessage, isErrno } from "../core/atomic-json.js";
 import { effectiveDashboardShortcuts, effectiveStallMinutes, effectiveWorktreeDefault } from "../core/config.js";
 import { listFolder } from "../core/folders.js";
 import { CLI_COMMAND } from "../core/names.js";
-import { worktreesDir } from "../core/paths.js";
 import { historicalForkSource, loadRegistry } from "../core/registry.js";
 import { missedRestore } from "../core/session-undo.js";
 import { sameInteractionTarget } from "../core/session-interaction.js";
@@ -166,13 +165,13 @@ export function webNewSession(deps: {
   let worktrees: Promise<unknown> = Promise.resolve();
   return {
     /**
-     * The dashboard's known repositories, without any Hub-owned worktree, so the phone starts sessions only in source repos.
+     * The dashboard's known repositories, without worktrees or workspaces made for one session or ticket, so the phone starts sessions only in source repos.
      * No launch directory: where the headless server was started says nothing about the user's projects.
      */
     async options() {
       const sessions = controller.snapshot().registry.sessions;
       const worktrees = new Set(sessions.flatMap((session) => sessionWorktrees(session).map((worktree) => worktree.path)));
-      const known = distinctDirectories(buildNewFormContext({ cwd: "", sessions, historyCwds }).knownCwds?.filter((cwd) => !worktrees.has(cwd) && !cwd.startsWith(`${worktreesDir()}/`)) ?? []).slice(0, NEW_SESSION_REPOS);
+      const known = distinctDirectories(buildNewFormContext({ cwd: "", sessions, historyCwds }).knownCwds?.filter((cwd) => !worktrees.has(cwd)) ?? []).slice(0, NEW_SESSION_REPOS);
       // A favorites file that cannot be read must not stop a start in a known repository.
       const { favorites, favoritesError } = await loadSessionFavorites().then(
         (store) => ({ favorites: [...store.favorites].sort((a, b) => a.name.localeCompare(b.name)), favoritesError: undefined }),

@@ -1,8 +1,8 @@
 import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { isErrno, isObject } from "./atomic-json.js";
-import { multiRepoWorkspacesDir, worktreesDir } from "./paths.js";
+import { multiRepoWorkspacesDir, ticketWorktreesDir, worktreesDir } from "./paths.js";
 import type { ManagedSession } from "./types.js";
 import type { UsageHistory } from "./usage.js";
 
@@ -34,7 +34,7 @@ async function exists(path: string): Promise<boolean> {
 async function repoName(path: string): Promise<string> {
   const hubWorktree = below(worktreesDir(), path);
   if (hubWorktree && hubWorktree.length >= 2) return hubWorktree[0]!;
-  const tickets = resolve(process.env.AGENT_WORKTREES_DIR ?? join(homedir(), ".local", "share", "agent-worktrees"));
+  const tickets = ticketWorktreesDir();
   const ticket = below(tickets, path);
   if (ticket) {
     const record = ticket[0] ? await ticketRecord(join(tickets, ticket[0])) : undefined;
