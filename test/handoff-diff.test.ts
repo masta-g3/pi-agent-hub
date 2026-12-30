@@ -82,7 +82,7 @@ test("a staged new file shows its text; literal paths and text never become comm
   for (const name of ["-option.txt", "*.txt", ":(glob)*.txt", "file name.txt"]) {
     write(name, "\x1b[31mne\rw\x1b[0m\u202e\r\n");
     git("--literal-pathspecs", "add", "--", name);
-    assert.deepEqual(await open(cwd, `./${name}`), { text: "new\n", added: true });
+    assert.deepEqual(await open(cwd, `./${name}`), { text: "new\n", path: name, added: true });
   }
 });
 
@@ -257,11 +257,11 @@ test("a Git folder that belongs to another repository is refused, as Changed fil
 test("a new file shows its text, a committed document too, and an ignored or secret one is refused with the reason", async (t) => {
   const { cwd, git, write, commit } = fixture(t);
   write("plan.md", "# Plan\r\n\x1b[31m- one\u202e\n");
-  assert.deepEqual(await open(cwd, "plan.md"), { text: "# Plan\n- one\n", added: true });
+  assert.deepEqual(await open(cwd, "plan.md"), { text: "# Plan\n- one\n", path: "plan.md", added: true });
   write("empty.txt", "");
-  assert.deepEqual(await open(cwd, "empty.txt"), { text: "", added: true });
+  assert.deepEqual(await open(cwd, "empty.txt"), { text: "", path: "empty.txt", added: true });
   commit();
-  assert.deepEqual(await open(cwd, "plan.md"), { text: "# Plan\n- one\n" });
+  assert.deepEqual(await open(cwd, "plan.md"), { text: "# Plan\n- one\n", path: "plan.md" });
   assert.equal(await open(cwd, "other.txt"), "", "an unchanged file that is no document has no changes");
   write("plan.md", "# Plan\n- two\n");
   assert.match(await review(cwd, "plan.md"), /\+- two/);
@@ -283,7 +283,7 @@ test("a new file opens before the first commit", async (t) => {
   mkdirSync(cwd);
   execFileSync("git", ["init", "-q"], { cwd });
   writeFileSync(join(cwd, "plan.md"), "# Plan\n");
-  assert.deepEqual(await open(cwd, "plan.md"), { text: "# Plan\n", added: true });
+  assert.deepEqual(await open(cwd, "plan.md"), { text: "# Plan\n", path: "plan.md", added: true });
 });
 
 test("a file in a linked worktree of the session's repositories opens, and nothing else outside them", async (t) => {
@@ -294,7 +294,7 @@ test("a file in a linked worktree of the session's repositories opens, and nothi
   const plan = join(tree, "plans/plan.md");
   writeFileSync(plan, "# Plan\n");
   writeFileSync(join(tree, "src/file.txt"), "edited\n");
-  for (const path of [plan, realpathSync(plan)]) assert.deepEqual(await open(cwd, path), { text: "# Plan\n", added: true });
+  for (const path of [plan, realpathSync(plan)]) assert.deepEqual(await open(cwd, path), { text: "# Plan\n", path: "plans/plan.md", added: true });
   assert.match(await review(cwd, join(tree, "src/file.txt")), /-base\n\+edited/);
   // A session in a folder of its repository reads that folder of the worktree only.
   assert.match(await review(join(cwd, "src"), join(tree, "src/file.txt")), /\+edited/);
@@ -304,7 +304,7 @@ test("a file in a linked worktree of the session's repositories opens, and nothi
   mkdirSync(main);
   execFileSync("git", ["init", "-q"], { cwd: main });
   await assert.rejects(open(main, plan), /outside the session/, "another repository's worktree");
-  assert.deepEqual(await open(main, plan, { additionalCwds: [cwd] }), { text: "# Plan\n", added: true });
+  assert.deepEqual(await open(main, plan, { additionalCwds: [cwd] }), { text: "# Plan\n", path: "plans/plan.md", added: true });
   assert.match(await review(cwd, "src/file.txt"), /^$/);
   // Guards hold there too.
   writeFileSync(join(tree, ".env"), "KEY=1\n");

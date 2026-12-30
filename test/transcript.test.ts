@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { readConversation } from "../src/core/conversation.js";
-import { acceptPage, groupSummary, hunkLabel, newTranscript, otherChanges, partsSummary, runParts, runSummary, type Transcript } from "../src/core/transcript.js";
+import { acceptPage, groupSummary, hunkLabel, newTranscript, otherChanges, partsSummary, patchPath, runParts, runSummary, type Transcript } from "../src/core/transcript.js";
 
 type Entry = { type: "message"; id: string; message: { role: string; content: string } };
 const entry = (id: string, role: string, content: string): Entry => ({ type: "message", id, message: { role, content } });
@@ -216,10 +216,11 @@ test("a hunk's line reads as the lines it covers", () => {
 
 test("other changes leave out the reviewed file, count the unlisted ones, and stay unknown when a repository failed", () => {
   const files = [{ path: "a.ts" }, { path: "src/b.ts" }];
-  assert.equal(otherChanges([{ files, more: 3 }], "--- a/src/b.ts\n+++ b/src/b.ts\n@@ -1 +1 @@\n"), 4);
-  assert.equal(otherChanges([{ files, more: 0 }], ""), undefined);
-  assert.equal(otherChanges([{ files: [{ path: "a.ts" }], more: 0 }], "+++ b/a.ts\n"), 0);
-  assert.equal(otherChanges([{ files, more: 0 }, { files: [], more: 0, error: "Not a Git repository" }], "+++ b/a.ts\n"), undefined);
+  assert.equal(otherChanges([{ files, more: 3 }], patchPath("--- a/src/b.ts\n+++ b/src/b.ts\n@@ -1 +1 @@\n")), 4);
+  assert.equal(otherChanges([{ files, more: 0 }], patchPath("")), undefined);
+  assert.equal(otherChanges([{ files, more: 0 }], "in/another/worktree.ts"), undefined);
+  assert.equal(otherChanges([{ files: [{ path: "a.ts" }], more: 0 }], "a.ts"), 0);
+  assert.equal(otherChanges([{ files, more: 0 }, { files: [], more: 0, error: "Not a Git repository" }], "a.ts"), undefined);
 });
 
 const step = (id: string, text: string, tools: import("../src/core/conversation.js").ToolLine[], times: { at?: number; until?: number } = {}) =>

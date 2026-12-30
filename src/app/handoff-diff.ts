@@ -19,7 +19,7 @@ function entry(output: Buffer, path: string, source: "index" | "tree"): string {
 }
 
 /** A patch against the last commit, or the whole text of a file it cannot compare: a new one (`added`), or an unchanged document. */
-export type HandoffFile = string | { text: string; added?: true };
+export type HandoffFile = string | { text: string; path: string; added?: true };
 
 /** The file inside the session's own folders, or in the same folder of a linked worktree of their repositories. */
 async function located(session: RuntimeSession, artifact: string, signal: AbortSignal): Promise<Awaited<ReturnType<typeof checkedPath>>> {
@@ -65,11 +65,11 @@ async function compare(session: RuntimeSession, artifact: string, signal: AbortS
     entry(index, path, "index");
   }
   const tree = head ? await git(root, ["ls-tree", "-z", head, "--", path], signal, 8192, { env }) : Buffer.alloc(0);
-  if (!tree.length) return { text: readable(after), added: true };
+  if (!tree.length) return { text: readable(after), path, added: true };
   const before = await git(root, ["cat-file", "blob", entry(tree, path, "tree")], signal, INPUT_LIMIT, { env });
   if (withheld(repo, path, before)) throw new ReviewError(`${HIDDEN}.`);
   // A document is for reading, also once it is committed.
-  if (isDocument(path) && before.equals(after)) return { text: readable(after) };
+  if (isDocument(path) && before.equals(after)) return { text: readable(after), path };
   return patch(before, after, path, signal);
 }
 

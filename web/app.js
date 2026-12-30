@@ -1,5 +1,5 @@
 // Web app for pi-agent-hub. Producer text only ever reaches the page through text nodes.
-import { acceptPage, callParts, callResult, clearTranscript, newTranscript, runSummary, shownItems, sizeLabel, toolCount, hunkLabel, otherChanges, groupSummary, partsSummary, runParts, runningLabel } from "/transcript.js";
+import { acceptPage, callParts, callResult, clearTranscript, newTranscript, runSummary, shownItems, sizeLabel, toolCount, hunkLabel, otherChanges, patchPath, groupSummary, partsSummary, runParts, runningLabel } from "/transcript.js";
 import { earlierLabel, earlierRows, findWhole, isCut, messageTitle, newEarlier, readEarlier, readWhole, sameTurn, showNewest, wantsWhole, wholeOf } from "/earlier.js";
 import { editRefusal, settleSent, settleWaiting, storedEdit, waitingTurns } from "/chat.js";
 import { editablePrompt, promptHistory, promptLabel, readBack, QUEUED_SENT, QUEUED_WHEN, queuedLabel, queuedLines, queuedRest, repeatsText, splitPrompt } from "/prompt.js";
@@ -2706,40 +2706,31 @@ function shortPath(path) {
   return parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : path;
 }
 
-/** How long a patch waits for the list of the other changed files. */
-const LIST_WAIT_MS = 400;
-/** Only the exact artifact can receive a result. A deferred pane can keep a completed patch, never a pending read. */
-async function reviewDiff(id, proof, output, row) {
-  const loading = h("p", { role: "status" }, "Reading changes…");
-  output.hubComplete = false;
-  row.querySelector(".other-files")?.remove();
-  output.replaceChildren(loading);
-  // Read together with the rest of the change, whose key then comes with the patch and moves nothing.
+/**
+ * The file a handoff names, in a window of its own: the page behind it keeps its place and its size. It stays on the
+ * file it was opened for, also when the request behind it is replaced.
+ */
+async function openFile(id, proof, artifact) {
+  const body = h("section", { class: "patch file-body", tabIndex: 0, "aria-label": proof.document ? "File" : "File changes" }, h("p", { role: "status" }, "Reading…"));
+  const foot = h("div", { class: "sheet-foot" }, closeButton());
+  const isOpen = openSheet("File", () => h("div", { class: "sheet file-sheet" },
+    h("div", {}, h("h2", {}, artifact.split("/").pop()), h("div", { class: "file-place" }, h("span", { class: "path muted", title: artifact }, artifact), copyKey(artifact, artifact))), body, foot));
+  // The keyboard scrolls the file at once.
+  body.focus({ preventScroll: true });
   const list = post(`/api/sessions/${encodeURIComponent(id)}/changes`, {});
   const { kind, data } = await post(`/api/sessions/${encodeURIComponent(id)}/diff`, { token: proof.token });
-  const early = await Promise.race([list, new Promise((resolve) => setTimeout(resolve, LIST_WAIT_MS))]);
-  if (!loading.isConnected) return;
+  if (!isOpen()) return;
   if (kind !== "accepted" || typeof (data.patch ?? data.text) !== "string") {
-    output.replaceChildren(h("p", { class: "notice", role: "alert" }, data.error ?? "Changes unavailable. Try again."));
+    body.replaceChildren(h("p", { class: "notice", role: "alert" }, data.error ?? "File unavailable. Try again."));
     return;
   }
-  output.hubComplete = true;
-  if (data.text !== undefined) {
-    output.replaceChildren(h("p", { role: "status" }, data.added ? "New file, not committed yet" : "No changes since the last commit"),
-      !data.text ? h("p", {}, "Empty file") : proof.document ? h("div", { class: "preview-copy md" }, renderMarkdown(data.text, inert)) : h("pre", {}, data.text));
-    return;
-  }
-  output.replaceChildren(h("p", { role: "status" }, "Current working tree vs HEAD"),
-    data.patch ? h("pre", {}, data.patch.split(/^@@ /mu, 1)[0]) : h("p", {}, "No changes."), ...hunkNodes(data.patch));
+  if (data.text === undefined) body.replaceChildren(h("p", { role: "status" }, "Current working tree vs HEAD"), ...(data.patch ? hunkNodes(data.patch) : [h("p", {}, "No changes.")]));
+  else body.replaceChildren(h("p", { role: "status" }, data.added ? "New file, not committed yet" : "No changes since the last commit"),
+    !data.text ? h("p", {}, "Empty file") : proof.document ? h("div", { class: "preview-copy md" }, renderMarkdown(data.text, inert)) : h("pre", {}, data.text));
   // The evidence names one file. The rest of the change is a key away, once the list says there is more.
-  const shown = output.lastChild;
-  const { kind: listed, data: changes } = early ?? await list;
-  const others = listed === "accepted" && otherChanges(changes.repos, data.patch);
-  if (!others || !shown.isConnected) return;
-  const key = () => h("button", { class: "link-btn other-files", type: "button", onclick: () => void openChanges(id) }, `${others} other ${others === 1 ? "file" : "files"} changed ›`);
-  // A list that took longer shows only under the diff.
-  if (early) row.append(key());
-  output.append(key());
+  const { kind: listed, data: changes } = await list;
+  const others = listed === "accepted" && otherChanges(changes.repos, data.path ?? patchPath(data.patch));
+  if (others && isOpen()) foot.prepend(h("button", { class: "link-btn other-files", type: "button", onclick: () => void openChanges(id) }, `${others} other ${others === 1 ? "file" : "files"} changed ›`));
 }
 
 /** A patch's hunks, each folding under the lines it covers. */
@@ -2755,42 +2746,37 @@ function artifactPart(session) {
   // Chat can briefly retain its last detail after the row disappears from the fleet.
   const proof = session.evidence && !spentRequest(session) && openRow()?.evidence?.token === session.evidence.token ? session.evidence : undefined;
   return ["artifact", [artifact, proof?.token], artifact && (() => {
-    const { row, button, output } = evidence(session.id, artifact, proof);
-    return h("div", { class: "artifact" }, row, button, output);
+    return h("div", { class: "artifact" }, ...evidence(session.id, artifact, proof));
   })];
 }
 
 function evidence(id, artifact, proof) {
   const face = h("span", { class: "path", title: artifact }, proof?.kind === "file" ? shortPath(artifact) : artifact);
   const row = h("div", { class: "ev" }, h("span", { class: "label" }, "Evidence"), h("span", { class: "ev-value" }, face, copyKey(artifact, artifact)));
-  return proof ? { row, ...evidenceKey(id, proof, row, "btn primary", proof.action) } : { row };
+  return [row, proof && evidenceKey(id, proof, artifact, "btn primary")];
 }
 
-/** The key that inspects a handoff's evidence, bound to its token, and where a patch shows. */
-function evidenceKey(id, proof, row, look, label) {
+/** The key that inspects a handoff's evidence, bound to its token. */
+function evidenceKey(id, proof, artifact, look) {
   const site = proof.kind === "site";
-  const output = site ? undefined : h("section", { class: "patch", "aria-label": proof.document ? "File" : "File changes" });
   const button = h("button", { class: `${look} evidence-key`, type: "button", "data-token": proof.token,
-    title: site ? "Open site in a new tab (V)" : `${label} (V)`, onclick: () => {
+    title: site ? "Open site in a new tab (V)" : `${proof.action} (V)`, onclick: () => {
       if (!button.isConnected) return;
       const passive = paneRequest();
       if (passive?.evidence?.token === proof.token) holdPane(passive);
       if (site) window.open(`/api/sessions/${encodeURIComponent(id)}/site?token=${encodeURIComponent(proof.token)}`, "_blank", "noopener,noreferrer");
-      else void reviewDiff(id, proof, output, row);
-    } }, label);
-  return { button, output };
+      else void openFile(id, proof, artifact);
+    } }, proof.action);
+  return button;
 }
 
-/** A preview's evidence: a link that names what it opens, never a raw address; the patch opens under it. */
+/** A preview's evidence: a link that names what it opens, never a raw address. */
 function evidenceFact(session, proof) {
   const artifact = session.attention.artifact;
   if (!proof) return h("div", {}, cardField("Evidence", h("span", { class: "ev-line" }, h("span", { class: "path" }, artifact), copyKey(artifact, artifact))));
   const line = h("span", { class: "ev-line" });
-  const { button, output } = evidenceKey(session.id, proof, line, "link-btn", proof.action);
-  line.append(button, ...(proof.kind === "file" ? [h("span", { class: "path muted", title: artifact }, shortPath(artifact)), copyKey(artifact, artifact)].filter(Boolean) : []));
-  const el = h("div", {}, cardField("Evidence", line), output);
-  el.hubOutput = output;
-  return el;
+  line.append(evidenceKey(session.id, proof, artifact, "link-btn"), ...(proof.kind === "file" ? [h("span", { class: "path muted", title: artifact }, shortPath(artifact)), copyKey(artifact, artifact)].filter(Boolean) : []));
+  return h("div", {}, cardField("Evidence", line));
 }
 
 /**
@@ -7752,7 +7738,6 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const goal = session.subtitle ?? card?.goal;
   const outcome = !copy && resting && !working ? card?.lastOutcome : undefined;
   const headline = asking || ordinary ? undefined : copy?.title ?? copy?.text ?? outcome;
-  const patch = deferred && body.hubHandoff && (body.hubParts?.get("evidence")?.el.hubOutput ?? body.hubParts?.get("held-patch")?.el);
   // A failed poll must not collapse the page under the reader. The body belongs to this exact
   // session, bridge and request. Keep only its displayed text, never stale interaction controls.
   const lost = data?.unavailable && session.canInteract;
@@ -7881,7 +7866,6 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ["recommendation", copy?.recommendation ?? "", copy?.recommendation && (() => h("p", { class: "pre preview-copy preview-next" }, h("span", { class: "label" }, "Recommends"), ": ", h("span", {}, copy.recommendation)))],
     ["resume", blocked, session.status === "error" && !question && !reloading(session) && (() => h("div", {}, resumeKey(session, blocked, "btn")))],
     ["said", true, !ordinary && showMessage && !folded && session.status !== "error" && (() => h("div", {}, session.turnEnd && h("p", { class: "said-meta" }, `Last message before it ${turnFailed(session) ? "failed" : "stopped"}`), saidSection(memo)))],
-    ["held-patch", true, patch?.hubComplete && (() => patch)],
     ["request", request?.tone, request?.parts.length > 0 && (() => h("section", { class: `block ${request?.tone ?? "request"}` }))],
     ["asked", true, question && showPrompt && (() => h("div", { class: "preview-asked" }))],
     ...(leads ? [asksPart] : []),

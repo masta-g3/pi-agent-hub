@@ -297,7 +297,7 @@ test("a review names its hunks in words and says how many other files changed, w
 
 test("a new document reads as Markdown and other new files as they are, never coloured as a diff", async () => {
   for (const [artifact, shown] of [["plan.md", /• one|- one/], ["notes.txt", /- one/]] as const) {
-    const { view, render } = handoff(artifact, { readHandoffDiff: async () => ({ text: "# The plan\n\n- one\n- **two**\n", added: true }) });
+    const { view, render } = handoff(artifact, { readHandoffDiff: async () => ({ text: "# The plan\n\n- one\n- **two**\n", path: artifact, added: true }) });
     render();
     view.handleInput("V");
     await setImmediate();

@@ -1486,7 +1486,18 @@ body.on-child .key-foot kbd:has(.next-cap) { display: none; }
 .diff-add { color: var(--diff-add); }
 .diff-del { color: var(--diff-del); }
 .patch summary { display: list-item; padding-block: var(--s2); color: var(--muted); font-weight: 400; }
-.other-files { align-self: flex-start; padding-inline: 0; font-size: var(--t-sm); font-weight: 500; }
+/* The file a handoff names: its body scrolls, its name and keys stay. */
+dialog[open]:has(> .file-sheet) { display: flex; flex-direction: column; overflow: hidden; }
+.file-sheet { min-height: 0; }
+.file-sheet > * { flex: none; }
+.file-sheet h2 { overflow-wrap: anywhere; }
+.file-place { display: flex; align-items: center; gap: var(--s2); }
+.file-place > .path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-sheet > .file-body { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.file-body > [role="status"]:first-child:not(:last-child) { padding-bottom: var(--s3); }
+.file-body:focus-visible { outline-offset: -2px; }
+.file-sheet .other-files { margin-right: auto; padding-inline: 0; }
+@media (min-width: 700px) { dialog[open]:has(> .file-sheet) { width: min(100% - var(--s5) * 2, 920px); } }
 /* On a phone the way in is a row of its own: the whole column, its chevron at the end. */
 .preview-open { display: flex; }
 .preview-open .conversation-key { --face-gap: 2px; flex: 1; display: flex; align-items: center; justify-content: space-between; font-size: var(--t-md); }

@@ -139,6 +139,7 @@ This release will be 2.0.0.
 ### Fixed
 
 - Web app: the empty part of a progress meter shows on the selected row, in every theme.
+- Read a handoff's file or diff in a window over the page in the web app, closed with `Esc` or **Close**. It opened inside the page, with no way to close it.
 - Open a new file a handoff names, such as a plan, also in a separate worktree of the session's repository: a document has **Open file** and shows formatted. It said "Diff unavailable for this file". When a file cannot open, Hub now says why.
 - Read an agent's whole latest message in the web preview, on a running subagent's page and with `C` on the dashboard card. It stopped at 2,000 characters, even with **Show full message**.
 - **New session** no longer suggests folders made for one ticket or session, such as worktrees and multi-repo workspaces, in the web app or in the terminal's recent folders.

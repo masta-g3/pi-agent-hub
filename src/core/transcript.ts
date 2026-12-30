@@ -205,13 +205,13 @@ export function callParts(line: ToolLine, detail: ToolDetail, live: boolean): { 
   return { ...(path ? { path } : {}), sections, notes };
 }
 
+/** The file a patch names, by the list's own path; an empty patch names none. */
+export const patchPath = (patch: string): string | undefined => /^\+\+\+ b\/(.*)$/mu.exec(patch)?.[1];
 /**
  * How many files changed besides the one a review shows, from the session's list. Undefined when a repository could not
- * be read, or when the patch is empty and so names no file. A patch names its file by the list's own path.
+ * be read, or when the list does not have that file: one in another worktree has other neighbours.
  */
-export function otherChanges(repos: readonly { files: readonly { path: string }[]; more: number; error?: string }[], patch: string): number | undefined {
-  const shown = /^\+\+\+ b\/(.*)$/mu.exec(patch)?.[1];
-  if (shown === undefined || repos.some((repo) => repo.error)) return undefined;
-  const total = repos.reduce((sum, repo) => sum + repo.files.length + repo.more, 0);
-  return total - (repos.some((repo) => repo.files.some((file) => file.path === shown)) ? 1 : 0);
+export function otherChanges(repos: readonly { files: readonly { path: string }[]; more: number; error?: string }[], shown: string | undefined): number | undefined {
+  if (repos.some((repo) => repo.error) || !repos.some((repo) => repo.files.some((file) => file.path === shown))) return undefined;
+  return repos.reduce((sum, repo) => sum + repo.files.length + repo.more, -1);
 }

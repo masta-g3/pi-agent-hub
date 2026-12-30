@@ -1295,7 +1295,7 @@ test("diff reads only the bound working file against HEAD, without a bridge, mut
     assert.equal((await h.post(path, { token })).status, 409);
     await writeFile(join(cwd, "plan.md"), "# Plan\n");
     h.sessions = [handoff("plan.md", { cwd })];
-    assert.deepEqual(await (await h.post(path, { token: await evidenceToken(h, "Open file") })).json(), { text: "# Plan\n", added: true });
+    assert.deepEqual(await (await h.post(path, { token: await evidenceToken(h, "Open file") })).json(), { text: "# Plan\n", path: "plan.md", added: true });
     h.sessions = [handoff("missing.md", { cwd })];
     const missing = await h.post(path, { token: await evidenceToken(h, "Open file") });
     assert.equal(missing.status, 409);

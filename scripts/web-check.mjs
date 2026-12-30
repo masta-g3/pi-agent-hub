@@ -1327,29 +1327,53 @@ check("handoff evidence: a new plan in a worktree of the session's repository op
     git("init", "-q");
     git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "initial", "--allow-empty");
     git("worktree", "add", "-q", "-b", "work", tree);
-    writeFileSync(join(tree, "plan.md"), "# The plan\n\n- [a link](https://example.org)\n- <script>text</script>\n");
+    writeFileSync(join(tree, "plan.md"), "# The plan\n\n- [a link](https://example.org)\n- <script>text</script>\n\n" + "A long paragraph of the plan.\n\n".repeat(120) + "THE LAST LINE\n");
     writeFileSync(join(root, "loose.md"), "loose");
     for (const [path, size] of [["/", WIDE_1200], ["/#/preview/a", VIEWPORT]]) {
       const row = handoffSession(join(tree, "plan.md"), { cwd });
       reset([row]);
       await page.setViewportSize(size);
       await open(page, path);
-      await page.getByRole("button", { name: "Open file", exact: true }).click();
-      const file = page.locator(".patch");
+      const key = page.getByRole("button", { name: "Open file", exact: true });
+      await key.waitFor();
+      const height = () => page.evaluate(() => [document.documentElement.scrollHeight, scrollY]);
+      const before = await height();
+      await key.click();
+      const sheet = page.getByRole("dialog", { name: "File", exact: true });
+      const file = sheet.locator(".file-body");
       await file.getByRole("heading", { name: "The plan" }).waitFor();
       await file.getByText("New file, not committed yet").waitFor();
       assert.equal(await file.locator("li").count(), 2);
       assert.equal(await file.locator("a, script").count(), 0, "text from a file has no live link");
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `file-${size.width}.png`) });
+      // The page behind it stays as it was; the file scrolls inside, with its name and Close in view.
+      assert.deepEqual(await height(), before);
+      assert.equal(await page.locator("#app .patch").count(), 0);
+      await page.keyboard.press("End");
+      await assertSoon(async () => assert.ok(await file.evaluate((el) => el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 2)));
+      for (const part of [sheet.getByRole("heading", { name: "plan.md" }), sheet.getByRole("button", { name: "Close" })]) {
+        const box = await part.boundingBox();
+        assert.ok(box.y >= 0 && box.y + box.height <= size.height);
+      }
+      await page.keyboard.press("Escape");
+      await sheet.waitFor({ state: "detached" }).catch(() => sheet.waitFor({ state: "hidden" }));
+      assert.deepEqual(await height(), before);
+      await key.click();
+      await file.getByRole("heading", { name: "The plan" }).waitFor();
+      await sheet.getByRole("button", { name: "Close" }).click();
+      await sheet.waitFor({ state: "hidden" });
       change(() => { row.context.attention.artifact = join(root, "loose.md"); });
-      await page.locator(".path", { hasText: "loose.md" }).waitFor();
-      await page.getByRole("button", { name: "Open file", exact: true }).click();
-      await page.getByText("This file is outside the session's folders.").waitFor();
+      await page.locator("#app .path", { hasText: "loose.md" }).waitFor();
+      await key.click();
+      await sheet.getByText("This file is outside the session's folders.").waitFor();
+      await sheet.getByRole("button", { name: "Close" }).click();
+      await sheet.waitFor({ state: "hidden" });
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-check("handoff evidence: tracked file review uses collapsible text hunks; late reads never follow a replacement", async (page) => {
+check("handoff evidence: tracked file review uses collapsible text hunks; a late read stays with the file it was opened for", async (page) => {
   const cwd = mkdtempSync(join(tmpdir(), "hub-browser-diff-"));
   try {
     const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8", env: { PATH: process.env.PATH, HOME: cwd, GIT_CONFIG_NOSYSTEM: "1" } });
@@ -1382,8 +1406,7 @@ check("handoff evidence: tracked file review uses collapsible text hunks; late r
     assert.deepEqual(reads.map(Object.keys), [["token"]]);
     await page.getByText("Current working tree vs HEAD", { exact: true }).waitFor();
     // The evidence names one file: the rest of the change is one key away, beside it and under the diff.
-    await assertSoon(async () => assert.equal(await page.locator(".patch .other-files").textContent(), "1 other file changed ›"));
-    assert.ok(await page.locator(".ev .other-files").count() <= 1);
+    await assertSoon(async () => assert.equal(await page.locator(".file-sheet .other-files").textContent(), "1 other file changed ›"));
     assert.equal(await hunks.first().locator("summary").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--muted"));
     assert.match(await hunks.first().textContent(), /-old\n\+staged/u);
     assert.match(await hunks.last().textContent(), /\+<script>unstaged<\/script>/u);
@@ -1393,6 +1416,10 @@ check("handoff evidence: tracked file review uses collapsible text hunks; late r
     await hunks.first().locator("summary").press("Enter");
     assert.equal(await hunks.first().evaluate((el) => el.open), false);
     assert.equal(git("status", "--porcelain"), before);
+    // The rest of the change takes the window over.
+    await page.locator(".file-sheet .other-files").click();
+    await page.getByRole("dialog", { name: "Changed files" }).getByText("other.txt").waitFor();
+    await page.keyboard.press("Escape");
     await open(page, "/#/preview/a");
     await page.setViewportSize(VIEWPORT);
     await review.waitFor();
@@ -1408,22 +1435,27 @@ check("handoff evidence: tracked file review uses collapsible text hunks; late r
     await Promise.race([held.promise, page.waitForTimeout(4000).then(() => assert.fail("diff response not held"))]);
     assert.equal(reads.length, 2);
     change(() => { row.context.attention.artifact = "missing.txt"; });
-    await page.locator(".path", { hasText: "missing.txt" }).waitFor();
+    await page.locator("#app .path", { hasText: "missing.txt" }).waitFor();
     release.resolve();
     await page.unrouteAll({ behavior: "wait" });
+    await hunks.nth(1).waitFor();
+    assert.equal(await page.locator(".file-sheet h2").textContent(), "models.py");
+    await page.keyboard.press("Escape");
+    await page.locator(".file-sheet").waitFor({ state: "hidden" });
     await page.keyboard.press(":");
     await palItem(page, /Review diff/u).click();
     await page.locator('[role="alert"]').waitFor();
     assert.notEqual(reads[1].token, reads[2].token);
     assert.equal(await hunks.count(), 0);
+    await page.keyboard.press("Escape");
+    await page.locator(".file-sheet").waitFor({ state: "hidden" });
     write("old", "last");
     change(() => { row.context.attention.artifact = file; });
-    await page.locator(".path", { hasText: file }).waitFor();
+    await page.locator("#app .path", { hasText: file }).waitFor();
     await review.click();
     await page.getByText("No changes.", { exact: true }).waitFor();
     change(() => { row.dismissedRequestId = "ra"; });
     await review.waitFor({ state: "detached" });
-    assert.equal(await page.getByText("No changes.").count(), 0);
     assert.deepEqual([...world.opens, ...world.calls], []);
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 });
@@ -16155,7 +16187,7 @@ check("narrow phone: the request block keeps Mark read and Later on screen witho
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "no sideways scroll");
 });
 
-check("split preview: a deferred held handoff keeps only displayed copy and a completed diff", async (page) => {
+check("split preview: a deferred held handoff keeps only displayed copy, and an open file stays open", async (page) => {
   await page.setViewportSize(WIDE_1200);
   const pane = page.locator("#request-pane");
   const reads = [];
@@ -16170,8 +16202,8 @@ check("split preview: a deferred held handoff keeps only displayed copy and a co
     });
     await open(page);
     await pane.getByRole("button", { name: "Review diff" }).click();
-    if (late) await pane.getByText("Reading changes…").waitFor();
-    else await pane.getByText("+displayed line").waitFor();
+    const sheet = page.locator(".file-sheet");
+    await sheet.getByText(late ? "Reading…" : "+displayed line").waitFor();
     change(() => { Object.assign(row, { snooze: { piSessionId: "pi-a", requestId: "ra", revision: "rev-t", until: Date.now() + 600_000 }, deferred: true }); });
     await pane.getByRole("button", { name: "Wake" }).waitFor();
     release.resolve();
@@ -16181,8 +16213,10 @@ check("split preview: a deferred held handoff keeps only displayed copy and a co
     for (const text of [row.context.attention.title, row.context.attention.text, row.context.attention.recommendation]) {
       assert.equal(await pane.getByText(text, { exact: true }).count(), 1);
     }
-    assert.equal(await pane.getByText("+displayed line").count(), late ? 0 : 1);
-    assert.equal(await pane.getByText("Reading changes…").count(), 0);
+    await sheet.getByText("+displayed line").waitFor();
+    assert.equal(await pane.locator(".patch").count(), 0);
+    await page.keyboard.press("Escape");
+    await sheet.waitFor({ state: "hidden" });
     assert.equal(await pane.getByRole("button", { name: /Review diff|Use as reply|Later…/u }).count() + await pane.locator(".suggested").count(), 0);
     await pane.getByRole("button", { name: "Mark read" }).waitFor();
     if (late) {
@@ -16190,9 +16224,8 @@ check("split preview: a deferred held handoff keeps only displayed copy and a co
       await pane.getByText("Replacement", { exact: true }).waitFor();
     } else {
       change(() => { row.interaction = { version: 1, instanceId: "restarted" }; });
-      await pane.locator(".patch").waitFor({ state: "detached" });
+      await pane.getByText(row.context.attention.text).waitFor({ state: "detached" });
     }
-    assert.equal(await pane.locator(".patch").count(), 0);
     assert.equal(await pane.getByText(row.context.attention.text).count(), 0);
     noWrites();
   }

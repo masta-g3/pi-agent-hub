@@ -15,7 +15,7 @@ import { earlierCount, readEarlier, readWhole, sameTurn, wantsWhole, wholeOf, ty
 import { callWords, SHELL_COMMAND } from "../core/tool-action.js";
 import { ageLabel } from "./age.js";
 import { isFinalAnswer, type HelperResult } from "../app/helper-result.js";
-import { otherChanges } from "../core/transcript.js";
+import { otherChanges, patchPath } from "../core/transcript.js";
 import { answerUnavailableReason, DELIVERY_UNCONFIRMED, INTERACTION_TIMEOUT_MS, LAST_MESSAGE_CHARS, piCommand, returnedText, sameInteractionTarget, type InteractionTarget, type MessageDelivery, type SessionInteractionState, type SessionSkill, type StopResult } from "../core/session-interaction.js";
 import { promptHistory, readBack, type PromptHistory } from "../core/prompt.js";
 import { nextSkill, skillMatches, toSkillCommand, workflowSkillSteps } from "../core/skill-reply.js";
@@ -1934,16 +1934,12 @@ export class SessionsView implements Component {
           const text = patch.text.replace(/\n$/, "");
           panel.body = [patch.added ? "New file, not committed yet" : "No changes since the last commit", artifact,
             ...(!text ? ["Empty file"] : isDocument(artifact) ? [{ lead: "", markdown: text }] : text.replace(/\t/g, "    ").split("\n"))];
-          panel.offset = 0;
-          this.actions.requestRender?.();
-          return;
-        }
-        panel.body = [heading, ...(patch ? patch.replace(/\n$/, "").replace(/\t/g, "    ").split("\n") : [artifact, "No changes"])];
+        } else panel.body = [heading, ...(patch ? patch.replace(/\n$/, "").replace(/\t/g, "    ").split("\n") : [artifact, "No changes"])];
         // After the patch, which never waits for the list; unknown says nothing.
         void this.actions.changedFiles?.list(this.controller.selected()!).then((repos) => {
-          const others = otherChanges(repos, patch);
+          const others = otherChanges(repos, typeof patch === "string" ? patchPath(patch) : patch.path);
           if (!others || !current()) return;
-          panel.body = [heading, `${others} other ${others === 1 ? "file" : "files"} changed: Changed files in All actions`, ...panel.body.slice(1)];
+          panel.body = [panel.body[0]!, `${others} other ${others === 1 ? "file" : "files"} changed: Changed files in All actions`, ...panel.body.slice(1)];
           // A reader who scrolled on keeps their lines.
           if (panel.offset) panel.offset += 1;
           this.actions.requestRender?.();
