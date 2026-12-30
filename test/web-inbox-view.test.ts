@@ -8,7 +8,7 @@ import type { ManagedSession } from "../src/core/types.js";
 import type { WebInboxActions } from "../src/tui/dialog.js";
 import { overrideEnv } from "./helpers.js";
 
-const PUBLISHED = "https://rpotec-mini.taila4d4da.ts.net";
+const PUBLISHED = "https://my-mac-mini.tail12345678.ts.net";
 const row: ManagedSession = { id: "api", title: "api", cwd: "/repo/api", group: "default", tmuxSession: "pi-agent-hub-api", status: "idle", createdAt: 1, updatedAt: 1 };
 
 function webView(options: { ports?: number[]; autostart?: boolean; start?: WebInboxActions["start"]; stop?: WebInboxActions["stop"]; sessions?: ManagedSession[]; address?: WebInboxActions["address"]; openAddress?: WebInboxActions["openAddress"]; rows?: number; copies?: string[] } = {}) {
@@ -121,7 +121,7 @@ test("the address dialog shows a published address with a black-on-white QR code
   const lines = await openDialog(view);
   const text = stripAnsi(lines.join("\n"));
   assert.match(text, /Web app/u);
-  assert.match(text, /https:\/\/rpotec-mini\.taila4d4da\.ts\.net/u);
+  assert.match(text, /https:\/\/my-mac-mini\.tail12345678\.ts\.net/u);
   assert.match(text, /Scan with the phone camera\./u);
   // Version 3 plus the quiet zone: 37 columns, 19 lines.
   const qr = lines.filter((line) => line.includes(QR_SGR));
@@ -287,7 +287,7 @@ test("very short windows keep the address and the footer", async () => {
       const text = stripAnsi(lines.join("\n"));
       assert.ok(lines.length <= rows, `${rows} ${published}: ${lines.length}`);
       assert.match(text, /Esc Close/u, `${rows} ${published}`);
-      assert.match(text, /(https:\/\/rpotec|http:\/\/127)/u, `${rows} ${published}`);
+      assert.match(text, /(https:\/\/my-mac|http:\/\/127)/u, `${rows} ${published}`);
     }
   }
 });

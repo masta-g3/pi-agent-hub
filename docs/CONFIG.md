@@ -17,7 +17,7 @@ Install the packages whose features you want. After you install one, run `/reloa
 
 [Rules](https://github.com/masta-g3/rules) adds workflow skills. It reports tickets, requests, workflow steps, and plan progress, which Hub shows on cards and on the `S` board.
 
-**Before you run its script:** it changes your agent setup. It installs shared skills in `~/.agents/skills`, copies its instructions, prompts, and agents into the Claude, Cursor, Codex, and Pi folders, and updates Pi's settings. Read the [setup instructions](https://github.com/masta-g3/rules#setup) and back up your agent configuration. It always uses `~/.pi/agent`, not a custom `PI_CODING_AGENT_DIR`.
+**Before you run its script:** it changes your agent setup. It replaces your global instructions for Claude (`CLAUDE.md`), Codex and Pi (`AGENTS.md`) without a backup. It also installs shared skills in `~/.agents/skills`, copies its prompts and agents into the Claude, Cursor, Codex, and Pi folders, and updates Pi's settings. Read the [setup instructions](https://github.com/masta-g3/rules#setup) and back up your agent configuration. It always uses `~/.pi/agent`, not a custom `PI_CODING_AGENT_DIR`.
 
 You need Bash 4.3+ (macOS comes with 3.2, which is too old), `rsync`, `jq`, and [uv](https://docs.astral.sh/uv/).
 
@@ -27,7 +27,7 @@ cd rules
 bash ./sync-prompts.sh
 ```
 
-To try it, start a new session and run `/skill:plan-md` with a task. Return with `Ctrl+Q` and press `S` to see it on the board. For tracked tickets, run `/skill:project-init` in the project first.
+To try it, start a new session and run `/skill:plan-md` with a task. Return with `Ctrl+Q` and press `S` to see it on the board. For tracked tickets, see [Work with a backlog](https://github.com/masta-g3/rules#work-with-a-backlog).
 
 ### Tmux subagents
 
@@ -36,6 +36,8 @@ To try it, start a new session and run `/skill:plan-md` with a task. Return with
 ```bash
 pi install npm:pi-tmux-subagents
 ```
+
+Its built-in `scout`, `supervisor` and `worker` agents use OpenAI Codex models. Without a Codex login, [choose other models](https://github.com/masta-g3/pi-tmux-subagents#choose-models).
 
 Rules installs this package too, so you need only one of the two. Subagents that already run keep their old version until they are started again.
 

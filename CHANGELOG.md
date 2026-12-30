@@ -6,14 +6,25 @@ Release notes for `pi-agent-hub` npm and GitHub releases.
 
 Use this section while developing. Move entries into a versioned section before publishing.
 
-This release will be 2.0.0.
+## 2.0.0 - 2026-12-30
+
+Hub now has a web app, and both it and the dashboard bring you the agents that need you.
+
+### Highlights
+
+- **Web app.** Run `pi-hub web` to follow your agents, answer them and start new ones from a browser or your phone, with a notification when one needs you.
+- **For you.** Agents that ask, are blocked or hand off finished work are at the top of the list. Answer or reply there, without opening the session.
+- **Follow the work.** Each session shows its goal, step, tasks and what the agent does now. Read the conversation, tool calls and changed files when you need more.
+- **Live terminals.** Pin up to four sessions beside the dashboard's list, or let one pane follow your selection.
+- **Subagents, workflow board and usage.** They come with the [optional packages](README.md#integrations).
+- **Safer state.** Hub and `pi-tmux-subagents` no longer lose sessions when both write at once, and a crash no longer blocks the list.
 
 ### Upgrade from 1.2
 
 - Update Pi to 1.11.0 or later and Node.js to 22.19 or later first.
 - `K` / `J` no longer reorder rows. Hub sorts them by what needs you, then by last interaction. In Conversation, these keys now go to your previous or next prompt.
 - If you use Rules, update it before Hub.
-- After the update, quit and reopen every dashboard, and run `/reload` in open Pi sessions. Update `pi-tmux-subagents` too if you use it.
+- After the update, quit and reopen every dashboard, and run `/reload` in open Pi sessions. If you use `pi-tmux-subagents`, update it to 0.3.0 too.
 - If you import the package in code, see the removed exports under **Changed**.
 
 ### Added
@@ -89,12 +100,12 @@ This release will be 2.0.0.
 - Web app: read or compare option previews without choosing an answer. Questions show how many are left, and the conversation puts your answers and notes first, with the options one tap away.
 - Web app: the model panel opens with its search ready over every model, and lists the current model first, then the ones you used most in the last 30 days.
 - Fold finished subagents under one line, such as `18 finished`, in the web list and the dashboard. Running, waiting and failed ones stay in view.
-- Redesign the web app on phone and desktop: one raised reading sheet for previews and conversations, a calmer Inbox, and matching dialogs, Board and Usage. State colours keep the Pi theme's hue. After an answer you stay in a session you picked, while **Next request** still moves through the queue. Search finds your prompts in the open conversation, rotation keeps your place, **Actions** and **Subagents** are named, and the phone has a **Board** tab that asks for a wider screen. Previews show your last prompt and have the model picker.
+- Redesign the web app on phone and desktop: one raised reading sheet for previews and conversations, a calmer Inbox, and matching dialogs, Board and Usage. State colours keep the Pi theme's hue. After an answer you stay in a session you picked, while **Next request** still moves through the queue. Search finds your prompts in the open conversation, rotation keeps your place, **Actions** and **Subagents** are named. Previews show your last prompt and have the model picker.
 - Read the web app faster: session titles lead their rows, the open session stands out in every theme, tool calls form one block, answer choices are full-width outlined rows, and each board step is one column of joined rows.
 - Show an answered question as one block, with your choice and note, in the web app and the terminal's Conversation. The web chat shows the pictures you sent as thumbnails that open large, and opens a long last answer at its first line. Run `/reload` in existing idle Pi sessions to get the blocks and pictures.
 - Give web actions one quiet outline and put **Conversation** in reach on every preview. In the desktop list a double-click, or `Enter` on the previewed row, opens the conversation; `⌘Enter` (`Ctrl+Enter`) sends the reply or the answers from anywhere in a session. **Next request** and shortcut keys say what they do, and **Rename…** is in the summary.
 - Name the last three finished tool calls under **Now** in the web overview, and as `RECENT` on the agent card where it has spare rows; Details lists the rest.
-- Put the project first, in bold, on every session row, card and header, and rework the web preview: the agent's message, the running command, tasks, subagents, your prompt and waiting messages are open, with how long ago the session last did something. Compactions show on every surface, also for subagents. Run `/reload` in existing Pi sessions to get this.
+- Put the project first, in bold, on every row and card in the terminal, and rework the web preview: the agent's message, the running command, tasks, subagents, your prompt and waiting messages are open, with how long ago the session last did something. Compactions show on every surface, also for subagents. Run `/reload` in existing Pi sessions to get this.
 - Read a running turn in the order it happened, on the web and in the terminal's Conversation: each note, the tool calls between notes as one closed line such as `4 tools, 18s`, and what happens now as the last line. The words you read stay in place; a finished turn is one line from your next visit. Reload running sessions to see the times.
 - Give a subagent's web page the preview's look: its task, latest words and running call, or its final answer first, with Conversation and Details folded. The terminal's subagent card follows the same order.
 - Say on an orchestrator's row what it does and how far the run is, such as `ORCH  Planning · 2 of 7 done`, in place of ticket marks. With updated Rules its card shows the run from the start, also while it plans or runs one ticket.
@@ -136,7 +147,7 @@ This release will be 2.0.0.
 - An open conversation, on the web or with `c`, no longer makes Pi work through the whole conversation at each check, so a session with thousands of messages stays responsive. Run `/reload` in existing sessions to use it.
 - Delete and Archive finish faster for a session with many subagents: their tmux sessions end together instead of one by one.
 - An open web page uses far less data on a larger fleet, from about 30 sessions with full details: a change sends only what changed instead of almost the whole list.
-- Removed unused public exports `McpTool`, `PiToolDefinition`, `buildPiCommand`, `sessionDir`, `tmuxMissing`, and `mcpCatalogPath`; removed the unused singular worktree-removal wrapper.
+- Removed public exports: `buildPiCommand`, `capturePane`, `CapturePaneOptions`, `currentTmuxClient`, `mcpCatalogPath`, `McpTool`, `PiToolDefinition`, `retainSelectionAfterRefresh`, `saveRegistry`, `sendTextToSession`, `sessionDir`, `StatusCounts`, `TMUX_ACTIVE_MS`, `tmuxMissing`, and `TmuxState`.
 
 ### Fixed
 

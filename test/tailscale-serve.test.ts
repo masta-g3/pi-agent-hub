@@ -9,7 +9,7 @@ const served = (host: string, servePort: number, proxy: string, path = "/", http
 });
 
 test("an HTTPS root mount proxying the inbox port is the phone address", () => {
-  assert.equal(servedAddress(served("rpotec-mini.taila4d4da.ts.net", 443, "http://127.0.0.1:4747"), 4747), "https://rpotec-mini.taila4d4da.ts.net");
+  assert.equal(servedAddress(served("my-mac-mini.tail12345678.ts.net", 443, "http://127.0.0.1:4747"), 4747), "https://my-mac-mini.tail12345678.ts.net");
   assert.equal(servedAddress(served("mac.tail1.ts.net", 8443, "http://localhost:4747/"), 4747), "https://mac.tail1.ts.net:8443");
 });
 

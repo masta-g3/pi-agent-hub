@@ -1,7 +1,7 @@
 {
   "name": "pi-agent-hub",
-  "version": "1.2.0",
-  "description": "Pi-native tmux hub for long-running coding-agent sessions, skills, and MCP",
+  "version": "2.0.0",
+  "description": "Run many Pi coding agents at once and manage them from your browser or terminal",
   "main": "dist/src/index.js",
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.json && node scripts/link-cli.mjs",
@@ -25,6 +25,8 @@
     "cli",
     "tui",
     "dashboard",
+    "web-app",
+    "mobile",
     "mcp",
     "session-manager",
     "coding-agent"

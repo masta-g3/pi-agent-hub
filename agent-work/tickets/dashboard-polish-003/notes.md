@@ -19,4 +19,5 @@ GitHub shows a README image at most 838px wide, so the shots are narrow to keep 
 - `gif.mjs`: the scripted loop. Step captions and hold times live here. Answering replaces the registry object, as a heartbeat refresh would, so the answered agent moves to ACTIVE.
 - `frames-html.mjs`, `snapall.mjs`, `encode.py`: one HTML page and PNG per frame, then a GIF with one shared 128-color palette that keeps the theme colors and per-frame timing.
 - `compose.py`: the web image. Its sample fleet is `README_FLEET` in `scripts/web-check.mjs`, matching `demo.mjs`.
+- `atom-one-light.json`: not used for the images; a web check in `scripts/web-check.mjs` reads it.
 - `snap.mjs` and `snapall.mjs` load Playwright from the pi-playwright package.
