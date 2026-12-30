@@ -185,6 +185,8 @@ const CHAT_ROUTE = /^#\/s\/([a-zA-Z0-9_-]+)(?:\/a\/([a-zA-Z0-9_-]+))?$/;
 const PREVIEW_ROUTE = /^#\/preview\/([a-zA-Z0-9_-]+)$/;
 /** A notification tap (src/web/push.ts): the session, its conversation `c` and the request `r` the alert was about. */
 const ALERT_ROUTE = /^#\/alert\/([a-zA-Z0-9_-]+)\?(.*)$/;
+/** The link a drawing's call shows in the terminal: its session, with that drawing full screen. */
+const DRAWING_ROUTE = /^#\/s\/([a-zA-Z0-9_-]+)\/w\/([a-zA-Z0-9_-]+:\d+)$/;
 /** The board, and the card chosen on it. From 900 the choice shows beside the board; below, as a preview of its own. */
 const BOARD_ROUTE = /^#\/board(?:\/([a-zA-Z0-9_-]+))?$/;
 const onBoard = () => BOARD_ROUTE.test(location.hash);
@@ -694,6 +696,7 @@ async function readDetail() {
       if (missing || !data?.session || (expect && data.session.piSessionId !== expect.piSessionId)) state.detail = { id, missing: true };
       else { applyDetail(id, data, preview); rebindEdit(); }
       render(false);
+      openLinkedDrawing(id);
     } while (detailAgain);
   } finally { detailLoading = false; }
 }
@@ -779,7 +782,7 @@ function applyDetail(id, data, preview = false) {
   // Leaving the screen drops the transcript, so only a restarted session can differ here.
   if (!state.chat || state.chat.piSessionId !== piSessionId) {
     if (state.edit && state.edit.key !== draftKey(data.session)) leaveEdit();
-    state.chat = { id, piSessionId, kept: new Set(), starts: new Set(), adopted: new Map(), openNotes: new Set(), openGroups: new Set(), openCalls: new Set(), calls: new Map(), blocks: new Map(), tiles: new Map(), opening: true, ...newTranscript() };
+    state.chat = { id, piSessionId, kept: new Set(), starts: new Set(), adopted: new Map(), openNotes: new Set(), openGroups: new Set(), openCalls: new Set(), calls: new Map(), blocks: new Map(), tiles: new Map(), heights: new Map(), opening: true, ...newTranscript() };
     state.sent = [];
   }
   noteReturned(data.session, data.interaction);
@@ -3727,6 +3730,104 @@ function callRow(chat, { key, tool: line }, live) {
   drawCall(row);
 }
 
+// ---- drawings: what `show_widget` made, each in a frame that can reach neither this page nor Hub ----
+
+const DRAWING_READ_MS = 10_000;
+/** A drawing's height before it says its own. */
+const DRAWING_HEIGHT = 200;
+const DRAWING_FAULTS = { changed: "The conversation changed", gone: "It is not in this conversation now", stopped: "Session is not running", late: "No answer in time", failed: "Pi did not answer" };
+
+// The markup can forge these messages: they only size its own box or say it failed.
+window.addEventListener("message", ({ source, data }) => {
+  const frame = data?.drawing && [...document.querySelectorAll(".drawing-frame")].find((each) => each.contentWindow === source);
+  frame?.hubHeard(data);
+});
+const drawingWatch = new IntersectionObserver((entries) => {
+  for (const { isIntersecting, target: view } of entries) if (isIntersecting) { drawingWatch.unobserve(view); view.hubLoad(); }
+}, { rootMargin: "600px 0px" });
+
+/** The box of one drawing, empty until `hubLoad()`. `change` runs each change of its height; `heights` keeps the last one by call. */
+function drawingView(call, title, heights, change) {
+  const view = h("div", { class: "drawing-view" });
+  const size = (height) => { view.style.height = height ? `${height}px` : ""; };
+  let wait;
+  const fail = (reason) => {
+    clearTimeout(wait);
+    view.classList.remove("loading");
+    change(view, () => {
+      size();
+      view.replaceChildren(h("p", { class: "call-note", role: "status" }, `Could not load this drawing · ${DRAWING_FAULTS[reason] ?? DRAWING_FAULTS.failed}`,
+        h("button", { class: "link-btn", type: "button", onclick: () => view.hubLoad() }, "Retry")));
+    });
+  };
+  view.hubLoad = () => {
+    const { session } = state.detail?.data ?? {};
+    const branch = state.chat?.branchId;
+    if (!session || branch === undefined) { fail(session?.canInteract ? "failed" : "stopped"); return; }
+    // The address is there before the frame is: a second load in one frame would be a step for Back.
+    const frame = h("iframe", { class: "drawing-frame", title, sandbox: "allow-scripts", referrerPolicy: "no-referrer", src: `/api/sessions/${session.id}/widget?${new URLSearchParams({ ...target(session), branch, call })}` });
+    frame.hubHeard = ({ drawing, height, reason }) => {
+      if (drawing === "failed") { fail(reason); return; }
+      if (drawing !== "height" || !Number.isFinite(height)) return;
+      clearTimeout(wait);
+      view.classList.remove("loading");
+      const next = Math.min(Math.max(Math.ceil(height), 48), 20_000);
+      if (heights.get(call) === next && view.style.height) return;
+      heights.set(call, next);
+      change(view, () => size(next));
+    };
+    clearTimeout(wait);
+    wait = setTimeout(() => { if (frame.isConnected) fail("late"); }, DRAWING_READ_MS);
+    view.classList.add("loading");
+    size(heights.get(call) ?? DRAWING_HEIGHT);
+    view.replaceChildren(frame);
+  };
+  return view;
+}
+
+/** A drawing in its conversation. A theme change draws it again: its colours are in its document. */
+function drawingPart(chat, { key, tool }) {
+  const title = tool.detail ?? "Drawing";
+  return [`d:${key}`, [title, shownLook], () => {
+    const view = drawingView(tool.call, title, chat.heights, (el, change) => { if (el.isConnected && state.chat === chat) keepPlace(el.previousElementSibling, change, false); else change(); });
+    view.style.height = `${chat.heights.get(tool.call) ?? DRAWING_HEIGHT}px`;
+    drawingWatch.observe(view);
+    return h("figure", { class: "drawing" }, h("figcaption", {}, h("span", { class: "drawing-title", title }, title),
+      h("button", { class: "icon-btn", type: "button", "aria-label": `Full screen: ${title}`, title: "Full screen", onclick: () => openDrawing(tool.call, title) }, icon("full"))), view);
+  }];
+}
+const drawingParts = (chat, parts) => parts.flatMap((part) => part.note ? [] : part.lines.filter((line) => line.tool?.widget).map((line) => drawingPart(chat, line)));
+
+function openDrawing(call, title) {
+  const view = drawingView(call, title, new Map(), (_, change) => change());
+  const isOpen = openSheet("Drawing", () => h("div", { class: "sheet drawing-sheet" }, h("div", { class: "drawing-head" }, h("h2", {}, title),
+    h("button", { class: "icon-btn", type: "button", "aria-label": "Close", onclick: () => leaveSheet() }, icon("close"))), h("div", { class: "drawing-room" }, view)));
+  view.hubLoad();
+  // However the sheet closes, its drawing stops. The close of a sheet before it can arrive late.
+  const stop = () => {
+    if (isOpen()) return;
+    settings.removeEventListener("close", stop);
+    view.replaceChildren();
+  };
+  settings.addEventListener("close", stop);
+}
+
+/** The drawing a link names, until its conversation is read or the reader goes elsewhere. */
+let linkedDrawing;
+/** Turn a drawing's link into its session's address. The link itself never stays in history. */
+function takeDrawing() {
+  const [, id, call] = DRAWING_ROUTE.exec(location.hash) ?? [];
+  linkedDrawing = id && { id, call };
+  if (id) history.replaceState(history.state, "", `#/s/${id}`);
+}
+function openLinkedDrawing(id) {
+  if (linkedDrawing?.id !== id || !state.detail?.data) return;
+  const { call } = linkedDrawing;
+  linkedDrawing = undefined;
+  const line = state.chat?.items.flatMap((item) => item.tools ?? []).find((tool) => tool.call === call);
+  openDrawing(call, line?.detail ?? "Drawing");
+}
+
 const CALL_SIGNS = { done: () => nerd.ready, failed: () => nerd.error };
 function drawCall(row) {
   const { chat, key, line, live, read } = row.hubCall;
@@ -4382,13 +4483,14 @@ function renderDetail() {
       if (time) turns.push([`s:${name}`, time, () => h("time", { class: "stamp" }, time)]);
       turns.push([`f:${name}`, "worked", () => foldLine("worked")]);
       lines.push({ part: `f:${name}`, name, items, open, face: runSummary(run, before, shown[last + 1], partial) });
-      if (!open) { for (const id of items) folds.set(id, `f:${name}`); continue; }
+      if (!open) { for (const id of items) folds.set(id, `f:${name}`); turns.push(...drawingParts(chat, parts)); continue; }
     } else {
       first = Math.max(0, parts.findIndex((part) => chat.starts.has(part.key)));
       if (first) {
         startKey = partial;
         turns.push([`m:${parts[first].key}`, partsSummary(parts.slice(0, first), partial), () => h("button", { class: "more-lines", type: "button", onclick: () => { chat.starts.delete(parts[first].key); render(false); } }, partsSummary(parts.slice(0, first), partial))]);
         for (const part of parts.slice(0, first)) if (part.note) folds.set(part.note.id, `m:${parts[first].key}`);
+        turns.push(...drawingParts(chat, parts.slice(0, first)));
       }
     }
     let minute;
@@ -4401,6 +4503,7 @@ function renderDetail() {
         lineLive = live && part === parts.at(-1);
         turns.push([`g:${name}`, "calls", () => foldLine("calls")]);
         if (open) turns.push([`k:${name}`, "calls", () => h("ul", { class: "tool-run" })]);
+        turns.push(...drawingParts(chat, [part]));
         lines.push({ part: `g:${name}`, name, open, face: !lineLive ? groupSummary(part) : part.lines.length > 1 || part.lines[0].tool?.failed ? groupSummary({ ...part, at: undefined }) : [], now: lineLive ? now : undefined, live: lineLive, calls: part.lines, running: live,
           all: calls.length > 1 && (calls.some((line) => chat.openCalls.has(line.key)) ? "close" : "open") });
         continue;
@@ -7972,6 +8075,7 @@ function onRoute(seed) {
   if (leaveQueue) { if (location.hash === leaveQueue) keepIntent(false); leaveQueue = undefined; }
   // A notification tap becomes the list plus a one-time intent; any other route lets a waiting intent go.
   const alerted = takeAlert();
+  takeDrawing();
   routed = location.hash;
   if (!alerted) alertIntent = undefined;
   state.alertNote = undefined;
@@ -9249,6 +9353,8 @@ function syncLook(look = "none") {
     if (preview?.saved) { preview.saved = look; endPreview(); }
     syncThemeColor();
     themeMoved?.();
+    // Drawings hold the colours they were served with.
+    render(false);
   };
   // The server refuses a sheet that is no longer current; the next snapshot or keep-alive asks again.
   link.onerror = () => {

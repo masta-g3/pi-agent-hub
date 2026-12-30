@@ -3866,3 +3866,13 @@
     differs from the step id.
   priority: 4
   created_at: '2026-12-30'
+- id: widgets-001
+  status: done
+  title: Agent drawings
+  subtitle: Show agent-made visuals in conversations
+  description: An agent can draw an HTML or SVG visual that shows inline in the web
+    conversation, with a link to it from the terminal.
+  priority: 2
+  created_at: '2026-12-30'
+  plan_file: agent-work/history/20261230_widgets-001_agent_drawings.md
+  completed_at: '2026-12-30'

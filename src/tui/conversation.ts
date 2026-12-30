@@ -1,6 +1,6 @@
 import { glyphs, unicode } from "./glyphs.js";
 import { conversationDashboardFooter } from "./dashboard-commands.js";
-import { Markdown, truncateToWidth, visibleWidth, wrapTextWithAnsi, type MarkdownTheme } from "@earendil-works/pi-tui";
+import { hyperlink, Markdown, truncateToWidth, visibleWidth, wrapTextWithAnsi, type MarkdownTheme } from "@earendil-works/pi-tui";
 import { conversationText as cleanMarkdown, type ConversationItem, type ConversationPage, type Exchange, type LiveText, type ToolDetail, type ToolLine } from "../core/conversation.js";
 import { acceptPage, callParts, callResult, clearTranscript, groupSummary, partsSummary, runParts, RUNNING_CELLS, runSummary, shownItems, type RunPart, type SummaryPart, type Transcript } from "../core/transcript.js";
 import type { ConversationNotice } from "../core/turn.js";
@@ -318,7 +318,9 @@ export class ConversationReader implements Transcript {
     });
     const rows = open.error ? wrap("muted", `Could not load this call ${glyphs.pendingStep} ${open.error}`) : !open.detail ? [paint("muted", `Loading${glyphs.ellipsis}`)] : (() => {
       const { path, sections, notes } = callParts(open.line, open.detail, live);
-      return [...(path ? wrap("muted", path) : []), ...sections.flatMap(({ label, lines, text, tail, leftOut, diff }) => [
+      const { link } = open.detail;
+      // Each row of a long address opens the whole one.
+      return [...(link ? wrapTextWithAnsi(link, Math.max(1, width)).map((part) => paint("accent", hyperlink(part, link))) : []), ...(path ? wrap("muted", path) : []), ...sections.flatMap(({ label, lines, text, tail, leftOut, diff }) => [
         paint("muted", inGlyphs(`${label}${lines > 1 && !label.startsWith("Line") ? ` ${unicode.pendingStep} ${lines} lines` : ""}`)),
         ...body(text, Boolean(diff)), ...(leftOut ? [paint("muted", `${glyphs.ellipsis} ${leftOut} ${glyphs.ellipsis}`)] : []), ...(tail === undefined ? [] : body(tail, Boolean(diff)))]),
       ...notes.flatMap((note) => wrap("muted", inGlyphs(note)))];

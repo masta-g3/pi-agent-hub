@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { colorToOklch, parseColor } from "@earendil-works/pi-tui";
-import { startWebTheme, themeMarks, webTheme, webThemeSheet, type WebPalette } from "../src/web/theme.js";
+import { inlineColors, PAGE_PALETTES, startWebTheme, themeMarks, webTheme, webThemeSheet, type WebPalette } from "../src/web/theme.js";
 import { validTheme } from "./fixtures/pi-theme.js";
 import { managedSession } from "./helpers.js";
 
@@ -330,4 +330,16 @@ test("a save waits for a theme read already under way, then reads again", async 
     await saving;
     assert.deepEqual(source.current(), webThemeSheet({ fixed: await installed(agent, "citrus-light") }));
   } finally { source.stop(); }
+});
+
+test("the colours a drawing gets without a Pi theme are the page's own, and a theme goes over them", async () => {
+  const css = await readFile(join(import.meta.dirname, "../../web/app.css"), "utf8");
+  const [light, dark] = [css.slice(css.indexOf(":root {")), css.slice(css.indexOf("@media (prefers-color-scheme: dark)"))].map((from) => from.slice(0, from.indexOf("}")));
+  for (const [block, { tokens }] of [[light!, PAGE_PALETTES.light], [dark!, PAGE_PALETTES.dark]] as const) {
+    for (const [name, value] of Object.entries(tokens)) assert.ok(block.includes(`${name}: ${value};`), `${name}: ${value}`);
+  }
+  assert.deepEqual(Object.keys(PAGE_PALETTES.light.tokens), Object.keys(PAGE_PALETTES.dark.tokens));
+  assert.match(inlineColors(), /--text: #1c1c1a/u);
+  const themed = inlineColors(webThemeSheet({ fixed: { scheme: "dark", tokens: { "--text": "#123456" } } }));
+  assert.ok(themed.indexOf("#123456") > themed.indexOf("#e4e4df"));
 });

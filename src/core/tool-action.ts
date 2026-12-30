@@ -16,8 +16,12 @@ const TOOL_LABELS: Record<string, string> = { tmux_subagent: "subagent", web_sea
 /** Requests and handoffs already show as the session's request; they are conversation, not work to log. */
 export const CONVERSATION_TOOLS = new Set(["ask_user_question", "hand_off"]);
 
+/** A call that draws HTML or SVG for the web conversation, from Hub's own tool or another package's of the same shape. */
+export const isDrawing = (toolName: string): boolean => /^(?:mcp__.*__)?show_widget$/u.test(toolName);
+
 /** The name a tool call shows under: a short label, or the tool's own name without an MCP server prefix. */
 export function actionTool(toolName: string): string {
+  if (isDrawing(toolName)) return "drawing";
   // An own key only: a tool named `constructor` must not read Object's prototype.
   const label = Object.hasOwn(TOOL_LABELS, toolName) ? TOOL_LABELS[toolName]! : toolName.replace(/^mcp__.*__/u, "");
   return [...plainTerminalText(label)].slice(0, ACTION_TOOL_MAX).join("");
@@ -35,6 +39,9 @@ function argumentText(toolName: string, args: unknown, cwd: string | undefined):
   } else if (toolName === "bash") {
     // The first line, without a leading `cd <dir> &&`.
     detail = text(input.command)?.split(/\r?\n/u).find((line) => line.trim())?.replace(LEADING_CD, "");
+  } else if (isDrawing(toolName)) {
+    // Its other text is the markup, which no line may show.
+    detail = text(input.title);
   } else {
     detail = ["action", "agent", "label", "query", "url", "name", "task", "message", "prompt"].map((key) => text(input[key])).filter(Boolean).slice(0, 2).join(" ")
       || text(Object.values(input).find((value) => typeof value === "string" && value.trim()));

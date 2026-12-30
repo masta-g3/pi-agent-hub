@@ -15,6 +15,7 @@ import { isErrno } from "../core/atomic-json.js";
 import { interactionTarget } from "../app/session-interaction.js";
 import { SESSION_CHANGED, type HistoricalForkInput, type HistoricalForkResult, type SessionInput } from "../app/session-lifecycle.js";
 import { isObject } from "../core/atomic-json.js";
+import { DRAWING_HEADERS, drawingDocument, drawingFailure } from "../core/drawing.js";
 import { FolderError, type FolderListing } from "../core/folders.js";
 import { BRANCH_GONE, validForkText, validToolCall, type ConversationRead, type Exchange, type LastWords, type Picture, type ToolDetail } from "../core/conversation.js";
 import { claimRefused, heldRefused, DELIVERY_UNCONFIRMED, FORK_VERSION_ERROR, forkPromptChanged, INTERACTION_BYTE_CAP, isForkUuid, validForkSelection, validVersion, type ForkSelection, IMAGE_FRAME_CAP, IMAGE_REPLY_TYPE, IMAGES_UNAVAILABLE, imageDimensions, imageReplyError, validPictureRef, parseInteractionRequest, returnedText, sameInteractionTarget, type AnswerInput, type InteractionIdentity, type InteractionTarget, type MessageDelivery, type MessageSent, type MoveResult, type QueuedChange, type QueuedChanged, type ReplyImage, type SessionInteractionState, type SessionModels, type StopResult, type TakenBack, type ThinkingLevelName } from "../core/session-interaction.js";
@@ -33,7 +34,7 @@ import { sessionUndo, type RegistryChange, type RemovedHelpers, type SessionUndo
 import { archiveRefusal, messageForkRefusal, nextSkillRefusal, registryActionRefusal, webActions } from "./commands.js";
 import { boundedText, buildInboxSnapshot, childName, displayTitle, forkLinks, inboxChild, inboxDetail } from "./inbox.js";
 import { ALERT_MODES, type AlertMode } from "./push.js";
-import type { WebThemeChoices } from "./theme.js";
+import { inlineColors, type WebThemeChoices } from "./theme.js";
 
 const WEB_BODY_CAP = 64 * 1024;
 /** Image replies read at once; another is refused rather than queued, so memory stays bounded. */
@@ -105,6 +106,8 @@ export interface WebServerDeps {
   loadPicture?(target: InteractionTarget, entryId: string, index: number): Promise<Picture>;
   /** One tool call of the branch the page shows, with its output, read only when the reader opens it. */
   loadTool?(target: InteractionTarget, branchId: string, call: string): Promise<ToolDetail>;
+  /** The markup of one drawing of the branch the page shows. */
+  loadDrawing?(target: InteractionTarget, branchId: string, call: string): Promise<string>;
   /** The Git branch checked out in a folder, read only for the preview of a session nothing was said in yet. */
   checkedOutBranch?(cwd: string): Promise<string | undefined>;
   submitAnswer(target: InteractionTarget, toolCallId: string, answers: AnswerInput[]): Promise<void>;
@@ -217,7 +220,7 @@ function conversationPage(page: ConversationRead, own = false) {
       ...(own && pictures ? { pictures: pictures.map(({ index, bytes, type, width, height }) => ({ index, bytes, ...(type ? { type, width, height } : {}) })) } : {}),
       ...(own ? morePictures && { morePictures } : pictures && { morePictures: pictures.length + morePictures }),
       // A tool line's name, short argument and small facts only, copied field by field.
-      ...(tools ? { tools: tools.map(({ tool, detail, call, pending, failed, at, ms, added, removed }) => ({ tool, ...(detail === undefined ? {} : { detail }), ...(call ? { call } : {}),
+      ...(tools ? { tools: tools.map(({ tool, detail, call, widget, pending, failed, at, ms, added, removed }) => ({ tool, ...(detail === undefined ? {} : { detail }), ...(call ? { call } : {}), ...(own && widget ? { widget } : {}),
         ...(pending ? { pending } : {}), ...(failed ? { failed } : {}), ...(at === undefined ? {} : { at }), ...(ms === undefined ? {} : { ms }), ...(added === undefined ? {} : { added }), ...(removed === undefined ? {} : { removed }) })) } : {}), ...(moreTools ? { moreTools } : {}),
     })),
   };
@@ -316,7 +319,7 @@ function forkRefusal(reason: string): { error: string; stale?: true } {
 const CHILD_WRITES = new Set(["reply", "stop", "take-back", "queued", "model", "answer"]);
 
 /** The bundled font subsets. A rebuilt subset gets a new version in its name, so a browser may keep each file for good. */
-const FONT_FILES = ["hub-mono-400.v1.woff2", "hub-mono-500.v1.woff2", "hub-mono-700.v1.woff2", "hub-mono-400i.v1.woff2"];
+const FONT_FILES = ["hub-mono-400.v2.woff2", "hub-mono-500.v2.woff2", "hub-mono-700.v2.woff2", "hub-mono-400i.v2.woff2"];
 
 const STATIC_FILES: Record<string, { file: string; type: string; cache?: string }> = {
   "/": { file: "index.html", type: "text/html; charset=utf-8" },
@@ -524,8 +527,11 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     if (!origin) throw new HttpError(403, "Host not allowed");
     const url = new URL(req.url ?? "/", origin);
     const path = url.pathname;
-    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|site|diff|changes|next|shortcut|stop|take-back|resume|restart|fork|fork-from-message|fork-selection|edit-here|show-version|fork-check|rename|group|delete|archive|backlog|restore|later|wake|model|models|picture|tool|queued|remove-agents))?$/u.exec(path);
+    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|site|diff|changes|next|shortcut|stop|take-back|resume|restart|fork|fork-from-message|fork-selection|edit-here|show-version|fork-check|rename|group|delete|archive|backlog|restore|later|wake|model|models|picture|tool|widget|queued|remove-agents))?$/u.exec(path);
     const [, sessionId, action] = sessionRoute ?? [];
+    // A drawing can point its own frame at any address here. Its answer would not show, but the request would still run.
+    const framed = req.headers["sec-fetch-dest"] === "iframe";
+    if (framed && action !== "widget") throw new HttpError(403, "Not available in a frame");
 
     // A subagent's own page, under its parent: its view, and the few reads and writes that name its exact bridge.
     const childRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})\/agents\/([a-zA-Z0-9_-]{1,128})(?:\/(conversation|tool|models|queued|reply|stop|take-back|model|answer))?$/u.exec(path);
@@ -656,6 +662,19 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         const target = boundTarget(findSession(sessionId!), Object.fromEntries(url.searchParams));
         return json(res, 200, await openedTool(target, toolParams(url)));
       }
+      if (action === "widget" && deps.loadDrawing) {
+        // Opened as a page of its own, a drawing could leave for another site: only the conversation's frame confines that.
+        if (!framed) {
+          res.writeHead(403, { ...baseHeaders, "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+          res.end("A drawing shows only inside its conversation");
+          return;
+        }
+        const { branchId, call } = toolParams(url);
+        const answer = await drawing(findSession(sessionId!), Object.fromEntries(url.searchParams), branchId, call);
+        res.writeHead(200, DRAWING_HEADERS);
+        res.end(answer);
+        return;
+      }
       throw new HttpError(404, "Not found");
     }
 
@@ -749,7 +768,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       let applied: SessionUndo | RemovedHelpers | undefined;
       return write(res, () => undo(() => (applied = take())), { accepted: (note?: string) => ({ sessionId: applied!.sessionId, label: applied!.label, ...(note ? { note } : {}) }), definite: true });
     }
-    if (!action || action === "conversation" || action === "models" || action === "site" || action === "picture" || action === "tool") throw new HttpError(404, "Not found");
+    if (!action || action === "conversation" || action === "models" || action === "site" || action === "picture" || action === "tool" || action === "widget") throw new HttpError(404, "Not found");
     const session = findSession(sessionId!);
     const touch = () => deps.touch(session.id);
 
@@ -1108,6 +1127,18 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     catch (error) {
       const message = error instanceof Error ? error.message : "Session interaction unavailable";
       throw new HttpError(BRANCH_GONE.test(message) ? 409 : 503, message);
+    }
+  };
+
+  /** A drawing's document, or the one that tells the page why there is none. */
+  const drawing = async (session: RuntimeSession, shown: Record<string, unknown>, branchId: string, call: string): Promise<string> => {
+    if (!interactionTarget(session)) return drawingFailure("stopped");
+    let target: InteractionTarget;
+    try { target = boundTarget(session, shown); } catch { return drawingFailure("changed"); }
+    try { return drawingDocument(await deps.loadDrawing!(target, branchId, call), inlineColors(deps.theme?.())); }
+    catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      return drawingFailure(BRANCH_GONE.test(message) ? "changed" : message === "Drawing unavailable" ? "gone" : "failed");
     }
   };
 

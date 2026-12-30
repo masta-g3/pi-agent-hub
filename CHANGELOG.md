@@ -18,6 +18,7 @@ This release will be 2.0.0.
 
 ### Added
 
+- Ask an agent to draw: a diagram, chart or small explainer with working sliders shows in the web conversation, on desktop and phone, with a full-screen view. In Pi and on the dashboard you see its title and a link. Run `/reload` in open sessions first.
 - See what is left after a commit: a session's row says `Merge`, `Clean up` or `Check` until the agent records it as done, in the terminal and on the web. Needs the matching Rules version; run `/reload` in open sessions.
 - Ask an agent to archive its own session, such as "merged, clean up and archive". It can also park or restore it.
 - Give a session a message from a script with `pi-hub send`: it waits for a new session to start and confirms that Pi took the message. `pi-hub explain` now ends with the agent's latest message.

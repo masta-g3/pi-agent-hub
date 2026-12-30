@@ -1710,7 +1710,7 @@ function rawGet(base: string, path: string, headers: Record<string, string> = {}
 
 test("a missing static file answers 404 no-store, never an empty 200, also for a font cached for good", async () => {
   await withServer(async (h) => {
-    for (const path of ["/app.js", "/fonts/hub-mono-400.v1.woff2"]) {
+    for (const path of ["/app.js", "/fonts/hub-mono-400.v2.woff2"]) {
       const response = await rawGet(h.base, path, { "Accept-Encoding": "gzip" });
       assert.equal(response.status, 404, path);
       assert.equal(response.headers["cache-control"], "no-store", path);
@@ -1757,8 +1757,8 @@ test("fonts keep their lasting cache and are never recompressed", async () => {
   await withServer(async (h) => {
     await mkdir(join(h.staticDir, "fonts"));
     const font = Buffer.alloc(4096, 7);
-    await writeFile(join(h.staticDir, "fonts", "hub-mono-400.v1.woff2"), font);
-    const response = await rawGet(h.base, "/fonts/hub-mono-400.v1.woff2", { "Accept-Encoding": "gzip, br" });
+    await writeFile(join(h.staticDir, "fonts", "hub-mono-400.v2.woff2"), font);
+    const response = await rawGet(h.base, "/fonts/hub-mono-400.v2.woff2", { "Accept-Encoding": "gzip, br" });
     assert.equal(response.status, 200);
     assert.equal(response.headers["cache-control"], "public, max-age=31536000, immutable");
     assert.equal(response.headers["content-encoding"], undefined);

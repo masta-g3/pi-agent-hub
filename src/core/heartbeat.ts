@@ -43,7 +43,7 @@ export async function readHeartbeat(sessionId: string, env: NodeJS.ProcessEnv = 
  * What this Hub's extension reports, as a number: raise it when a session must reload Pi to show something new. A
  * heartbeat without it, or with a lower one, comes from an older extension.
  */
-export const EXTENSION_PROTOCOL = 6;
+export const EXTENSION_PROTOCOL = 7;
 
 /** A helper's compaction is one this fresh: its extension writes the file again on every tick while it runs. */
 const HELPER_COMPACTION_FRESH_MS = 60_000;

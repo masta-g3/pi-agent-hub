@@ -59,12 +59,23 @@ If the question closes first, for example because you answered it in Pi, what yo
 - A finished turn folds to one line, such as **Worked 6m** · 41 tools · 8 notes. Tap it to read the turn.
 - Tap a tool call to see its command and output, its diff, or its result, up to 64 KB for each text. The agent's thinking is never shown.
 - Pictures you sent show as thumbnails. Tap one to enlarge it.
+- [Drawings](#drawings) the agent made show between its work and its reply.
 - **Earlier messages** loads older ones. **Jump to turn…** in **All actions** lists your prompts.
 - When you scroll up, the page stays there. **New messages ↓** goes to the end.
 
 The line under the title shows the state, the workflow step, tasks, how full the context is, subagents, and the model. Tap the title for the **session summary**: the ticket or goal, recent tool calls, the repository and branch, and the main actions.
 
 If the page loses its connection, it says **Reconnecting** and turns off sending.
+
+### Drawings
+
+Ask the agent to draw something, such as "draw how the queue works, with a slider for the workers". The drawing shows in the chat, and its sliders and buttons work. The key in its corner opens it full screen, where it starts afresh.
+
+- In the terminal you see its title and a link. In Pi, the link shows under the title. On the dashboard, open the call in Conversation (`c`).
+- The session must be running. If a drawing cannot load, it says why and offers **Retry**.
+- Subagents cannot draw. Run `/reload` in sessions that were open before you updated Hub.
+
+A drawing runs code that the agent wrote, in a frame that cannot read or control Hub. Normal internet access is blocked, but code written on purpose to get around that could still send out what the drawing contains and your IP address.
 
 ## Reply box
 

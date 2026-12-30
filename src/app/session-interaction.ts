@@ -26,6 +26,10 @@ export async function loadSessionPicture(target: InteractionTarget, entryId: str
 export async function loadSessionTool(target: InteractionTarget, branchId: string, call: string): Promise<ToolDetail> {
   return await requestSessionInteraction({ ...envelope(target), kind: "tool", branchId, call }) as ToolDetail;
 }
+/** What one drawing of that conversation draws. */
+export async function loadSessionDrawing(target: InteractionTarget, branchId: string, call: string): Promise<string> {
+  return (await requestSessionInteraction({ ...envelope(target), kind: "widget", branchId, call }) as { markup: string }).markup;
+}
 export async function checkForkSelection(target: InteractionTarget, { branchId, entryId, forkToken }: ForkSelection): Promise<void> {
   await requestSessionInteraction({ ...envelope(target), kind: "check-fork", branchId, entryId, forkToken });
 }

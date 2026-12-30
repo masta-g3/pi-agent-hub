@@ -94,5 +94,5 @@ export const nerdIcons = {
  */
 export const webIcons = {
   search: "\u{F422}", plus: "\u{F44D}", bell: "\u{F49A}", panel: "\u{F4B4}", back: "\u{F47D}", close: "\u{F467}",
-  down: "\u{F47C}", up: "\u{F47B}", right: "\u{F460}", more: "\u{22EF}",
+  down: "\u{F47C}", up: "\u{F47B}", right: "\u{F460}", more: "\u{22EF}", full: "\u{F50C}",
 } as const;
