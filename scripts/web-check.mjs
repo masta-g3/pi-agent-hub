@@ -3445,6 +3445,35 @@ check("a list row shows its step's nodes under the step's name, or an 8-cell tas
   assert.equal(await page.locator("[style]").count(), 0, "no inline style attribute");
 });
 
+check("the empty cells of a task meter show on a selected row and on the page, in every theme", async (page) => {
+  const flat = { ...WORKFLOW, lens: { ...LENS, stages: undefined } };
+  const atom = JSON.parse(readFileSync(join(repo, "agent-work/tickets/dashboard-polish-003/atom-one-light.json"), "utf8"));
+  for (const [name, source, colorScheme] of [["own light", undefined, "light"], ["own dark", undefined, "dark"], ["atom-one-light", atom], ["pi-dark", PI_DARK], ["pi-light", PI_LIGHT], ["pi-indigo", PI_INDIGO]]) {
+    reset([session("a", { status: "running", workflow: flat }), session("b", { status: "running", workflow: flat })]);
+    if (source) world.theme = webThemeSheet({ fixed: webTheme(source) });
+    await desktop(page, async (wide) => {
+      await wide.emulateMedia({ colorScheme: colorScheme ?? "light" });
+      await wide.goto(`${base}/#/s/a`);
+      await wide.locator(".row:has(> [aria-current]) .meter i").first().waitFor();
+      await settle(wide);
+      const ratios = await wide.locator("#side .row .meter i:not([class])").evaluateAll((cells) => {
+        const canvas = document.createElement("canvas"); canvas.width = canvas.height = 1;
+        const context = canvas.getContext("2d", { willReadFrequently: true });
+        const light = () => { const [r, g, b] = [...context.getImageData(0, 0, 1, 1).data].map((v) => v / 255).map((v) => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+        const paint = (color) => { context.fillStyle = color; context.fillRect(0, 0, 1, 1); };
+        return cells.map((cell) => {
+          const under = []; for (let node = cell.parentElement; node; node = node.parentElement) under.unshift(getComputedStyle(node).backgroundColor);
+          paint("white"); under.forEach(paint); const row = light();
+          paint(getComputedStyle(cell).backgroundColor); const own = light();
+          return (Math.max(row, own) + 0.05) / (Math.min(row, own) + 0.05);
+        });
+      });
+      assert.equal(ratios.length, 10, `${name}: both rows have five empty cells`);
+      assert.ok(Math.min(...ratios) >= 1.3, `${name}: empty cells at ${ratios.map((ratio) => ratio.toFixed(2)).join(" ")}`);
+    });
+  }
+});
+
 /** The computed color of `var(--accent)` on this page. */
 const accentColor = (page) => page.evaluate(() => {
   const probe = document.createElement("i"); probe.style.color = "var(--accent)"; document.body.append(probe);

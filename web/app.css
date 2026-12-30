@@ -127,9 +127,9 @@ kbd {
 }
 .link-btn:disabled { color: var(--muted); cursor: default; }
 
-/* Meters: eight cells, filled by class, with the number beside them. */
+/* Meters: eight cells, filled by class, with the number beside them. An empty cell tints what is under it, so it shows on a selected row too. */
 .meter { display: inline-flex; gap: 2px; vertical-align: middle; flex: none; }
-.meter i { width: var(--cell-w); height: var(--cell-h); border-radius: 1px; background: var(--rule); transition: background-color var(--d-meter) var(--ease); }
+.meter i { width: var(--cell-w); height: var(--cell-h); border-radius: 1px; background: color-mix(in srgb, var(--text) 22%, transparent); transition: background-color var(--d-meter) var(--ease); }
 .meter i.on { background: var(--text); }
 .readout .meter i.on { background: var(--muted); }
 .meter.warn i.on { background: var(--warning); }

@@ -1,12 +1,16 @@
 # pi-agent-hub
 
-Run many [Pi](https://github.com/earendil-works/pi) coding agents at once and manage them from one list, in your terminal or a browser.
+Run many [Pi](https://github.com/earendil-works/pi) coding agents at once and manage them from one list, in your browser or your terminal.
 
 Hub shows which agents need you, lets you answer without opening them, and keeps every session alive in tmux.
 
-![pi-agent-hub dashboard](assets/pi-agent-hub-dashboard.png)
+![The pi-hub web app on a desktop and a phone](assets/pi-agent-hub-web.png)
 
-*Your agents are on the left. The selected agent's card is on the right. The sessions are examples.*
+*The web app on a desktop and a phone. The sessions are examples.*
+
+![The pi-hub dashboard in a terminal](assets/pi-agent-hub-dashboard.png)
+
+*The same sessions in the terminal dashboard.*
 
 ## Quick start
 
@@ -15,29 +19,44 @@ You need Pi 1.11.0+, Node.js 22.19+, and tmux 3.1+.
 ```bash
 npm install -g pi-agent-hub
 pi-hub doctor   # check the setup
-pi-hub          # open the dashboard
 ```
 
-1. Press `n` to create a session.
-2. Press `Enter` to open it in Pi, and `Ctrl+Q` to come back.
-3. When agents ask for you, press `]` for the next request, then `Tab` to answer or `p` to reply.
+Then open Hub in your browser, your terminal, or both. They show the same sessions.
 
-![The daily loop: next request, answer on the card, next request](assets/pi-agent-hub-daily-loop.gif)
+| | Web app | Terminal dashboard |
+| --- | --- | --- |
+| Open it | Run `pi-hub web`, then go to `http://127.0.0.1:4747` | Run `pi-hub` |
+| Start a session | **+** | `n` |
+| Go to the next request | **Next request** | `]` |
+| Answer or reply | Use the form or the reply box | `Tab` to answer, `p` to reply |
+| Best for | Reading, images, your phone, notifications | Working inside Pi, live sessions side by side |
 
 Questions and handoffs come from optional Pi packages. See [Integrations](#integrations).
 
 ## What you get
 
 - **Requests first.** Agents that need you are at the top, then errors, running work, and quiet sessions.
-- **Answer and reply in place.** Read the agent's latest message, answer its question, or send a new instruction from its card.
-- **Live sessions beside the list.** Pin up to four, or let one pane follow your selection.
-- **Web app.** Do the same from a phone, tablet, or desktop browser, with notifications.
+- **Answer and reply in place.** Read the agent's latest message, answer its question, or send a new instruction from the same place.
+- **On your phone too.** Get a notification when an agent needs you, and answer it there.
+- **Live terminals side by side.** In the dashboard, pin up to four sessions beside the list.
 - **Several repos or a separate branch.** Give one session access to several repos, or start it in its own Git worktrees.
-- **Skills and MCP per project.** Pick them from the dashboard.
+- **Skills and MCP per project.** Pick them in the terminal dashboard.
 - **Workflow board, subagents, and usage.** Available with the packages below.
 - **Local.** No cloud service. Pi runs the agents, and tmux keeps them running when you close Hub.
 
-## Main keys
+## Web app
+
+```bash
+pi-hub web      # http://127.0.0.1:4747
+```
+
+The server listens on your computer only and has no login. To open it on your phone, publish it on your private network with Tailscale Serve. **Do not put it on the public internet**: anyone who can open it can control your agents.
+
+See [Web app setup](docs/CONFIG.md#web-app) and [how to use it](docs/WEB.md).
+
+## Terminal dashboard
+
+![The daily loop: next request, answer on the card, next request](assets/pi-agent-hub-daily-loop.gif)
 
 | Key | Action |
 | --- | --- |
@@ -53,16 +72,6 @@ Questions and handoffs come from optional Pi packages. See [Integrations](#integ
 | `?` / `q` | Help / quit the dashboard; agents keep running |
 
 See [all keys](docs/FEATURES.md#dashboard-keys).
-
-## Web app
-
-```bash
-pi-hub web      # http://127.0.0.1:4747
-```
-
-![The pi-hub web app on a desktop and a phone](assets/pi-agent-hub-web.png)
-
-The server listens on your computer only and has no login. To open it on your phone, publish it on your private network with Tailscale Serve. **Do not put it on the public internet**: anyone who can open it can control your agents. See [Web app setup](docs/CONFIG.md#web-app) and [how to use it](docs/WEB.md).
 
 ## Integrations
 
@@ -109,8 +118,8 @@ set -g extended-keys on
 
 ## Documentation
 
-- [Features](docs/FEATURES.md): daily use, all keys, pins, and worktrees
-- [Web app](docs/WEB.md): the browser version
+- [Web app](docs/WEB.md): how to use Hub in a browser
+- [Terminal dashboard](docs/FEATURES.md): daily use, all keys, pins, and worktrees
 - [Configuration](docs/CONFIG.md): settings, themes, skills, MCP, and integrations
 - [Changelog](CHANGELOG.md)
 - For contributors: [Development](docs/DEVELOPMENT.md) and [Structure](docs/STRUCTURE.md)

@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 const { frame } = await import(new URL("./demo.mjs", import.meta.url));
 const { themeFromPiTheme } = await import(process.env.ROOT + "/dist/src/tui/theme.js");
-const source = JSON.parse(readFileSync(new URL("./citrus-light.json", import.meta.url), "utf8"));
+const source = JSON.parse(readFileSync(new URL("./atom-one-light.json", import.meta.url), "utf8"));
 export const theme = themeFromPiTheme(source);
 const c = source.vars;
 export const dots = ["#ed6a5e", "#f4bf4f", "#61c554"].map((color) => `<i style=background:${color}></i>`).join("");
