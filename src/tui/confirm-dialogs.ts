@@ -4,6 +4,7 @@ import { sessionCascadeIds } from "../core/session-tree.js";
 import { isWorktreeSession, primaryWorktree } from "../core/worktree.js";
 import type { ManagedSession, SessionClosure } from "../core/types.js";
 import { effectiveSnooze, outstandingAttention } from "../core/unread.js";
+import { restartAllTargets } from "../core/session-bucket.js";
 import { SNOOZE_PRESETS, snoozeUntil, wakeTime } from "../core/snooze.js";
 import { errorMessage } from "../core/atomic-json.js";
 import { isPromise, type ConfirmDialogContext } from "./dialog.js";
@@ -276,12 +277,18 @@ export function renderConfirmDialog(dialog: ConfirmDialog, width: number, height
   return rendered;
 }
 
+const isWorking = (session: ManagedSession) => session.status === "running" || session.status === "starting";
+
 export function renderRestartDialog(dialog: RestartDialog, width: number, height: number | undefined, ctx: ConfirmDialogContext, hits?: DialogHit[]): ConfirmationRender {
   const target = ctx.controller.snapshot().registry.sessions.find((session) => session.id === dialog.targetId);
+  // The registry's status can trail the live one.
+  const live = ctx.controller.snapshot().sessions.find((session) => session.id === dialog.targetId);
+  const working = restartAllTargets(ctx.controller.snapshot().sessions).filter(isWorking);
   const body = [
     target ? `target  ${target.title}` : "target  unavailable",
+    ...(live && isWorking(live) ? ["Working now: r and n stop its turn."] : []),
     "r resumes this session; n starts a new conversation.",
-    "a restarts every Active session.",
+    `a restarts every Active session${working.length ? ` (${working.length} working)` : ""}.`,
   ];
   const controls = [
     confirmLine("warning", "r Restart selected", ctx.theme),

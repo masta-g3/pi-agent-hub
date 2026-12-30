@@ -13,7 +13,7 @@ import { gaugeOrder, inStepLabel, type RunTicketView, type RunView } from "../co
 import type { SessionAction, WorkflowLens, WorkflowLensRun, WorkflowLensState, WorkflowModeDisplay, WorkflowRuntimeSnapshot, SessionAttention } from "../core/types.js";
 import { boardDockRows, boardShape, BOARD_GAP, columnWidth, pairedCards, splitBoardRows, windowCards } from "./board-geometry.js";
 import { callWords } from "../core/tool-action.js";
-import { alwaysExpanded, COCKPIT_ROW_LABELS, type CockpitTier, type RenderModel, type RenderSection, type RenderSession, type RenderWorkspace } from "./render-model.js";
+import { alwaysExpanded, COCKPIT_ROW_LABELS, type CockpitTier, type RenderCardPanel, type RenderModel, type RenderSection, type RenderSession, type RenderWorkspace } from "./render-model.js";
 import { ageLabel, agoLabel } from "./age.js";
 import { inGlyphs, renderMarkdown } from "./conversation.js";
 import { shownMessage } from "../core/conversation.js";
@@ -72,7 +72,8 @@ export interface LaneArea { top: number; bottom: number; x: number; width: numbe
 export interface CardCommandHit { row: number; x: number; width: number; commandId: string }
 
 /** `offset` is where the body was drawn from, once `reveal` and the last row are taken into account. */
-export interface PanelViewport { pageSize: number; maxOffset: number; offset?: number; fallback?: boolean }
+/** `inputWidth`: the columns the panel's text input wraps at, so its keys move by the rows on screen. */
+export interface PanelViewport { pageSize: number; maxOffset: number; offset?: number; fallback?: boolean; inputWidth?: number }
 
 export interface SessionsLayout {
   usageHit?: { row: number; x: number; width: number };
@@ -570,7 +571,8 @@ function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, r
   const context = panel?.kind && panel.kind !== "answer" && panel.kind !== "reply" ? [] : [...body, ...details];
   if (panel && context.length && model.height) {
     const own = renderFocusedPanel("", panel, width, undefined, plated, indent).lines.length;
-    context.length = Math.min(context.length, Math.max(0, model.height - 3 - own - (head.metadata ? 1 : 0)));
+    const spare = rows !== undefined && panel.kind === "reply" ? Math.min(rows - 1, model.height - 3) : model.height - 3;
+    context.length = Math.min(context.length, Math.max(0, spare - own - (head.metadata ? 1 : 0)));
   }
   const receipt = panel && session.deliveryResult ? plainAttentionText(session.deliveryResult) : undefined;
   if (receipt) {
@@ -1776,11 +1778,16 @@ interface WorkspaceBlock extends WorkspaceRendered {
   stepLines?: number;
 }
 
+/** Rows a panel's text input takes at most. */
+const INPUT_ROWS = 10;
+
 function renderFocusedPanel(title: string, panel: NonNullable<RenderWorkspace["panel"]>, width: number, maxRows: number | undefined, styles: LayoutStyles, indent = "", retained: string[] = []): { lines: string[]; panelViewport: PanelViewport; fallback: boolean } {
   const contentWidth = Math.max(1, width - indent.length);
   // Before the first hunk, `---` and `+++` name the file; from there each sign is a removed or added line.
+  const keyLines = completeKeyLines(panel.keyLine, contentWidth, styles).map(line => indent + line);
+  const fixed = 1 + retained.length + keyLines.length + (panel.statusLine ? 1 : 0);
   const firstHunk = panel.kind === "diff" ? panel.body.findIndex((line) => typeof line === "string" && line.startsWith("@@")) : -1;
-  const rows = panel.body.map((line, index): string[] => {
+  const drawRow = (line: RenderCardPanel["body"][number], index: number): string[] => {
     if (typeof line !== "string") {
       if ("markdown" in line) {
         const room = Math.max(1, Math.min(PROSE_MEASURE, contentWidth - displayWidth(line.lead)));
@@ -1795,7 +1802,7 @@ function renderFocusedPanel(title: string, panel: NonNullable<RenderWorkspace["p
         const row = twoColumn(`${line.lead}${path}`, line.tail, contentWidth);
         return [indent + (panel.focusRows?.includes(index) ? styles.option(pad(row, contentWidth)) : row)];
       }
-      return [indent + styles.accent(renderCursorValue(line.value, line.cursor, contentWidth, "start"))];
+      return [];
     }
     if (panel.kind === "diff") {
       const hunk = index >= firstHunk ? hunkLabel(line) : undefined;
@@ -1816,9 +1823,16 @@ function renderFocusedPanel(title: string, panel: NonNullable<RenderWorkspace["p
     const parts = wrapTextWithAnsi(text, Math.max(1, Math.min(contentWidth - hangingIndent, measure)))
       .map((part, partIndex) => (partIndex ? " ".repeat(hangingIndent) : prefix) + part);
     return parts.map(part => indent + (panel.focusRows?.includes(index) ? styles.option(pad(part, contentWidth)) : part));
-  });
+  };
+  const rows = panel.body.map(drawRow);
+  // The text input takes the rows its panel leaves, and shows the ones around its cursor; what it needs beside it stays in view.
+  const inputAt = panel.body.findIndex((line) => typeof line !== "string" && "cursor" in line);
+  if (inputAt >= 0) {
+    const others = rows.slice(panel.proseFrom ?? 0).flat().length;
+    const limit = Math.max(1, Math.min(INPUT_ROWS, maxRows === undefined ? INPUT_ROWS : maxRows - fixed - others));
+    rows[inputAt] = renderCursorRows(panel.body[inputAt] as TextInputState, contentWidth, limit).map((row) => indent + styles.accent(row));
+  }
   const body = rows.flat();
-  const keyLines = completeKeyLines(panel.keyLine, contentWidth, styles).map(line => indent + line);
   // A blank row sets the keys apart from the last option when the panel has rows to spare.
   const spare = maxRows === undefined || body.length + retained.length + keyLines.length + 2 + (panel.statusLine ? 1 : 0) <= maxRows;
   const keys = panel.kind && spare && body.length && stripAnsi(body.at(-1)!).trim() ? ["", ...keyLines] : keyLines;
@@ -1831,10 +1845,11 @@ function renderFocusedPanel(title: string, panel: NonNullable<RenderWorkspace["p
   const maxOffset = Math.max(0, body.length - bodyCapacity);
   const start = (index: number) => rows.slice(0, index).reduce((sum, part) => sum + part.length, 0);
   // As little as brings the wanted rows into view; one taller than the pane is read from its start.
-  const wanted = panel.reveal ? Math.min(start(panel.reveal.from), Math.max(panel.offset, start(panel.reveal.to + 1) - bodyCapacity)) : panel.offset;
+  const reveal = panel.reveal ?? (inputAt < 0 ? undefined : { from: inputAt, to: inputAt });
+  const wanted = reveal ? Math.min(start(reveal.from), Math.max(panel.offset, start(reveal.to + 1) - bodyCapacity)) : panel.offset;
   const offset = Math.max(0, Math.min(wanted, maxOffset));
   return { lines: [truncate(title, width), ...retainedLines, ...status, ...body.slice(offset, offset + bodyCapacity), ...keys],
-    panelViewport: { pageSize: Math.max(1, bodyCapacity), maxOffset, offset }, fallback: false };
+    panelViewport: { pageSize: Math.max(1, bodyCapacity), maxOffset, offset, ...(inputAt < 0 ? {} : { inputWidth: contentWidth - 1 }) }, fallback: false };
 }
 
 function actionWorkspaceBlocks(workspace: RenderWorkspace, width: number, now: number, styles: LayoutStyles, pinned = false, shownRecent = 0): WorkspaceBlock[] {
@@ -3172,8 +3187,10 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   const child = session.boardExpanded || options.replying || runCard ? undefined : session.runningSubagent;
   const more = (session.runningSubagentCount ?? 1) - 1;
   // NOW has just named the one helper it waits for.
-  const subs = child && !(waiting && !more && !child.taskPreview)
-    ? [truncate([styles.text(child.agentName), child.taskPreview && styles.muted(plainAttentionText(child.taskPreview)), more > 0 && styles.muted(`+${more} more`)]
+  const asking = child && session.askingSubagent;
+  const words = asking ? `${attentionGlyph("question", styles)} ${styles.text(plainAttentionText(asking.question))}` : child?.taskPreview && styles.muted(plainAttentionText(child.taskPreview));
+  const subs = child && !(waiting && !more && !words)
+    ? [truncate([styles.text((asking ?? child).agentName), words, more > 0 && styles.muted(`+${more} more`)]
       .filter(Boolean).join(styles.muted(` ${glyphs.pendingStep} `)), valueWidth)] : [];
   if (session.helperSplit && !options.replying) subs.push(styles.text(truncate(session.helperSplit, valueWidth)));
   if (subs.length) lines.push(...fieldLines("SUB", styles.muted, subs, [3]));

@@ -218,7 +218,7 @@ for (const host of ["fleet", "board-wide", "board-phone", "pin", "follow"] as co
     assert.ok(rows.some(row => row.includes("String before")));
     assert.ok(rows.some(row => row.includes("String after")));
     const input = rows.filter(row => row.includes("界"));
-    assert.equal(input.length, 1); assert.match(input[0]!, /….*█/);
+    assert.ok(input.length > 1); assert.equal(input.join("").match(/界/gu)?.length, 100); assert.match(input.at(-1)!, /界█/);
     for (const key of ["Tab Delivery", "←/→ Steer/Queue", "Enter Steer now", "Esc Keep draft"]) assert.equal(rows.filter(row => row.includes(key)).length, 1, key);
   });
 }

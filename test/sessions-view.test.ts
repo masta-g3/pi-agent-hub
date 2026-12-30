@@ -3425,7 +3425,7 @@ test("p opens a reply editor and submits message to selected live session", asyn
   const prompt = stripAnsi(rawPrompt);
   assert.match(prompt, /REPLY · api · Send/);
   assert.match(prompt, /█/);
-  assert.match(prompt, /Enter Send {4}Esc Keep draft/);
+  assert.match(prompt, /Enter Send {4}Ctrl\+J New line[^]*Esc Keep draft/);
   assert.doesNotMatch(prompt, /Send to api/);
   for (const char of "fix it") view.handleInput(char);
   view.handleInput("\r");
@@ -3450,7 +3450,7 @@ test("reply editor keeps input, recipient and controls visible in narrow themed 
     const rows = view.render(width);
     const rendered = stripAnsi(rows.join("\n"));
     assert.match(rendered, width < 60 ? /REPLY · Send/ : /REPLY · api · Send/);
-    assert.match(rendered, /….*█/);
+    assert.match(rendered, /界█/);
     assert.match(rendered, /enter send|Enter Send/);
     assert.match(rendered, /Esc Keep draft/);
     assert.match(rows.join("\n"), /\u001b\[38;2;1;2;3m/);
@@ -3535,7 +3535,7 @@ test("reply edits and pastes text while preserving its exact-target draft", asyn
   view.handleInput("p");
   view.handleInput("\r");
   await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(sent, [{ target: interactionTarget(readySession("api", "api")), message: "ab linec" }]);
+  assert.deepEqual(sent, [{ target: interactionTarget(readySession("api", "api")), message: "ab\nlinec" }]);
 });
 
 test("reply does not send after its recipient disappears", async () => {

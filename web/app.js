@@ -1561,6 +1561,8 @@ function nestedItem(props, depth, ...parts) {
 
 /** A runner goes by its ticket, as in the list; any other subagent by its name. */
 const childLabel = (child) => child.ticket ?? child.name;
+/** What a running subagent waits to hear, in place of its task. */
+const asksWords = (child) => [h("span", { class: "glyph request", role: "img", "aria-label": KIND_LABELS.question }, KIND_GLYPHS.question), " ", child.asks];
 
 /** One subagent under its parent: branch mark, state, name, its step, then its DOING or task. */
 function microRow(parent, child, depth) {
@@ -5785,8 +5787,8 @@ function renderSubs() {
         h("span", { class: "title", title: child.name }, childLabel(child)),
         // One word per state, the same as the list's micro row says.
         h("span", { class: "meta" }, [rowWord(child), child.step && h("span", { class: "step" }, child.step), ...helperTimes(child)].filter(Boolean).flatMap((part, index) => index ? [" · ", part] : [part]), h("span", { class: "go", "aria-hidden": "true" }, " ›"))),
-      child.task && h("p", { class: "sub-task one-line" }, child.task),
-      !child.compacting && child.last && child.last !== child.task && h("p", { class: "sub-task one-line" }, h("span", { class: isLive(child) ? "live" : "" }, isLive(child) ? "Now " : "Last "), child.last)));
+      child.asks ? h("p", { class: "sub-task one-line" }, asksWords(child)) : child.task && h("p", { class: "sub-task one-line" }, child.task),
+      !child.asks && !child.compacting && child.last && child.last !== child.task && h("p", { class: "sub-task one-line" }, h("span", { class: isLive(child) ? "live" : "" }, isLive(child) ? "Now " : "Last "), child.last)));
   };
   const helperTimes = ({ run, ended, age }) => run && run.until === undefined ? [h("span", { class: "activity-time", "data-since": String(run.since) }, runTime(run.since))]
     : [run && `took ${runTime(run.since, run.until)}`, age && (ended && age !== "now" ? `${age} ago` : age)];
@@ -7264,11 +7266,11 @@ function helperLines(root, memo, { helpers, all, unlisted, split }) {
   const folded = helpers.length - PREVIEW_HELPERS;
   const open = folded > 0 && memo.helpers;
   const shown = open ? helpers : helpers.slice(0, PREVIEW_HELPERS);
-  const words = (child) => child.compacting ? "Compacting…" : child.doing ?? child.task ?? child.last;
+  const words = (child) => child.asks ?? (child.compacting ? "Compacting…" : child.doing ?? child.task ?? child.last);
   sync(root.querySelector(":scope > .fact-helpers"), shown.map((child) => {
     const depth = nesting(child, shown, all);
-    return [child.id, JSON.stringify([childLabel(child), words(child), depth]), () => nestedItem({ class: "fact-helper" }, depth,
-      h("span", {}, childLabel(child)), " ", words(child) && h("span", { class: "muted" }, words(child)))];
+    return [child.id, JSON.stringify([childLabel(child), Boolean(child.asks), words(child), depth]), () => nestedItem({ class: "fact-helper" }, depth,
+      h("span", {}, childLabel(child)), " ", words(child) && h("span", child.asks ? {} : { class: "muted" }, child.asks ? asksWords(child) : words(child)))];
   }));
   let foot = root.querySelector(":scope > .helpers-foot");
   if (!foot) root.append(foot = h("div", { class: "helpers-foot" }));

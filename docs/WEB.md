@@ -162,7 +162,7 @@ If the agent works, the change covers the rest of the run.
 
 ## Subagents
 
-Tap **Subagents** under the title, or `▸` in the list, to see the subagents of a session. Tap one to open its page. A preview names two running ones; **Show 4 more** lists the rest there, with nested ones under the subagent that started them.
+Tap **Subagents** under the title, or `▸` in the list, to see the subagents of a session. Tap one to open its page. A preview names two running ones; **Show 4 more** lists the rest there, with nested ones under the subagent that started them. One that asks you something comes first, with its question.
 
 - **While it runs**, you can send, steer, and queue messages, stop its turn, change its model, and answer its questions. Its parent sees the result, but not that you wrote.
 - **When it ends**, its page shows its final answer, or how it ended. `×` takes it off the list, and **Remove all** takes off every finished one. No files are deleted, and **Undo** brings them back.

@@ -7,7 +7,7 @@ import { glyphs, worktreeGlyph } from "./glyphs.js";
 import { basename, dirname, parse, resolve, sep } from "node:path";
 import { sessionClosure, type SessionSection } from "../core/session-bucket.js";
 import { parseDashboardFilter } from "../core/dashboard-filter.js";
-import { declaredRun, foldedWord, foldsAway, handoffEvidence, helperLead, helperSplit, isCompacting, longCall, orchestrates, runCount, runTally, waitingForHelpers, type HandoffEvidence, type HelperLead, type HelperWait } from "../core/row-lead.js";
+import { declaredRun, foldedWord, foldsAway, handoffEvidence, helperLead, helperSplit, isCompacting, longCall, orchestrates, outcomeHeadline, runCount, runTally, waitingForHelpers, type HandoffEvidence, type HelperLead, type HelperWait } from "../core/row-lead.js";
 import { effectiveSnooze, runningQuestion, visibleAttention } from "../core/unread.js";
 import { wakeTime } from "../core/snooze.js";
 import { failedTurn, turnEndOf } from "../core/turn.js";
@@ -125,6 +125,8 @@ export interface RenderSession {
   runningSubagentCount?: number;
   /** The first starting/running descendant subagent, for card lines that name what the tree is doing. */
   runningSubagent?: { agentName: string; taskPreview?: string };
+  /** The first running subagent that waits for an answer, for the parent's own card only: rows count it instead. */
+  askingSubagent?: { agentName: string; question: string };
   /** The helpers it waits for; see `waitingForHelpers()`. */
   waiting?: HelperWait;
   /** Running direct and nested subagents, when both exist; see `helperSplit()`. */
@@ -1106,6 +1108,7 @@ interface DescendantSubagentStats {
   running: number;
   failed: number;
   firstRunning?: RuntimeSession;
+  firstAsking?: RuntimeSession;
 }
 
 function descendantSubagentStats(
@@ -1122,6 +1125,7 @@ function descendantSubagentStats(
       if (session.status === "starting" || session.status === "running") {
         current.running += 1;
         current.firstRunning ??= session;
+        if (runningQuestion(session)) current.firstAsking ??= session;
       }
       stats.set(parentId, current);
     }
@@ -1206,6 +1210,7 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
         agentName: subagentStats.firstRunning.agentName ?? "subagent",
         ...(subagentStats.firstRunning.taskPreview?.trim() ? { taskPreview: subagentStats.firstRunning.taskPreview.trim() } : {}),
       } } : {}),
+      ...(subagentStats.firstAsking ? { askingSubagent: { agentName: subagentStats.firstAsking.agentName ?? "subagent", question: outcomeHeadline(runningQuestion(subagentStats.firstAsking)!) } } : {}),
       ...(session.id === cockpitOwnerId && hiddenChildRequestCount ? { hiddenChildRequestCount } : {}),
     } : {}),
     ...(waiting ? { waiting } : {}),

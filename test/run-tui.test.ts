@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { DASHBOARD_TUI_COMMAND, forkFromMessage, applyDashboardAction, attentionExternalMessage, buildNewFormContext, archiveDashboardSession, archivedSessionIds, newlyArchivedPins, createViewStateWriter, dashboardOwnsTmuxSession, deliverAttentionBatch, normalizeSessionsViewState, processDashboardAction, restartAllTargets, startDashboardActionLoop, syncAttentionCounts, clearAttentionCounts, terminalNotification } from "../src/app/run-tui.js";
+import { DASHBOARD_TUI_COMMAND, forkFromMessage, applyDashboardAction, attentionExternalMessage, buildNewFormContext, archiveDashboardSession, archivedSessionIds, newlyArchivedPins, createViewStateWriter, dashboardOwnsTmuxSession, deliverAttentionBatch, normalizeSessionsViewState, processDashboardAction, startDashboardActionLoop, syncAttentionCounts, clearAttentionCounts, terminalNotification } from "../src/app/run-tui.js";
+import { restartAllTargets } from "../src/core/session-bucket.js";
 import { completeReturnTrip, COCKPIT_RELEASE_CUE, dismissCoaching, normalizeCockpitOnboarding, releaseCueVisible, startReturnTrip } from "../src/tui/cockpit-onboarding.js";
 import { createRegistryMutator } from "../src/app/refresh-loop.js";
 import type { AttentionDeliveryEntry } from "../src/app/attention-delivery.js";

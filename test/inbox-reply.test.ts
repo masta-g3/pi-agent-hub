@@ -71,7 +71,7 @@ test("p opens the shared card editor; literal keys and paste submit to the exact
   assert.doesNotMatch(text(view), /Send to|Esc Cancel/);
   type(view, "qj:pS"); view.handleInput("\u001b[200~\nhello\tworld\u001b[201~");
   view.handleInput("\r"); await tick();
-  assert.deepEqual(sent, [{ target: interactionTarget(session), message: "qj:pS hello world", delivery: "send" }]);
+  assert.deepEqual(sent, [{ target: interactionTarget(session), message: "qj:pS\nhello\tworld", delivery: "send" }]);
   assert.match(text(view), /Accepted · Sent/);
   view.handleInput("p"); assert.doesNotMatch(text(view), /qj:pS/);
 });
@@ -246,12 +246,12 @@ for (const host of ["fleet", "board-wide", "board-phone", "pin", "follow"]) test
   type(view, "local"); assert.match(text(view, host === "board-phone" ? 60 : 160), /local█/);
 });
 
-for (const width of [80, 60, 30]) for (const busy of [false, true]) test(`reply fits ${width} columns (${busy ? "busy" : "idle"}) with a horizontal input`, async () => {
+for (const width of [80, 60, 30]) for (const busy of [false, true]) test(`reply fits ${width} columns (${busy ? "busy" : "idle"}) with a wrapped input`, async () => {
   const { view } = await setup({ busy, height: 24 }); view.handleInput("p"); type(view, "界".repeat(100));
   const rows = view.render(width); const rendered = stripAnsi(rows.join("\n"));
-  assert.match(rendered, /REPLY/); assert.match(rendered, /….*█/); assert.match(rendered, /Enter (Send|Steer)/);
+  assert.match(rendered, /REPLY/); assert.match(rendered, /界█/); assert.match(rendered, /Enter (Send|Steer)/);
   assert.ok(rows.length <= 24); for (const row of rows) assert.ok(visibleWidth(row) <= width, row);
-  assert.equal(rendered.split("\n").filter(line => line.includes("界")).length, 1);
+  assert.equal(rendered.split("\n").filter(line => line.includes("界")).length, Math.min(10, Math.ceil(200 / (width - 1 - (rendered.split("\n").find(line => line.includes("界"))!.search("界"))))));
 });
 
 for (const width of [30, 59, 60, 80]) for (const busy of [false, true]) test(`reply header preserves identity once at ${width} columns (${busy ? "busy" : "idle"})`, async () => {
@@ -549,13 +549,84 @@ test("a Stop turn chosen before Pi restarted writes nothing to the new bridge", 
   assert.equal(stops.length, 0);
 });
 
+const PASTE = "Check these two:\n- cart.ts\n\n  - total.ts";
+const paste = (view: SessionsView, value: string) => view.handleInput(`\u001b[200~${value}\u001b[201~`);
+const CTRL_J = "\n";
+
+for (const [name, keys, delivery] of [["send", [], "send"], ["steer", [], "steer"], ["queue", ["\t", "\u001b[C", "\t"], "followUp"]] as const) test(`a pasted reply shows its lines and reaches Pi with them: ${name}`, async () => {
+  const { view, sent } = await setup({ busy: name !== "send" });
+  view.handleInput("p"); paste(view, PASTE); view.handleInput(CTRL_J); type(view, "Thanks");
+  const shown = view.render(120).map(line => stripAnsi(line).split("│").at(-1)!.replace(/^▌/u, "").trimEnd());
+  const at = shown.findIndex(line => line.includes("Check these two:"));
+  const indent = shown[at]!.indexOf("Check");
+  assert.deepEqual(shown.slice(at, at + 5).map(line => line.slice(indent)), [...PASTE.split("\n"), "Thanks█"]);
+  assert.equal(sent.length, 0);
+  for (const key of keys) view.handleInput(key);
+  view.handleInput("\r"); await tick();
+  assert.deepEqual(sent.map(item => [item.message, item.delivery]), [[`${PASTE}\nThanks`, delivery]]);
+});
+
+test("Ctrl+J never sends, picks or opens: with chips, the skill list, delivery and a panel too short to draw", async () => {
+  const chips = await setup({ workflow: true, busy: true });
+  chips.view.handleInput("p"); chips.view.handleInput(CTRL_J); type(chips.view, "x"); chips.view.render(120);
+  chips.view.handleInput("\u0015"); type(chips.view, "/re"); chips.view.handleInput(CTRL_J);
+  assert.doesNotMatch(text(chips.view, 120), /Tab Complete/);
+  chips.view.handleInput("\t"); chips.view.handleInput(CTRL_J); type(chips.view, "z"); chips.view.handleInput("\t");
+  chips.view.handleInput("\r"); await tick();
+  assert.deepEqual(chips.sent.map(item => item.message), ["/re\n"], "the delivery choice takes no text");
+  const short = await setup({ height: 5 });
+  short.view.handleInput("p"); type(short.view, "tight"); assert.match(text(short.view), /tight█/, "the input goes before its heading"); short.view.handleInput("\u0015"); short.view.handleInput("\u001b");
+  const tiny = await setup({ height: 3 });
+  tiny.view.handleInput("p"); type(tiny.view, "keep"); assert.match(text(tiny.view), /Enter Open in Pi/);
+  // Opening Pi would throw here: this view has no such action.
+  tiny.view.handleInput(CTRL_J);
+  assert.match(text(tiny.view), /Enter Open in Pi/); assert.equal(tiny.sent.length, 0);
+});
+
+test("a skill keeps its words on later lines", async () => {
+  const { view, sent } = await setup({ skills: true });
+  view.handleInput("p"); paste(view, "/review\nthe card\nthe rows"); view.handleInput("\r"); await tick();
+  assert.equal(sent[0]?.message, "/skill:review\nthe card\nthe rows");
+});
+
+for (const width of [30, 60, 120]) for (const height of [12, 24]) for (const busy of [false, true]) test(`a 30-line reply keeps its cursor and keys in view at ${width}x${height} (${busy ? "busy" : "idle"})`, async () => {
+  const { view } = await setup({ busy, height, ready: true });
+  view.handleInput("p"); view.handleInput("\u0015"); paste(view, Array.from({ length: 30 }, (_, index) => `row${index + 1}`).join("\n"));
+  for (const [keys, shown] of [["", "row30█"], [UP.repeat(1), "row29█"]] as const) {
+    if (keys) view.handleInput(keys);
+    const rows = view.render(width);
+    assert.ok(rows.length <= height); for (const row of rows) assert.ok(visibleWidth(row) <= width, row);
+    const rendered = stripAnsi(rows.join("\n"));
+    assert.ok(rendered.includes(shown), `${shown}\n${rendered}`); assert.match(rendered, /REPLY/); assert.match(rendered, /Enter (Send|Steer)/); assert.match(rendered, /Esc Keep draft/);
+  }
+  for (let index = 0; index < 28; index += 1) view.handleInput(UP);
+  assert.match(text(view, width), /row1█/);
+});
+
+test("Up and Down move by the rows on screen, and a recalled message keeps its lines", async () => {
+  const history = new History([["  First\n  second"]]);
+  const { view, sent } = await setup({ history });
+  view.handleInput("p"); paste(view, "one\ntwo"); text(view, 120);
+  view.handleInput(UP); assert.match(line(view), /^one█$/);
+  view.handleInput(DOWN); assert.match(line(view), /^two█$/);
+  view.handleInput(UP); view.handleInput(UP); await tick(); assert.equal(history.reads.length, 0); assert.match(line(view), /^█one$/);
+  view.handleInput(UP); await tick(); assert.match(line(view), /^█ {2}First$/);
+  assert.match(text(view, 120), /First\s*\n.* {2}second/);
+  view.handleInput("\r"); await tick();
+  assert.equal(sent[0]?.message, "  First\n  second");
+  // A row on screen, not a line: a long line wraps.
+  const long = await setup({ history: new History([["Earlier"]]) });
+  long.view.handleInput("p"); type(long.view, "word ".repeat(60)); long.view.render(80);
+  long.view.handleInput(UP); await tick(); assert.doesNotMatch(text(long.view), /Earlier|█word/);
+});
+
 test("Up in Reply brings back earlier messages, page by page, and Down returns to the exact draft", async () => {
   const history = new History([["Fix the login", "Run\n  the suite"], ["The first"]]);
   const { view, sent } = await setup({ history });
   view.handleInput("p"); type(view, "half ");
   view.handleInput(UP); await tick();
   assert.match(line(view), /█half/, "away from the start, Up goes there first"); assert.equal(history.reads.length, 0);
-  view.handleInput(UP); await tick(); assert.match(line(view), /█Run the suite$/);
+  view.handleInput(UP); await tick(); assert.match(line(view), /█Run$/);
   assert.equal(history.reads.length, 1);
   view.handleInput(UP); await tick(); assert.match(line(view), /█Fix the login$/);
   view.handleInput(UP); await tick(); assert.match(line(view), /█The first$/);
@@ -568,7 +639,7 @@ test("Up in Reply brings back earlier messages, page by page, and Down returns t
   view.handleInput(UP); view.handleInput(UP); await tick(); view.handleInput("\u001b"); view.handleInput("p");
   assert.match(line(view), /█a half/);
   view.handleInput(UP); await tick(); type(view, "Now "); view.handleInput(DOWN);
-  assert.match(line(view), /Now Run the suite█$/);
+  assert.match(line(view), /th█e suite$/);
   assert.equal(sent.length, 0);
 });
 

@@ -3744,7 +3744,7 @@
   plan_file: agent-work/history/20261227_connectors-004_connector_docs.md
   completed_at: '2026-12-27'
 - id: nested-subagents-002
-  status: pending
+  status: superseded
   title: Question everywhere
   subtitle: Show subagent questions on session cards
   description: User sees a subagent question instead of its task on the dashboard
@@ -3823,4 +3823,14 @@
   priority: 2
   created_at: '2026-12-29'
   plan_file: agent-work/history/20261229_after-commit-002_agent_archives_session.md
+  completed_at: '2026-12-29'
+- id: terminal-catchup-002
+  status: done
+  title: Terminal gaps
+  subtitle: Multi-line replies and prompt jumps
+  description: User writes multi-line replies, jumps between prompts, and sees restart
+    warnings, subagent questions and exact link names in the terminal dashboard.
+  priority: 2
+  created_at: '2026-12-29'
+  plan_file: agent-work/history/20261229_terminal-catchup-002_terminal_gaps.md
   completed_at: '2026-12-29'

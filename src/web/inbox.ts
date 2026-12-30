@@ -156,7 +156,7 @@ const worktreeKind = (row: RuntimeSession): WorktreeKind | undefined => { const 
 const repoCountOf = (row: RuntimeSession) => { const count = 1 + (row.additionalCwds?.length ?? 0); return count > 1 ? { repoCount: count } : {}; };
 
 /** One child in the card's subagent list: what its producer publishes, plain and bounded. `run` is its current run or, once it ended, its last one; `last` its DOING, else its live or last tool call. `under` is as in the list. */
-export interface InboxChild { id: string; name: string; ticket?: string; under?: string; status: SessionStatus; ended?: HelperEnd; task?: string; step?: string; age?: string; run?: { since: number; until?: number }; doing?: string; last?: string; compacting?: true }
+export interface InboxChild { id: string; name: string; ticket?: string; under?: string; status: SessionStatus; ended?: HelperEnd; task?: string; step?: string; age?: string; run?: { since: number; until?: number }; doing?: string; last?: string; asks?: string; compacting?: true }
 
 /** What only a helper's page shows: who it is, what it was asked, its run, what it used, and its neighbours under the same one. */
 export interface InboxHelper {
@@ -434,8 +434,11 @@ function directChildren(row: RuntimeSession, descendants: readonly RuntimeSessio
 }
 
 /** Every subagent below this one, each followed by its own. */
-const listedChildren = (row: RuntimeSession, descendants: readonly RuntimeSession[]): RuntimeSession[] =>
-  directChildren(row, descendants).flatMap((child) => [child, ...listedChildren(child, descendants)]);
+const listedChildren = (row: RuntimeSession, descendants: readonly RuntimeSession[], first?: ReadonlySet<RuntimeSession>): RuntimeSession[] => {
+  const direct = directChildren(row, descendants);
+  const ordered = first?.size ? [...direct.filter((child) => first.has(child)), ...direct.filter((child) => !first.has(child))] : direct;
+  return ordered.flatMap((child) => [child, ...listedChildren(child, descendants, first)]);
+};
 
 /** `rows` and all they hang under. */
 function withAncestors(rows: readonly RuntimeSession[], all: readonly RuntimeSession[]): Set<RuntimeSession> {
@@ -584,6 +587,7 @@ function inboxChildRow(child: RuntimeSession, owner: RuntimeSession, now: number
   const step = child.workflow?.steps[child.workflow.activeIndex];
   const call = child.activity?.current ?? child.activity?.recent?.[0];
   const seenAt = child.ended?.at ?? child.lastActivityAt;
+  const question = runningQuestion(child);
   return {
     id: child.id,
     name: childName(child),
@@ -596,6 +600,7 @@ function inboxChildRow(child: RuntimeSession, owner: RuntimeSession, now: number
     ...optional("doing", (child.workflow?.lens ?? child.lens)?.doing, ITEM_CHARS),
     ...optional("last", (child.workflow?.lens ?? child.lens)?.doing ?? (call && `${call.tool}${call.detail ? ` ${call.detail}` : ""}`), ITEM_CHARS),
     ...optional("task", child.taskPreview, ITEM_CHARS),
+    ...optional("asks", question && outcomeHeadline(question), ITEM_CHARS),
     ...optional("step", step?.short ?? step?.label ?? step?.id, 16),
     ...(seenAt === undefined ? {} : { age: ageLabel(Math.max(0, now - seenAt), "now") }),
   };
@@ -692,7 +697,8 @@ function inboxCard(row: RuntimeSession, descendants: readonly RuntimeSession[], 
   const stepper = stepperOf(row, CARD_STEPPER_CELLS, "full");
   const step = stepPlace(row, lens);
   const call = running(row) && !isCompacting(row.activity) ? row.activity?.current : undefined;
-  const children = listedChildren(row, descendants);
+  // One that asks stands before its siblings, with those it hangs under, so neither cap hides it.
+  const children = listedChildren(row, descendants, withAncestors(descendants.filter((child) => runningQuestion(child)), descendants));
   const lastOutcome = row.context?.attention?.kind === "ready" ? text(outcomeHeadline(row.context.attention)) : undefined;
   return {
     section,

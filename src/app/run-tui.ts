@@ -24,7 +24,7 @@ import { loadMcpCatalog, loadProjectMcpState, setProjectMcpServers } from "../mc
 import { dashboardFlag, effectiveStallMinutes, effectiveDashboardShortcuts, effectiveDashboardThemePreference, effectiveSkillPoolDirs, effectiveWorktreeDefault, setDashboardFlag, setSkillPoolDirs } from "../core/config.js";
 import { projectStateCwd } from "../core/multi-repo.js";
 import { tmuxChromeFromTheme } from "../core/chrome.js";
-import { sessionSection } from "../core/session-bucket.js";
+import { restartAllTargets, sessionSection } from "../core/session-bucket.js";
 import type { RegistryChange } from "../core/session-undo.js";
 import { dashboardFilterFromState, dashboardFilterState, parseDashboardFilter, serializeDashboardFilter } from "../core/dashboard-filter.js";
 import { loadRepoHistory, mergeRepoCwds, rankedRepoCwds } from "../core/repo-history.js";
@@ -261,10 +261,6 @@ export async function processDashboardAction(
   }
   await refresh();
   applyDashboardAction(view, action);
-}
-
-export function restartAllTargets(sessions: ManagedSession[]): ManagedSession[] {
-  return sessions.filter((session) => session.kind !== "subagent" && sessionSection(session) === "active");
 }
 
 export interface ThemeRefreshLoopOptions {

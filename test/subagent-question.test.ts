@@ -63,7 +63,8 @@ test("the parent counts a question its folded row hides, and nothing else about 
     assert.equal(model(asks, EXPANDED).selected!.hiddenChildRequestCount, undefined, "its row shows it");
     assert.equal(model(asks, { grouping: "stage" }).selected!.hiddenChildRequestCount, 1);
     assert.match(stripAnsi(renderFleet(asks, { now: NOW }).lines.join("\n")), /\?1/u);
-    const { hiddenChildRequestCount: _, ...row } = model(asks).selected!;
+    const { hiddenChildRequestCount: _, askingSubagent, ...row } = model(asks).selected!;
+    assert.equal(askingSubagent?.agentName, "scout-auth");
     assert.deepEqual(row, model(plain).selected);
     const { hiddenChildRequests, children: __, ...web } = webParent(asks);
     const { hiddenChildRequests: none, children: ___, ...webPlain } = webParent(plain);
@@ -73,6 +74,30 @@ test("the parent counts a question its folded row hides, and nothing else about 
     assert.deepEqual(placed(asks), placed(plain));
     assert.deepEqual(buildInboxSnapshot(asks, NOW).requestCount, 0);
   }
+});
+
+test("the parent's card names the subagent that asks before one that only works, until it is answered", async () => {
+  const works: RuntimeSession = { ...managedSession("b", { kind: "subagent", parentId: "p", agentName: "worker", taskPreview: "Build it" }), status: "running" };
+  const sub = (rows: RuntimeSession[]) => renderFleet([rows[0]!, works, ...rows.slice(1)], { selectedId: "p", now: NOW, width: 160, height: 40 }).lines.map((line) => stripAnsi(line).split("│").at(-1)!.trimEnd()).filter((line) => /SUB {2}/u.test(line)).at(-1);
+  for (const parent of [{ status: "running" }, { status: "waiting" }] as Partial<RuntimeSession>[]) {
+    const asks = (await observed({ context: QUESTION }, { parent })).map((row) => row.id === "p" ? { ...row, ...parent } : row);
+    const plain = (await observed({}, { parent })).map((row) => row.id === "p" ? { ...row, ...parent } : row);
+    assert.match(sub(asks)!, /SUB +scout-auth · \? Auth · Which provider\? · \+1 more$/u);
+    assert.match(sub(plain)!, /SUB +worker · Build it · \+1 more$/u);
+    assert.doesNotMatch(rowLine(renderFleet([asks[0]!, works, ...asks.slice(1)], { now: NOW }), "p"), /Which provider/u);
+  }
+});
+
+test("the web card lists a subagent that asks first, with those it hangs under, also past its cap", async () => {
+  const rows = await observed({ context: QUESTION }, { child: { createdAt: 2 } });
+  const kid = (id: string, over: Partial<RuntimeSession> = {}): RuntimeSession => ({ ...managedSession(id, { kind: "subagent", parentId: "p", agentName: id, taskPreview: `Task ${id}`, createdAt: 1 }), status: "running", ...over });
+  const many = Array.from({ length: 30 }, (_, index) => kid(`k${index}`));
+  const listed = (sessions: RuntimeSession[]) => inboxDetail(sessions, "p", NOW)!.card.subagents;
+  const direct = listed([rows[0]!, ...many, childOf(rows)]);
+  assert.deepEqual([direct[0]!.id, direct[0]!.asks, direct[1]!.id, direct[1]!.asks], ["c", "Auth · Which provider?", "k0", undefined]);
+  const nested = listed([rows[0]!, ...many, kid("up"), { ...childOf(rows), parentId: "up" }]);
+  assert.deepEqual(nested.slice(0, 3).map((child) => child.id), ["up", "c", "k0"]);
+  assert.equal(inboxDetail([rows[0]!, ...many, childOf(rows)], "p", NOW)!.session.children?.[0]?.id, "k0", "the list keeps its order");
 });
 
 test("the question is no request of the user's: no read, no next request, no notification", async () => {

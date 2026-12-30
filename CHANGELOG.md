@@ -35,6 +35,9 @@ This release will be 2.0.0.
 - Open a turn's work as a timeline in the web app and in Conversation (`c`), and open any tool call to its command and output, diff, or arguments and result. Reload running sessions to use it.
 - Start from a reply the agent suggests: a hand-off can carry a `reply` in your words. The request shows it, **Use as reply** in the web app puts it in the reply box, and `p` on the dashboard starts with it. The recommendation is no longer pasted as your reply. Needs updated Rules and sessions started or reloaded with this version.
 - Bring back a message you sent earlier: `↑` at the start of the reply box goes back through this session's messages, `↓` forward and then to your unsent draft, in the web app with a mouse and keyboard and in the dashboard's Reply. A skill returns as its command, and nothing is sent until you send it.
+- Write a reply of several lines on the dashboard: `Ctrl+J` starts a new line, pasted text keeps its lines, and `↑` / `↓` move between them.
+- Go to your previous or next prompt with `K` / `J` in the dashboard's Conversation, also past the loaded messages. A shortcut you configured on either key keeps it.
+- See the question of a running subagent on its parent's card, and first in the web app's Subagents list.
 - Add `:` search for actions, sessions, and filters, plus notifications for fresh explicit requests.
 - Add up to four live session pins with stable slots, `Alt+1`–`Alt+4` focus, and `x` to close the selected session's pin.
 - Add opt-in follow view with `o`: one pane beside the list that shows the selected session; `Enter` types into it. **Follow view by default** in `:` enables startup and reopening after archive, stop, or delete via `dashboard.followDefault`.
@@ -74,6 +77,8 @@ This release will be 2.0.0.
 
 ### Changed
 
+- Restart on the dashboard says when the agent works, since resuming or starting anew stops its turn, and how many working sessions `a` would restart.
+- Name a handoff's website the same on the row, on the card and in `:`, such as **View PR #42** instead of **Open site**.
 - Web overview: **Show 4 more** under **Subagents** lists every running subagent in place, with nested ones under the one that started them.
 - Answer an open question in one place: `p` goes to the typed answer, on the dashboard and the web. A reply sent over a question only reached the agent after the answer.
 - Web app: clearer request and command keys. Commands go by their own name with the next step brighter, evidence comes before the advice, and keys that move on say **& next**. **Restart…** names the session and warns when it stops a turn, and Board headings count questions, blockers and handoffs apart.

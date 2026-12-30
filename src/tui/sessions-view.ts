@@ -115,7 +115,7 @@ function sameHeader(target: ListHeader, header: ListHeader | undefined): boolean
 }
 
 import { handlePromptInput, openFilterPrompt, promptFilterValue } from "./prompt-dialog.js";
-import { charLength, createTextInput, editTextInput, isEnterKey, moveCursorEnd, moveCursorHome, type TextInputState } from "./text-input.js";
+import { charLength, createTextInput, editMultilineInput, isEnterKey, moveCursorRows, type TextInputState } from "./text-input.js";
 import { handleFormDialogInput, openFormDialog, renderFormDialog } from "./form-dialogs.js";
 import { createRestartDialog, handleArchiveInput, handleLaterInput, openLaterDialog, renderLaterDialog, handleRestartDialogInput, handleConfirmInput, openArchiveDialog, openDeleteDialog, openFinishDialog, renderArchiveDialog, renderConfirmDialog, renderRestartDialog, type ConfirmationReview, type RestartDialog } from "./confirm-dialogs.js";
 import { createPickerDialog, handlePickerDialogInput, renderPickerDialog } from "./picker-dialog.js";
@@ -203,6 +203,8 @@ export class SessionsView implements Component {
   private start?: StartPlace & { target: InteractionTarget };
   private startReading = false;
   private olderConversationRequested = false;
+  /** Your previous prompt is on an older page; the pages read for it end at that prompt. */
+  private promptJump = false;
   private dialog: SessionDialog | undefined;
   private usageState = createUsageView();
   private fullWindowWanted = false;
@@ -393,7 +395,7 @@ export class SessionsView implements Component {
     const previous = this.lastCommandKey;
     this.lastCommandKey = undefined;
     if (data.length !== 1 || data < " " || data === "\u007f") return false;
-    if (previous && now - previous.at < BURST_GAP_MS && !(data === previous.key && (REPEATABLE_KEYS.has(data) || this.movesLane(data)))) {
+    if (previous && now - previous.at < BURST_GAP_MS && !(data === previous.key && (REPEATABLE_KEYS.has(data) || this.repeatsHere(data)))) {
       this.burstUntil = now + BURST_QUIET_MS;
       // Conversation focus would consume a dispatched Escape before the restart chooser sees it.
       if (this.pendingRestart !== undefined && !previous.pendingRestart) this.clearPendingRestart();
@@ -411,11 +413,11 @@ export class SessionsView implements Component {
     return false;
   }
 
-  /** Whether `data` moves between board lanes here, so holding it repeats; a configured shortcut on the key never does. */
-  private movesLane(data: string): boolean {
-    if (this.grouping !== "stage" || this.dialog || this.cardPanel) return false;
+  /** Whether `data` moves between board lanes or your prompts here, so holding it repeats; a configured shortcut on the key never does. */
+  private repeatsHere(data: string): boolean {
+    if (this.grouping !== "stage" && !this.conversationOpen || this.dialog || this.cardPanel) return false;
     const id = commandForKey(this.dashboardCommands(), data)?.id;
-    return id === "view:previous-lane" || id === "view:next-lane";
+    return id !== undefined && /^view:(previous|next)-(lane|prompt)$/u.test(id);
   }
 
   private dispatchInput(data: string): void {
@@ -476,7 +478,7 @@ export class SessionsView implements Component {
     this.reconcileCardPanel();
     if (this.panelGone && !this.cardPanel) { this.actions.requestRender?.(); return; }
     if (this.cardPanel) {
-      if (this.panelViewport.fallback && isEnterKey(data)) {
+      if (this.panelViewport.fallback && isEnterKey(data) && !matchesKey(data, Key.ctrl("j"))) {
         this.executeDashboardCommand(`action:${this.cardPanel.target.managedId}:open`);
         return;
       }
@@ -834,7 +836,7 @@ export class SessionsView implements Component {
     if (!sameInteractionTarget(target, this.interaction.target)) {
       this.interaction.setTarget(target);
       this.conversationReader.clear();
-      this.olderConversationRequested = false;
+      this.olderConversationRequested = this.promptJump = false;
     }
     if (!this.actions.loadInteractionState) return;
     const generation = this.conversationGeneration;
@@ -843,7 +845,7 @@ export class SessionsView implements Component {
     let published = false;
     const current = await this.interaction.poll(this.actions.now?.() ?? Date.now(), this.actions.loadInteractionState, this.conversationOpen && this.actions.loadConversation ? async (bound, boundCurrent) => {
       published = this.interactionChanged(before);
-      const older = this.olderConversationRequested;
+      const older = this.olderConversationRequested && Boolean(this.conversationReader.before);
       this.olderConversationRequested = false;
       const reader = this.conversationReader;
       // A newest-page poll names the page the reader holds, so an unchanged conversation sends no items.
@@ -851,7 +853,16 @@ export class SessionsView implements Component {
         : reader.branchId && reader.revision ? { since: conversationToken({ branchId: reader.branchId, revision: reader.revision }), tools: true, live: true } : { tools: true, live: true });
       const selected = this.selectedInteractionSession();
       if (boundCurrent() && this.conversationOpen && generation === this.conversationGeneration && sameInteractionTarget(bound, this.readTarget(selected))) {
-        if (!("unchanged" in page)) reader.accept(page, older);
+        if (!("unchanged" in page)) {
+          // Asked again here: the reader can have moved on while the page was on its way, or pressed the key again.
+          const jumping = older && this.promptJump;
+          if (jumping) this.promptJump = this.olderConversationRequested = false;
+          if (!jumping) reader.accept(page, older);
+          else if (!reader.acceptPrompts(page)) {
+            if (reader.branchId === page.branchId && reader.before) this.readOlderPrompt();
+            else this.flashMessage("First prompt");
+          }
+        }
         if (!older) reader.takeLive(page.live);
         this.loadOpenedCalls();
       }
@@ -859,6 +870,11 @@ export class SessionsView implements Component {
     // A reply for a target left meanwhile, even one selected again since, belongs to an older request.
     if (!current) return;
     if (this.interaction.error) this.conversationReader.takeLive(undefined);
+    // Only after a read of its own: a refresh that found another one running must not start the next, nor end the jump.
+    if (this.promptJump && this.interaction.reads !== reads) {
+      if (this.olderConversationRequested) void this.refreshInteraction();
+      else this.promptJump = false;
+    }
     const task = selected?.kind === "subagent" ? this.interaction.state?.task : undefined;
     if (task && task !== selected!.task) this.actions.helper?.keepTask(selected!.id, task);
     if (selected && target && this.interaction.reads !== reads) {
@@ -1009,10 +1025,34 @@ export class SessionsView implements Component {
     this.conversationFocus = "fleet";
     this.conversationActions = [];
     this.conversationActionRows = [];
-    this.olderConversationRequested = false;
+    this.olderConversationRequested = this.promptJump = false;
+  }
+
+  /** Goes to your previous or next prompt in the open conversation; past the last one, to the end. */
+  private jumpPrompt(delta: 1 | -1): void {
+    this.promptJump = false;
+    const reader = this.conversationReader;
+    if (reader.jumpPrompt(delta)) return;
+    if (delta > 0) { if (!reader.following) this.conversationToEnd(); return; }
+    if (!reader.before) { this.flashMessage("First prompt"); return; }
+    this.readOlderPrompt();
+    void this.refreshInteraction();
+  }
+
+  private readOlderPrompt(): void {
+    this.promptJump = this.olderConversationRequested = true;
+    this.interaction.invalidate();
+  }
+
+  private conversationToEnd(): void {
+    this.conversationReader.end();
+    this.interaction.invalidate();
+    void this.refreshInteraction();
   }
 
   private handleConversationInput(data: string): boolean {
+    // Any other key ends a jump that still waits for its page.
+    this.promptJump = false;
     if (matchesKey(data, Key.escape)) { this.conversationFocus = "fleet"; return true; }
     if (matchesKey(data, Key.tab) || matchesKey(data, Key.shift("tab"))) {
       const cycle = ["fleet", "content", ...this.conversationActions.map(command => command.id)];
@@ -1028,7 +1068,7 @@ export class SessionsView implements Component {
     if (matchesKey(data, Key.pageUp)) this.scrollConversation(-this.conversationReader.pageSize);
     else if (matchesKey(data, Key.pageDown)) this.scrollConversation(this.conversationReader.pageSize);
     else if (matchesKey(data, Key.home)) { this.conversationReader.home(); this.scrollConversation(-1); }
-    else if (matchesKey(data, Key.end)) { this.conversationReader.end(); this.interaction.invalidate(); void this.refreshInteraction(); }
+    else if (matchesKey(data, Key.end)) this.conversationToEnd();
     else if (matchesKey(data, Key.up)) this.scrollConversation(-1);
     else if (matchesKey(data, Key.down)) this.scrollConversation(1);
     // The arrows up and down only scroll; these choose a turn or call for Enter.
@@ -1062,6 +1102,7 @@ export class SessionsView implements Component {
   }
 
   private scrollConversation(delta: number): void {
+    this.promptJump = false;
     this.conversationReader.scroll(delta);
     if (delta < 0 && this.conversationReader.atTop && this.conversationReader.before) {
       this.olderConversationRequested = true;
@@ -1089,7 +1130,7 @@ export class SessionsView implements Component {
     const selected = this.selectedInteractionSession();
     const target = this.readTarget(selected);
     if (!sameInteractionTarget(target, this.interaction.target)) {
-      this.interaction.setTarget(target); this.conversationReader.clear(); this.olderConversationRequested = false;
+      this.interaction.setTarget(target); this.conversationReader.clear(); this.olderConversationRequested = this.promptJump = false;
       if (this.conversationFocus !== "fleet") void this.refreshInteraction();
     }
     const answer = this.helperAnswer(selected);
@@ -1110,8 +1151,11 @@ export class SessionsView implements Component {
     const transcript = target || answer ? this.conversationReader.render(width, transcriptHeight, this.theme) : [];
     const choice = this.conversationFocus === "content" ? this.conversationReader.choice : "none";
     const choose = choice === "none" ? "" : `${glyphs.pendingStep} ${glyphs.left}/${glyphs.right} Choose ${choice === "chosen" ? `${glyphs.pendingStep} Enter Open/close ` : ""}`;
+    const keys = this.conversationFocus === "fleet" ? [] : commands.filter(({ id }) => id === "view:previous-prompt" || id === "view:next-prompt").flatMap(({ displayKey }) => displayKey ?? []);
+    const jumps = keys.length === 2 ? `${glyphs.pendingStep} ${keys.join("/")} Your prompts ` : "";
+    const hints = (extra: string) => `${this.conversationFocus === "fleet" ? "Fleet focused" : "Conversation focused"} ${glyphs.pendingStep} Tab Focus ${choose}${extra}${glyphs.pendingStep} PgUp/PgDn Read ${glyphs.pendingStep} c Hide`;
     const layout = renderConversationPane({ width, height, title, transcript, transcriptHeight,
-      status: this.statusNotice ?? reason ?? (this.conversationReader.newMessages ? `New messages ${glyphs.down} ${glyphs.pendingStep} End Latest` : `${this.conversationFocus === "fleet" ? "Fleet focused" : "Conversation focused"} ${glyphs.pendingStep} Tab Focus ${choose}${glyphs.pendingStep} PgUp/PgDn Read ${glyphs.pendingStep} c Hide`), actions, focusedAction: this.conversationFocus }, this.theme);
+      status: this.statusNotice ?? reason ?? (this.conversationReader.newMessages ? `New messages ${glyphs.down} ${glyphs.pendingStep} End Latest` : hints(visibleWidth(hints(jumps)) <= width ? jumps : "")), actions, focusedAction: this.conversationFocus }, this.theme);
     this.conversationActionRows = layout.actionRows;
     return [...fleet, ...layout.lines];
   }
@@ -1455,6 +1499,7 @@ export class SessionsView implements Component {
       fleetGrouping: this.fleetGrouping,
       configuredShortcuts: this.actions.dashboardShortcuts,
       conversation: this.conversationOpen,
+      conversationFocused: this.conversationOpen && this.conversationFocus !== "fleet",
       heldForkEdit: selectedVisible !== undefined && heldForkEdit(this.messageForks.get(selectedVisible.id)),
       earlier: selectedVisible && this.earlierNow(selectedVisible),
       keptText: keptKey(this.keptDrafts(selectedVisible).texts),
@@ -1755,6 +1800,8 @@ export class SessionsView implements Component {
       case "project:mcp": this.startPicker("mcp"); return;
       case "action:new": this.openDialog(openNewSessionDialog); return;
       case "action:close-idle-subagents-all": this.closeIdleSubagents(); return;
+      case "view:previous-prompt": this.jumpPrompt(-1); return;
+      case "view:next-prompt": this.jumpPrompt(1); return;
       case "view:previous-lane": this.moveLane(-1); return;
       case "view:next-lane": this.moveLane(1); return;
       case "view:conversation": this.toggleConversation(); return;
@@ -2266,8 +2313,8 @@ export class SessionsView implements Component {
     if (this.replyDrafts.some((draft) => draft.submitting && sameInteractionTarget(draft.target, target))) return "A reply is being sent; your text stays here";
     this.startReply();
     if (!this.replyEditor) return "Reply is not available now; your text stays here";
-    const kept = this.replyEditor.edited ? this.replyEditor.input.value.trim() : undefined;
-    this.replyEditor.input = createTextInput([text.replace(/\s+/gu, " ").trim(), kept].filter(Boolean).join(" "));
+    const kept = this.replyEditor.edited ? this.replyEditor.input.value : "";
+    this.replyEditor.input = createTextInput([text, kept].filter((part) => part.trim()).join("\n"));
     this.replyEditor.edited = true;
     this.updateReplyPanel();
     return undefined;
@@ -2326,36 +2373,39 @@ export class SessionsView implements Component {
         `Tab Delivery${draft.deliveryFocus ? ` ${glyphs.selected}` : ""}`,
         `${glyphs.left}/${glyphs.right} Steer/Queue`,
         `Enter ${label}`,
+        "Ctrl+J New line",
         "Esc Keep draft",
       ].join("\n")
-        : `Enter ${draft.delivery === "send" ? "Send" : draft.delivery === "steer" ? "Steer" : "Queue"} ${glyphs.pendingStep} Esc Keep draft ${glyphs.pendingStep} Ctrl+U Clear${draft.delivery === "send" ? "" : ` ${glyphs.pendingStep} Tab Delivery ${glyphs.pendingStep} ${glyphs.left}/${glyphs.right} Steer/Queue`}`;
+        : `Enter ${draft.delivery === "send" ? "Send" : draft.delivery === "steer" ? "Steer" : "Queue"} ${glyphs.pendingStep} Ctrl+J New line ${glyphs.pendingStep} Esc Keep draft ${glyphs.pendingStep} Ctrl+U Clear${draft.delivery === "send" ? "" : ` ${glyphs.pendingStep} Tab Delivery ${glyphs.pendingStep} ${glyphs.left}/${glyphs.right} Steer/Queue`}`;
   }
 
   private handleReplyInput(draft: ReplyDraft, data: string): void {
     if (matchesKey(data, Key.escape)) { this.clearCardPanel(); this.resetDetails(); this.message = undefined; return; }
     if (draft.submitting || this.deliveryResults.get(draft.target.managedId)?.state === "submitting") return;
+    // Ctrl+J reaches the terminal as a line feed, which also reads as Enter.
+    const enter = isEnterKey(data) && !matchesKey(data, Key.ctrl("j"));
     const up = matchesKey(data, Key.up);
     if (!up) draft.reading = undefined;
     const matches = this.replyMatches(draft);
     const chips = this.replyChips(draft);
     if (matches.length && (matchesKey(data, Key.up) || matchesKey(data, Key.down))) {
       draft.match = (Math.min(draft.match, matches.length - 1) + (matchesKey(data, Key.up) ? matches.length - 1 : 1)) % matches.length;
-    } else if (matches.length && (matchesKey(data, Key.tab) || isEnterKey(data))) {
+    } else if (matches.length && (matchesKey(data, Key.tab) || enter)) {
       draft.input = createTextInput(`/${matches[Math.min(draft.match, matches.length - 1)]!.name} `);
       draft.edited = true;
       draft.match = 0;
     } else if (chips && (matchesKey(data, Key.left) || matchesKey(data, Key.right))) {
       draft.pick = Math.max(0, Math.min(chips.ids.length - 1, chips.pick + (matchesKey(data, Key.left) ? -1 : 1)));
-    } else if (chips && isEnterKey(data)) { this.submitReply(draft, `/${chips.ids[chips.pick]}`); return; }
+    } else if (chips && enter) { this.submitReply(draft, `/${chips.ids[chips.pick]}`); return; }
     else if (matchesKey(data, Key.ctrl("u"))) { draft.input = createTextInput(); draft.edited = true; draft.recall = undefined; }
-    else if (isEnterKey(data)) { this.submitReply(draft); return; }
-    else if (draft.delivery !== "send" && matchesKey(data, Key.tab)) draft.deliveryFocus = !draft.deliveryFocus;
+    else if (enter) { this.submitReply(draft); return; }
+    else if (matchesKey(data, Key.tab)) draft.deliveryFocus = draft.delivery !== "send" && !draft.deliveryFocus;
     else if (draft.deliveryFocus) {
       if (matchesKey(data, Key.left) || matchesKey(data, Key.right)) draft.delivery = draft.delivery === "steer" ? "followUp" : "steer";
     } else if (up || matchesKey(data, Key.down)) this.recallReply(draft, up);
     else {
       const before = shownInput(draft);
-      const input = editTextInput(data, before) ?? before;
+      const input = editMultilineInput(data, before, this.replyWidth()) ?? before;
       if (draft.recall && input.value === before.value) draft.recall.input = input;
       else draft.input = input;
       if (input.value !== before.value) { draft.match = 0; draft.edited = true; draft.recall = undefined; }
@@ -2365,25 +2415,25 @@ export class SessionsView implements Component {
   }
 
   /**
-   * Up at the start of the reply goes back through this session's messages, Down forward and then to the draft. Up
-   * elsewhere moves to the start and Down to the end, as in Pi's editor.
+   * Up at the start of the reply goes back through this session's messages, Down forward and then to the draft.
+   * Elsewhere they move by the rows on screen, and from the first or last row to its end.
    */
   private recallReply(draft: ReplyDraft, up: boolean): void {
     const { recall } = draft;
     const input = shownInput(draft);
     const atEdge = input.cursor === 0 || (recall && input.cursor === charLength(input.value));
     if (!atEdge || (!up && !recall)) {
-      const moved = up ? moveCursorHome(input) : moveCursorEnd(input);
+      const moved = moveCursorRows(input, up ? -1 : 1, this.replyWidth());
       if (recall) recall.input = moved; else draft.input = moved;
     } else if (up) void this.recallOlder(draft);
     else if (recall!.at) this.showRecall(draft, recall!.history, recall!.at - 1, false);
     else draft.recall = undefined;
   }
 
+  private replyWidth(): number { return this.panelViewport.inputWidth ?? this.lastWidth; }
+
   private showRecall(draft: ReplyDraft, history: PromptHistory, at: number, start: boolean): void {
-    // The editor has one line, as for a waiting message put back in the reply.
-    const input = createTextInput(history.texts[at]!.replace(/\s+/gu, " ").trim());
-    draft.recall = { history, at, input: start ? moveCursorHome(input) : input };
+    draft.recall = { history, at, input: createTextInput(history.texts[at]!, start ? 0 : undefined) };
   }
 
   private async recallOlder(draft: ReplyDraft): Promise<void> {

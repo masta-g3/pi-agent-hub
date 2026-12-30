@@ -392,12 +392,14 @@ test("evidence is one exact-token catalog action with a kind-specific label", ()
 
   for (const [artifact, kind, label] of [
     ["config/models.py", "file", "Review diff"],
-    ["https://www.mg3.dev/records", "site", "Open site"],
+    ["https://www.mg3.dev/records", "site", "Open www.mg3.dev"],
+    ["https://github.com/masta-g3/pi-agent-hub/pull/42", "site", "View PR #42"],
   ] as const) {
     const ready = build(artifact);
     assert.equal(ready.evidence.kind, kind);
     assert.equal(ready.command?.id, `action:handoff:evidence:${ready.evidence.token}`);
     assert.equal(ready.command?.label, label);
+    if (kind === "site") assert.match(ready.command!.searchText, /open site/i, "the action is still found by its old name");
     assert.equal(ready.command?.displayKey, "V");
     assert.equal(ready.command?.enabled, true);
     assert.equal(commandForKey(ready.commands, "V")?.id, ready.command?.id);
