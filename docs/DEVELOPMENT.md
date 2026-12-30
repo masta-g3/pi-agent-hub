@@ -178,12 +178,12 @@ To learn whether a change to the page reads better, show fresh judges matched sc
 
 ## README images
 
-The three images in `assets/` come from the real code with anonymized sample sessions, not from a live Hub. Re-render them after a visible dashboard or web change:
+The screenshots in `assets/` come from the real code with anonymized sample sessions, not from a live Hub. Each has a light and a dark version (`-dark`). After a visible dashboard or web change, draw them all again with `agent-work/tickets/dashboard-polish-003/render.sh`; `notes.md` beside it has the command and what it needs. Look at each image before you commit it.
 
-- `pi-agent-hub-dashboard.png` and `pi-agent-hub-daily-loop.gif`: the dashboard renderer and `SessionsView`, driven by real keys, in Nerd Font mode.
-- `pi-agent-hub-web.png`: the `readme screenshots` web check at 1280 and 390 points, composed side by side.
+- `pi-agent-hub-dashboard` and `pi-agent-hub-daily-loop`: the dashboard renderer and `SessionsView`, driven by real keys, in Nerd Font mode.
+- `pi-agent-hub-web`: the `readme screenshots` web check, a conversation on a desktop and a question on a phone, side by side on a transparent background.
 
-`agent-work/tickets/dashboard-polish-003/notes.md` has the commands. Every image needs Playwright's Chromium. The dashboard images also need JetBrains Mono Nerd Font Mono in `~/Library/Fonts` and the Playwright package from the pi-playwright Pi package; the web image needs a current `npm run build`. Look at each image before you commit it.
+The README names the images by their full address on `main`, so they also load on pages outside GitHub, such as npm. A new image shows only after it is pushed.
 
 ## Package smoke before publishing
 

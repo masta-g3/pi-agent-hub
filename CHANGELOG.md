@@ -72,7 +72,7 @@ This release will be 2.0.0.
 - Document optional Rules and subagent setup, the role of each package around Hub and what a replacement needs, and refresh the dashboard image.
 - Add `X` to close the selected session's idle subagents (waiting, idle, error or stopped); **Close idle subagents (all sessions)** in `:` does the same across the fleet. Running and starting subagents keep going.
 - `pi-hub doctor` reports registry health, the registry lock, rows with no tmux session, and leftover state files, as counts, and exits non-zero on an unreadable registry. It does not repair, unlock, or remove anything.
-- Add a README section and image for the web app, and re-render the dashboard image and daily-loop GIF from the current renderer.
+- Add a README section and image for the web app, and redraw every README image with larger text, in light and dark.
 - Tell projects apart in the web app: with two or more projects, each has a small colored tile that keeps its color. **Theme…** has a switch for it, and one for icons of each session's model maker.
 - Choose the theme in the web app with **Theme…** (`t`): it previews on that page only, then saves the dashboard's setting, also for Pi and its sessions.
 - Add **Changed files** to `:` and to the web app: the files changed in a session's repositories with line counts and diffs, for a Hub worktree since its base branch. Diffs now use the Pi theme's added and removed colors, also in diff blocks in web messages.

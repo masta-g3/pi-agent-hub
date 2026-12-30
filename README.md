@@ -1,16 +1,19 @@
+<img src="assets/pi-agent-hub-logo.png" alt="" width="72">
+
 # pi-agent-hub
 
 Run many [Pi](https://github.com/earendil-works/pi) coding agents at once and manage them from one list, in your browser or your terminal.
 
 Hub shows which agents need you, lets you answer without opening them, and keeps every session alive in tmux.
 
-![The pi-hub web app on a desktop and a phone](assets/pi-agent-hub-web.png)
+[Quick start](#quick-start) · [Web app](#web-app) · [Terminal dashboard](#terminal-dashboard) · [Integrations](#integrations) · [Documentation](#documentation)
 
-*The web app on a desktop and a phone. The sessions are examples.*
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/masta-g3/pi-agent-hub/main/assets/pi-agent-hub-web-dark.png">
+  <img src="https://raw.githubusercontent.com/masta-g3/pi-agent-hub/main/assets/pi-agent-hub-web.png" alt="The pi-hub web app: the list and a conversation on a desktop, and a question being answered on a phone">
+</picture>
 
-![The pi-hub dashboard in a terminal](assets/pi-agent-hub-dashboard.png)
-
-*The same sessions in the terminal dashboard.*
+*The web app: follow an agent's work on your computer, answer another one from your phone. The sessions are examples.*
 
 ## Quick start
 
@@ -56,7 +59,10 @@ See [Web app setup](docs/CONFIG.md#web-app) and [how to use it](docs/WEB.md).
 
 ## Terminal dashboard
 
-![The daily loop: next request, answer on the card, next request](assets/pi-agent-hub-daily-loop.gif)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/masta-g3/pi-agent-hub/main/assets/pi-agent-hub-dashboard-dark.png">
+  <img src="https://raw.githubusercontent.com/masta-g3/pi-agent-hub/main/assets/pi-agent-hub-dashboard.png" alt="The pi-hub dashboard in a terminal">
+</picture>
 
 | Key | Action |
 | --- | --- |
@@ -72,6 +78,13 @@ See [Web app setup](docs/CONFIG.md#web-app) and [how to use it](docs/WEB.md).
 | `?` / `q` | Help / quit the dashboard; agents keep running |
 
 See [all keys](docs/FEATURES.md#dashboard-keys).
+
+Answer one request and go to the next:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/masta-g3/pi-agent-hub/main/assets/pi-agent-hub-daily-loop-dark.gif">
+  <img src="https://raw.githubusercontent.com/masta-g3/pi-agent-hub/main/assets/pi-agent-hub-daily-loop.gif" alt="The daily loop: next request, answer on the card, next request">
+</picture>
 
 ## Integrations
 

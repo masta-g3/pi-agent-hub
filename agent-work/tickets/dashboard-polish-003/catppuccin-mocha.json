@@ -1,24 +1,24 @@
 {
   "$schema": "https://raw.githubusercontent.com/badlogic/pi-mono/main/packages/coding-agent/src/modes/interactive/theme/theme-schema.json",
-  "name": "atom-one-light",
+  "name": "catppuccin-mocha",
   "vars": {
-    "bg": "#fafafa",
-    "panel": "#f0f0f1",
-    "panelAlt": "#eceff4",
-    "selected": "#dfe2e7",
-    "border": "#cfd3da",
-    "accent": "#4078f2",
-    "cyan": "#0184bc",
-    "green": "#50a14f",
-    "red": "#e45649",
-    "yellow": "#c18401",
-    "orange": "#986801",
-    "purple": "#a626a4",
-    "text": "#383a42",
-    "muted": "#696c77",
-    "dim": "#a0a1a7",
-    "toolSuccessBg": "#e8f3e8",
-    "toolErrorBg": "#f8eceb"
+    "bg": "#1e1e2e",
+    "panel": "#181825",
+    "panelAlt": "#11111b",
+    "selected": "#313244",
+    "border": "#585b70",
+    "accent": "#89b4fa",
+    "cyan": "#94e2d5",
+    "green": "#a6e3a1",
+    "red": "#f38ba8",
+    "yellow": "#f9e2af",
+    "orange": "#fab387",
+    "purple": "#cba6f7",
+    "text": "#cdd6f4",
+    "muted": "#a6adc8",
+    "dim": "#7f849c",
+    "toolSuccessBg": "#2e363c",
+    "toolErrorBg": "#382b3d"
   },
   "colors": {
     "accent": "accent",
@@ -32,7 +32,6 @@
     "dim": "dim",
     "text": "",
     "thinkingText": "muted",
-
     "selectedBg": "selected",
     "userMessageBg": "panel",
     "userMessageText": "",
@@ -44,7 +43,6 @@
     "toolErrorBg": "toolErrorBg",
     "toolTitle": "accent",
     "toolOutput": "muted",
-
     "mdHeading": "orange",
     "mdLink": "accent",
     "mdLinkUrl": "muted",
@@ -55,11 +53,9 @@
     "mdQuoteBorder": "border",
     "mdHr": "border",
     "mdListBullet": "purple",
-
     "toolDiffAdded": "green",
     "toolDiffRemoved": "red",
     "toolDiffContext": "muted",
-
     "syntaxComment": "dim",
     "syntaxKeyword": "purple",
     "syntaxFunction": "accent",
@@ -69,19 +65,17 @@
     "syntaxType": "yellow",
     "syntaxOperator": "cyan",
     "syntaxPunctuation": "text",
-
     "thinkingOff": "dim",
     "thinkingMinimal": "border",
     "thinkingLow": "accent",
     "thinkingMedium": "cyan",
     "thinkingHigh": "purple",
     "thinkingXhigh": "red",
-
     "bashMode": "green"
   },
   "export": {
-    "pageBg": "#fafafa",
-    "cardBg": "#ffffff",
-    "infoBg": "#fff7e8"
+    "pageBg": "#1e1e2e",
+    "cardBg": "#181825",
+    "infoBg": "#38363d"
   }
 }

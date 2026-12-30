@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 const { frame } = await import(new URL("./demo.mjs", import.meta.url));
 const { themeFromPiTheme } = await import(process.env.ROOT + "/dist/src/tui/theme.js");
-const source = JSON.parse(readFileSync(new URL("./atom-one-light.json", import.meta.url), "utf8"));
+const source = JSON.parse(readFileSync(process.env.README_THEME, "utf8"));
 export const theme = themeFromPiTheme(source);
 const c = source.vars;
 export const dots = ["#ed6a5e", "#f4bf4f", "#61c554"].map((color) => `<i style=background:${color}></i>`).join("");
@@ -25,9 +25,9 @@ export function toHtml(text) {
 // Nerd Font icons need a Nerd Font: load the installed JetBrains Mono Nerd Font Mono files by path.
 const fonts = `${process.env.HOME}/Library/Fonts`;
 const face = (weight, file) => `@font-face{font-family:"JBM Nerd";font-weight:${weight};src:url("file://${fonts}/${file}")}`;
-export const css = `${face(400, "JetBrainsMonoNerdFontMono-Regular.ttf")}${face(700, "JetBrainsMonoNerdFontMono-Bold.ttf")}body{margin:0;background:${c.panelAlt};color:${c.text};font:14px/1.3 "JBM Nerd","SF Mono",Menlo,monospace;padding:32px;display:inline-block}.win{background:${c.bg};border:1px solid ${c.border};border-radius:12px;box-shadow:0 14px 36px rgba(30,35,60,.16);overflow:hidden}.bar{height:30px;display:flex;align-items:center;gap:8px;padding:0 14px;background:${c.panel}}.bar i{width:12px;height:12px;border-radius:50%;display:block}pre{background:${c.bg};display:inline-block;padding:0;margin:0 0 24px;font:inherit}`;
+export const css = `${face(400, "JetBrainsMonoNerdFontMono-Regular.ttf")}${face(700, "JetBrainsMonoNerdFontMono-Bold.ttf")}body{margin:0;background:${c.panelAlt};color:${c.text};font:14px/1.3 "JBM Nerd","SF Mono",Menlo,monospace;padding:20px;display:inline-block}.win{background:${c.bg};border:1px solid ${c.border};border-radius:12px;overflow:hidden}.bar{height:30px;display:flex;align-items:center;gap:8px;padding:0 14px;background:${c.panel}}.bar i{width:12px;height:12px;border-radius:50%;display:block}pre{background:${c.bg};display:inline-block;padding:0;margin:0 0 24px;font:inherit}`;
 if (process.argv[1]?.endsWith("page.mjs")) {
 const shots = JSON.parse(process.argv[2]);
 const body = shots.map(([w, h, sel, extra]) => `<div class=win><div class=bar>${dots}</div><pre style="padding:8px 10px 4px">${toHtml(frame(w, h, sel, extra ?? {}, true, theme))}</pre></div>`).join("\n");
-writeFileSync(process.argv[3], `<!doctype html><meta charset=utf8><style>${css}</style>${body}`);
+writeFileSync(process.argv[3], `<!doctype html><meta charset=utf8><style>${css}body{background:none;padding:0}pre{margin:0}</style>${body}`);
 }

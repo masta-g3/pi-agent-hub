@@ -13845,14 +13845,14 @@ const README_FLEET = () => {
   const ask = (kind, requestId, text, extra = {}) => ({ context: { version: 1, updatedAt: 10, attention: { requestId, kind, text, ...extra } } });
   return [
     session("docs", { title: "Docs refresh", group: "data", status: "waiting", model: opus, lastActivityAt: minutes(4), workflow: { steps, activeIndex: 2, updatedAt: 1 },
-      ...ask("question", "r-docs", "Which changelog section wins when two releases touch the same feature?") }),
+      ...ask("question", "r-docs", "Which release gets the changelog entry?") }),
     session("sched", { title: "Nightly jobs", group: "data", status: "idle", model: opus, lastActivityAt: minutes(4),
-      ...ask("ready", "r-sched", "Fixed the recurring scheduler error causes since last week.", { recommendation: "Review the three commits, then restart the runner." }) }),
-    session("qa", { title: "Flaky test hunt", group: "core", status: "error", error: "provider returned 529 three times", lastActivityAt: minutes(4) }),
+      ...ask("ready", "r-sched", "Fixed the scheduler. All jobs pass.", { recommendation: "Merge the three commits." }) }),
+    session("qa", { title: "Flaky test hunt", group: "core", status: "error", error: "provider overloaded", lastActivityAt: minutes(4) }),
     session("panel", { title: "Checkout flow", group: "storefront", status: "running", model: opus, lastActivityAt: minutes(1),
-      workflow: { steps, activeIndex: 1, updatedAt: 1, lens: { doing: "Wire the payment form to the tokenizer", progress: { completed: 6, total: 15, unit: "tasks" },
-        list: { label: "TASKS", items: [{ state: "done", text: "Validate addresses before payment" }, { state: "active", text: "Wire the payment form to the tokenizer" }, { state: "pending", text: "Save the cart when the session expires" }], before: 5, after: 7, progress: { completed: 6, total: 15 } } } },
-      context: { version: 1, updatedAt: 10, ticket: { id: "shop-042", subtitle: "Guest checkout for mobile shoppers" } },
+      workflow: { steps, activeIndex: 1, updatedAt: 1, lens: { doing: "Payment form", progress: { completed: 6, total: 15, unit: "tasks" },
+        list: { label: "TASKS", items: [{ state: "done", text: "Validate addresses before payment" }, { state: "active", text: "Payment form" }, { state: "pending", text: "Save the cart when the session expires" }], before: 5, after: 7, progress: { completed: 6, total: 15 } } } },
+      context: { version: 1, updatedAt: 10, ticket: { id: "shop-042" } },
       activity: { current: { tool: "bash", detail: "npm run test -- payment", at: Date.now() }, recent: [{ tool: "edit", detail: "src/checkout/PaymentForm.tsx", at: minutes(0.4) }, { tool: "read", detail: "src/checkout/address.ts", at: minutes(0.8) }] } }),
     session("critic", { kind: "subagent", parentId: "panel", status: "running", agentName: "code-critic", taskPreview: "Review the address validation diff", piSessionId: undefined, interaction: undefined }),
     session("map", { title: "Map tiles review", group: "maps", status: "running", model: { provider: "anthropic", id: "claude-sonnet-4-5" }, lastActivityAt: minutes(2),
@@ -13863,27 +13863,24 @@ const README_FLEET = () => {
       context: { version: 1, updatedAt: 5, progress: { goal: "Open menu rows with one tap on tablets", updatedAt: 5 } } }),
   ];
 };
-const DOCS_QUESTION = { toolCallId: "call-docs", params: { questions: [{ question: "Which changelog section wins when two releases touch the same feature?", header: "Changelog", options: [
-  { label: "Newest release", description: "where it shipped last" }, { label: "First release", description: "where it first appeared" }] }] } };
+const DOCS_QUESTION = { toolCallId: "call-docs", params: { questions: [{ question: "Which release gets the changelog entry?", header: "Changelog", options: [
+  { label: "Newest release (Recommended)", description: "Readers look for a feature where it shipped last" }, { label: "First release", description: "Keeps the history in one place" }, { label: "List it in both", description: "Nothing is missed, but the page gets longer" }] }] } };
 
 check("readme screenshots", async (page) => {
   if (!process.env.SHOTS) return;
   for (const [name, viewport, path, ready] of [
-    ["readme-web-1280", { width: 1280, height: 880 }, "/#/s/panel", async (themed) => { await themed.locator(".turn-head").first().click(); await openGroups(themed); await themed.locator(".tool-run").first().waitFor(); }],
-    ["readme-web-390", VIEWPORT, "/", (themed) => rowOf(themed, "Docs refresh").waitFor()],
+    ["readme-web-desktop", { width: 920, height: 756 }, "/#/s/panel", async (themed) => { await themed.locator(".turn-head").first().click(); await openGroups(themed); await themed.locator(".tool-run").first().waitFor(); }],
+    ["readme-web-phone", { width: 390, height: 756 }, "/#/preview/docs", async (themed) => { await themed.locator(".question .option").first().click(); await themed.locator(".form-key:not(:disabled)").first().waitFor(); }],
   ]) {
-    reset(README_FLEET());
+    reset(README_FLEET().map((row) => ({ ...row, cwd: `/src/${row.group}` })));
     if (process.env.README_THEME) world.theme = webThemeSheet({ fixed: webTheme(JSON.parse(readFileSync(process.env.README_THEME, "utf8"))) });
     world.pending.set("docs", [DOCS_QUESTION]);
     world.busy.add("panel");
     const start = Date.now() - 540_000;
-    say("panel", "user", "Add guest checkout. Keep the cart if payment fails.", start);
+    say("panel", "user", "Add guest checkout. Keep the cart if a payment fails.", start);
     work("panel", "The address check comes first.", [["edit", { path: "src/checkout/address.ts" }, { details: { diff: "+1 a\n+2 b\n+3 c\n-4 d" }, seconds: 1 }], ["bash", { command: "npm test -- address" }, { seconds: 8 }]], start + 20_000);
-    asked("panel", "call-cart", [{ question: "How long should a guest's cart be kept?", header: "Cart", options: [{ label: "7 days", description: "matches signed-in carts" }, { label: "Until the browser closes", description: "stores nothing" }] }],
-      { answers: [{ questionIndex: 0, question: "How long should a guest's cart be kept?", kind: "option", answer: "7 days", notes: "Say so on the cart page" }], cancelled: false });
-    for (const entry of world.branches.get("panel").slice(-2)) entry.timestamp = new Date(start + 120_000).toISOString();
-    say("panel", "assistant", "Guests can check out **without an account**, and the cart is kept 7 days.", start + 400_000);
-    await shoot(page, { viewport, colorScheme: "dark", hasTouch: viewport === VIEWPORT, deviceScaleFactor: 2 }, path, ready, `${name}.png`);
+    say("panel", "assistant", "Guests can check out **without an account**.\n\n- **Address first.** It is checked before payment.\n- **The cart stays.** A failed payment keeps every item.", start + 400_000);
+    await shoot(page, { viewport, colorScheme: "dark", hasTouch: viewport.width < 760, deviceScaleFactor: 2 }, path, ready, `${name}.png`);
   }
 });
 
