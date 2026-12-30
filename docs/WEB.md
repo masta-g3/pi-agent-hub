@@ -30,7 +30,7 @@ A preview shows what the session wants, what the agent last said, and what it do
 - **A question** shows its form. See [Answer a question](#answer-a-question).
 - **Ready** shows the result, the evidence, and the agent's advice. **Mark read** clears it, and **Later…** hides it [until a later time](FEATURES.md#requests-and-notifications). **Use as reply** puts the agent's suggested reply in the reply box without sending it.
 - **An error** shows the reason. **Resume** restarts a stopped session. After **Turn failed** or **Interrupted**, reply to continue.
-- **Without a request**, it reads in order: **Goal**, **You**, **Agent**, **Now**, an orchestrator's tickets, the workflow step, **Tasks**, and **Queued** messages.
+- **Without a request**, it reads in order: **Goal**, **You**, [drawings](#drawings), **Agent**, **Now**, an orchestrator's tickets, the workflow step, **Tasks**, and **Queued** messages.
 
 **3 earlier messages** lists what the agent wrote before its latest message. **Show full message** opens a long one, whole up to 64 KB.
 
@@ -69,7 +69,7 @@ If the page loses its connection, it says **Reconnecting** and turns off sending
 
 ### Drawings
 
-Ask the agent to draw something, such as "draw how the queue works, with a slider for the workers". The drawing shows in the chat, and its sliders and buttons work. The key in its corner opens it full screen, where it starts afresh.
+Ask the agent to draw something, such as "draw how the queue works, with a slider for the workers". The drawing shows in the chat, and its sliders and buttons work. The key in its corner opens it full screen, where it starts afresh. The preview shows the newest three since your last message.
 
 - In the terminal you see its title and a link. In Pi, the link shows under the title. On the dashboard, open the call in Conversation (`c`).
 - The session must be running. If a drawing cannot load, it says why and offers **Retry**.

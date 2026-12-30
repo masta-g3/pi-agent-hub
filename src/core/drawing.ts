@@ -41,10 +41,11 @@ const DRAWING_STYLE = `:root { --mono: ui-monospace, "SF Mono", Menlo, monospace
 body { display: flow-root; margin: 0; padding: 12px; color: var(--text); font: 14px/1.45 var(--mono); accent-color: var(--accent); overflow-wrap: break-word; }
 body > svg { display: block; max-width: 100%; }`;
 
-/** No policy covers WebRTC, so it goes before the markup runs. The body is measured: the document is never shorter than its frame. */
+/** No policy covers WebRTC, so it goes before the markup runs. The body is measured: the document is
+ * never shorter than its frame. A frame below the screen can load before it has a width, and its observer waits until it is near. */
 const DRAWING_SCRIPT = `for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection"]) Object.defineProperty(window, name, { value: undefined });
 addEventListener("DOMContentLoaded", () => {
-  const report = () => parent.postMessage({ drawing: "height", height: Math.ceil(Math.max(document.body.getBoundingClientRect().height, document.body.scrollHeight)) }, "*");
+  const report = () => !innerWidth ? setTimeout(report, 50) : parent.postMessage({ drawing: "height", height: Math.ceil(Math.max(document.body.getBoundingClientRect().height, document.body.scrollHeight)) }, "*");
   new ResizeObserver(report).observe(document.body);
   addEventListener("load", report);
 });`;

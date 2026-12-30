@@ -406,7 +406,11 @@ export interface LastWords {
   turn?: TurnMessages;
   /** Only when you wrote last: the agent's message from before that. */
   previousMessage?: { text: string; at?: number };
+  drawings?: LastDrawings;
 }
+/** The newest drawings since your latest prompt, oldest first, by the calls the `widget` read takes. */
+export interface LastDrawings { branchId: string; calls: { call: string; title?: string }[] }
+export const LAST_DRAWINGS_MAX = 3;
 
 /**
  * The agent message a card shows, and whether it is from before your latest one: the live one, else the bridge's earlier
@@ -444,6 +448,22 @@ const saidTexts = (entry: unknown): ConversationItem[] => {
   return message ? assistantParts(message.id, message.content, message.at).flatMap(({ said }) => said ? [said] : []) : [];
 };
 
+/** The newest drawings after `from` that the conversation shows. */
+function lastDrawings(branch: readonly unknown[], from: number): LastDrawings["calls"] {
+  const calls: LastDrawings["calls"] = [];
+  for (let index = branch.length - 1; index > from && calls.length < LAST_DRAWINGS_MAX; index -= 1) {
+    const message = saidBy(branch[index], "assistant");
+    for (let part = (message?.content.length ?? 0) - 1; part >= 0 && calls.length < LAST_DRAWINGS_MAX; part -= 1) {
+      const block = message!.content[part];
+      const call = `${message!.id}:${part}`;
+      if (!isWorkCall(block) || !isDrawing(block.name) || !validToolCall(call) || drawnMarkup(branch, call) === undefined) continue;
+      const title = actionDetail(block.name, block.arguments, undefined);
+      calls.unshift({ call, ...(title ? { title } : {}) });
+    }
+  }
+  return calls;
+}
+
 /**
  * The last words of the supplied branch, read from its end; no search and no file access. An agent message is a text item
  * of `readConversation()`, so the count and ids match the conversation, and one still being written (`live`) is the
@@ -465,11 +485,13 @@ export function lastWords(branch: readonly unknown[], branchId: string, maxChars
   let previous: ConversationItem | undefined;
   if (!latest) for (let index = from - 1; index >= 0 && !previous; index -= 1) previous = saidTexts(branch[index]).at(-1);
   const shown = ({ text }: { text: string }) => cutText(text.trim(), maxChars);
+  const drawings = lastDrawings(branch, from);
   return {
     ...(lastPrompt ? { lastPrompt, ...(mine.at === undefined ? {} : { lastPromptAt: mine.at }) } : {}),
     ...(latest ? { lastMessage: shown(latest), ...(latest.at === undefined ? {} : { lastMessageAt: latest.at }), ...(live ? { writing: true as const } : {}),
       ...(mine ? { turn: { branchId, user: mine.id, messages: said.length + (live ? 1 : 0), ...(live ? {} : { latest: recorded!.id }) } } : {}) } : {}),
     ...(previous ? { previousMessage: { text: shown(previous), ...(previous.at === undefined ? {} : { at: previous.at }) } } : {}),
+    ...(drawings.length ? { drawings: { branchId, calls: drawings } } : {}),
   };
 }
 

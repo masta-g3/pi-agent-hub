@@ -52,6 +52,10 @@ Current design: **Drawings** in `docs/STRUCTURE.md`. Mockup: `agent-work/decks/w
 - Screenshots at 1280, 390 and 320, light and dark, against the mockup.
 - Not tried by hand: a real iPhone, links over SSH, WSL, the published Tailscale address and Pi without a web app (both covered by tests), and a drawing made by one of the other two extensions (its call format is covered by tests).
 
+## Follow-up: the session preview
+
+The user tested and found no drawings in the preview: it reads only the last words, not the transcript. The bridge state now names the newest three drawings of the current turn, and every preview (phone, beside the list, beside the board) draws them after your message. `EXTENSION_PROTOCOL` is 8, so open sessions need `/reload`. The checks also showed a drawing below the screen could stay 48 px high until scrolled to, because it measured itself before it had a width; it now waits for one.
+
 ## Reflection Outcomes
 
 - Done: `AGENTS.md` (one drawing rule, approved by the user; the picture rule now says picture data), `docs/STRUCTURE.md` (Drawings), `docs/WEB.md`, `docs/FEATURES.md`, `docs/CONFIG.md` (no widget API line, link help), `docs/DEVELOPMENT.md` (font version, Firefox and WebKit checks), `CHANGELOG.md`.

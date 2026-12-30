@@ -21513,6 +21513,74 @@ check("drawing: the full-screen key and the terminal's link show it alone; Close
   await turnWith(page, "Done.").waitFor();
 });
 
+check("drawing: the preview shows the turn's drawings above the reply, on a phone, beside the list and beside the board, and they survive its polls", async (page) => {
+  reset([session("a", { status: "running", workflow: FLOW(1) })]);
+  world.spoken.add("a");
+  say("a", "user", "Old one");
+  work("a", "", [draws("Long ago")]);
+  say("a", "user", "Draw it");
+  work("a", "", [draws("First"), draws("Second", SLIDER(300))]);
+  say("a", "assistant", "The oldest waits first.");
+  const facts = () => page.locator(".preview-facts > *").evaluateAll((all) => all.map((el) => el.querySelector(".drawing-title, .card-label")?.textContent.trim()));
+  for (const [hash, width] of [["#/preview/a", 390], ["#/preview/a", 1280], ["#/board/a", 1280]]) {
+    const where = `${hash} at ${width}`;
+    change(() => { world.sessions = [session("a", { status: "running", workflow: FLOW(1) })]; });
+    world.drawings = [];
+    await page.setViewportSize({ width, height: 844 });
+    await open(page, `/${hash}`);
+    const inside = insideOf(page, "First");
+    await inside.locator("input").fill("3");
+    const shown = await facts();
+    assert.deepEqual(shown.slice(shown.indexOf("You"), shown.indexOf("You") + 4), ["You", "First", "Second", "Agent"], where);
+    await insideOf(page, "Second").getByText("queue").waitFor();
+    await assertSoon(async () => assert.ok(await heightOf(drawingOf(page, "Second").locator(".drawing-view")) > 200, where));
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, where);
+    change(() => { world.sessions = [session("a", { status: "waiting", workflow: FLOW(1) })]; });
+    await page.waitForTimeout(2_500);
+    assert.equal(await inside.locator("output").textContent(), "3", where);
+    assert.deepEqual([...world.drawings].sort(), [...new Set(world.drawings)].sort(), `${where}: one load each`);
+    // Full screen from here, and back to here.
+    await page.getByRole("button", { name: "Full screen: First" }).click();
+    await page.frameLocator("dialog[open] iframe").getByText("queue").waitFor();
+    await drawingSheet(page).getByRole("button", { name: "Close" }).click();
+    await sheetGone(page);
+    assert.equal(await hashOf(page), hash);
+    assert.equal(await inside.locator("output").textContent(), "3", where);
+  }
+  say("a", "user", "Something else");
+  change(() => { world.sessions = [session("a", { status: "running", workflow: FLOW(1) })]; });
+  await assertSoon(async () => assert.equal(await page.locator(".drawing").count(), 0, "a new prompt starts without them"));
+});
+
+check("drawing: the preview shows it under a request, a failed turn and the first request beside the list, and Retry reads the session shown", async (page) => {
+  for (const [name, over, hash, width] of [
+    ["ready", attention("ready", "r1", "Look at the drawing"), "#/preview/a", 390],
+    ["question", attention("question", "r1", "Which one?"), "#/preview/a", 390],
+    ["failed", { turnEnd: { kind: "failed", reason: "Overloaded" } }, "#/preview/a", 390],
+    ["first request", attention("ready", "r1", "Look at the drawing"), "", 1280],
+  ]) {
+    reset([session("a", { status: "waiting", ...over })]);
+    world.spoken.add("a");
+    say("a", "user", "Draw it");
+    work("a", "", [draws("Lost")]);
+    say("a", "assistant", "Done.");
+    world.drawingError = "Session interaction unavailable";
+    await page.setViewportSize({ width, height: 844 });
+    await open(page, `/${hash}`);
+    const box = page.locator(".preview-facts .drawing");
+    await box.getByText("Could not load this drawing · Pi did not answer").waitFor();
+    world.drawingError = undefined;
+    await box.getByRole("button", { name: "Retry" }).click();
+    await insideOf(page, "Lost").getByText("queue").waitFor();
+    assert.equal(await box.count(), 1, name);
+  }
+  // A press inside the frame counts as using this pane: another request does not take its place.
+  await insideOf(page, "Lost").locator("input").click();
+  change(() => { world.sessions = [session("b", { status: "waiting", ...attention("question", "r2", "Newer one") }), ...world.sessions]; });
+  await page.waitForTimeout(1_500);
+  assert.equal(await page.locator(".preview-facts .drawing").count(), 1);
+});
+
 check("drawing: a changed theme draws it again in the new colours", async (page) => {
   reset([session("a")]);
   say("a", "user", "Draw it");
@@ -21601,6 +21669,7 @@ check("drawing: from its frame it reads, changes, opens and reaches nothing, in 
 
 if (process.env.SHOTS) check("drawing: screenshots", async (page) => {
   reset([session("a", { title: "Queue" })]);
+  world.spoken.add("a");
   say("a", "user", "How does the queue decide what runs next?");
   work("a", "", [["bash", { command: "npm test" }], draws("How the queue picks work"), draws("Lost", "<p>x</p>")], Date.now() - 60_000);
   world.lostDrawing = "a:m2:2";
@@ -21609,6 +21678,7 @@ if (process.env.SHOTS) check("drawing: screenshots", async (page) => {
     const ready = (p) => insideOf(p, "How the queue").getByText("queue").waitFor();
     await shoot(page, { viewport, colorScheme }, "/#/s/a", ready, `drawing-${name}-${colorScheme}.png`);
     await shoot(page, { viewport, colorScheme }, "/#/s/a/w/m2:1", (p) => p.frameLocator("dialog[open] iframe").getByText("queue").waitFor(), `drawing-full-${name}-${colorScheme}.png`);
+    await shoot(page, { viewport, colorScheme }, "/#/preview/a", ready, `drawing-preview-${name}-${colorScheme}.png`);
   }
 });
 

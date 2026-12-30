@@ -383,11 +383,12 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       };
       // The questionnaire comes first, then your prompt's short line; the latest message takes what the frame has left.
       // A subagent's prompt is its parent's task, which goes on its own.
-      const { lastPrompt, lastPromptAt, lastMessage, lastMessageAt, writing, turn, previousMessage } = lastWords(branch, generation, LAST_MESSAGE_CHARS, request.live ? liveText(branch, adapter.writing?.()) : undefined);
+      const { lastPrompt, lastPromptAt, lastMessage, lastMessageAt, writing, turn, previousMessage, drawings } = lastWords(branch, generation, LAST_MESSAGE_CHARS, request.live ? liveText(branch, adapter.writing?.()) : undefined);
       if (!adapter.subagent && add("lastPrompt", lastPrompt)) add("lastPromptAt", lastPromptAt);
       const queued = !adapter.queued ? undefined : queuedMessages(adapter.queued(), budget - QUEUED_FIELD_BYTES);
       if (queued) add("queued", queued);
       if (!adapter.subagent) add("call", adapter.runningCall?.());
+      if (!adapter.subagent) add("drawings", drawings);
       if (adapter.subagent) add("task", firstTask(branch));
       /** The text cut to what is left beside `name` and the marks around it. */
       const fitted = (text: string, name: string) => boundedPreview(text, budget - Buffer.byteLength(name));

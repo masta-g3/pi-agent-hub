@@ -3733,12 +3733,16 @@ window.addEventListener("message", ({ source, data }) => {
   const frame = data?.drawing && [...document.querySelectorAll(".drawing-frame")].find((each) => each.contentWindow === source);
   frame?.hubHeard(data);
 });
+// A press inside a frame focuses it without a `focusin`: the pane beside the list stays on what is being used.
+window.addEventListener("blur", () => { const el = document.activeElement; if (el?.matches(".drawing-frame")) el.closest(".preview-body")?.hubHold(); });
 const drawingWatch = new IntersectionObserver((entries) => {
   for (const { isIntersecting, target: view } of entries) if (isIntersecting) { drawingWatch.unobserve(view); view.hubLoad(); }
 }, { rootMargin: "600px 0px" });
 
-/** The box of one drawing, empty until `hubLoad()`. `change` runs each change of its height; `heights` keeps the last one by call. */
-function drawingView(call, title, heights, change) {
+/** Where the open conversation's drawings are read: its session and branch as they are now. */
+const chatDrawings = () => ({ session: state.detail?.data?.session, branch: state.chat?.branchId });
+/** The box of one drawing, empty until `hubLoad()`, which reads it from `from()`. `change` runs each change of its height; `heights` keeps the last one by call. */
+function drawingView(call, title, from, heights, change) {
   const view = h("div", { class: "drawing-view" });
   const size = (height) => { view.style.height = height ? `${height}px` : ""; };
   let wait;
@@ -3752,8 +3756,7 @@ function drawingView(call, title, heights, change) {
     });
   };
   view.hubLoad = () => {
-    const { session } = state.detail?.data ?? {};
-    const branch = state.chat?.branchId;
+    const { session, branch } = from();
     if (!session || branch === undefined) { fail(session?.canInteract ? "failed" : "stopped"); return; }
     // The address is there before the frame is: a second load in one frame would be a step for Back.
     const frame = h("iframe", { class: "drawing-frame", title, sandbox: "allow-scripts", referrerPolicy: "no-referrer", src: `/api/sessions/${session.id}/widget?${new URLSearchParams({ ...target(session), branch, call })}` });
@@ -3776,21 +3779,21 @@ function drawingView(call, title, heights, change) {
   return view;
 }
 
-/** A drawing in its conversation. A theme change draws it again: its colours are in its document. */
-function drawingPart(chat, { key, tool }) {
-  const title = tool.detail ?? "Drawing";
+/** A drawing on a page. A theme change draws it again: its colours are in its document. */
+function drawingPart(key, call, title = "Drawing", from, heights, change) {
   return [`d:${key}`, [title, shownLook], () => {
-    const view = drawingView(tool.call, title, chat.heights, (el, change) => { if (el.isConnected && state.chat === chat) keepPlace(el.previousElementSibling, change, false); else change(); });
-    view.style.height = `${chat.heights.get(tool.call) ?? DRAWING_HEIGHT}px`;
+    const view = drawingView(call, title, from, heights, change);
+    view.style.height = `${heights.get(call) ?? DRAWING_HEIGHT}px`;
     drawingWatch.observe(view);
     return h("figure", { class: "drawing" }, h("figcaption", {}, h("span", { class: "drawing-title", title }, title),
-      h("button", { class: "icon-btn", type: "button", "aria-label": `Full screen: ${title}`, title: "Full screen", onclick: () => openDrawing(tool.call, title) }, icon("full"))), view);
+      h("button", { class: "icon-btn", type: "button", "aria-label": `Full screen: ${title}`, title: "Full screen", onclick: () => openDrawing(call, title, from) }, icon("full"))), view);
   }];
 }
-const drawingParts = (chat, parts) => parts.flatMap((part) => part.note ? [] : part.lines.filter((line) => line.tool?.widget).map((line) => drawingPart(chat, line)));
+const drawingParts = (chat, parts) => parts.flatMap((part) => part.note ? [] : part.lines.filter((line) => line.tool?.widget).map(({ key, tool }) => drawingPart(key, tool.call, tool.detail, chatDrawings, chat.heights,
+  (el, change) => { if (el.isConnected && state.chat === chat) keepPlace(el.previousElementSibling, change, false); else change(); })));
 
-function openDrawing(call, title) {
-  const view = drawingView(call, title, new Map(), (_, change) => change());
+function openDrawing(call, title, from) {
+  const view = drawingView(call, title, from, new Map(), (_, change) => change());
   const isOpen = openSheet("Drawing", () => h("div", { class: "sheet drawing-sheet" }, h("div", { class: "drawing-head" }, h("h2", {}, title),
     h("button", { class: "icon-btn", type: "button", "aria-label": "Close", onclick: () => leaveSheet() }, icon("close"))), h("div", { class: "drawing-room" }, view)));
   view.hubLoad();
@@ -3816,7 +3819,7 @@ function openLinkedDrawing(id) {
   const { call } = linkedDrawing;
   linkedDrawing = undefined;
   const line = state.chat?.items.flatMap((item) => item.tools ?? []).find((tool) => tool.call === call);
-  openDrawing(call, line?.detail ?? "Drawing");
+  openDrawing(call, line?.detail ?? "Drawing", chatDrawings);
 }
 
 const CALL_SIGNS = { done: () => nerd.ready, failed: () => nerd.error };
@@ -7741,7 +7744,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   // A failed poll must not collapse the page under the reader. The body belongs to this exact
   // session, bridge and request. Keep only its displayed text, never stale interaction controls.
   const lost = data?.unavailable && session.canInteract;
-  const words = lost ? body.hubWords ?? {} : (({ lastPrompt, lastPromptAt, lastMessage, lastMessageAt, writing, turn, previousMessage }) => ({ lastPrompt, lastPromptAt, lastMessage, lastMessageAt, writing, turn, previousMessage }))(interaction ?? {});
+  const words = lost ? body.hubWords ?? {} : (({ lastPrompt, lastPromptAt, lastMessage, lastMessageAt, writing, turn, previousMessage, drawings }) => ({ lastPrompt, lastPromptAt, lastMessage, lastMessageAt, writing, turn, previousMessage, drawings }))(interaction ?? {});
   body.hubWords = words;
   const message = words.lastMessage;
   const previous = message ? undefined : words.previousMessage;
@@ -7751,7 +7754,11 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const beside = [session.title, goal, card?.doing, headline ?? outcome, copy?.text, copy?.recommendation, ...(interaction?.pending ?? []).flatMap((request) => request.questions.map((item) => item.ask))];
   const showPrompt = prompt && !repeatsText(prompt, beside);
   // What is unfolded lives with this body: another request or conversation starts closed.
-  const memo = body.hubMemo ??= { folds: new Set() };
+  const memo = body.hubMemo ??= { folds: new Set(), heights: new Map() };
+  body.hubHold = hold;
+  body.hubDrawings = { session: data?.session, branch: words.drawings?.branchId };
+  const drawings = (words.drawings?.calls ?? []).map(({ call, title }) => drawingPart(call, call, title, () => body.hubDrawings, memo.heights,
+    (el, change) => { const back = el.isConnected && previewPlace(body, root.hubParts.get("head").el); change(); if (back) back(); }));
   // Never kept through a failed read: a message that no longer waits must not stay.
   const waiting = waitingField(session, interaction?.queued, memo, [...beside, prompt, message]);
   // Nothing was said yet: the page says where the session will work, and there is nothing to read or to mark read.
@@ -7796,7 +7803,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ["goal", goal, goal && (() => cardField("Goal", h("span", { class: "preview-goal" }, goal)))],
     ["before", true, previous && (() => cardField("Agent", h("div", { class: "agent-said" })))],
     ...(outcomeBefore ? [outcomePart] : []),
-    you,
+    you, ...drawings,
     ["agent", true, message && (() => cardField("Agent", h("div", { class: "agent-said" })))],
     ...(outcomeBefore ? [] : [outcomePart]),
     ["now", true, nowLines.length > 0 && (() => cardField("Now"))],
@@ -7816,9 +7823,9 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
       h("span", { class: "one-line" }, h("strong", {}, `${childLabel(child)} ${CHILD_ASKS[child.attention]}`), child.asks && `: ${child.asks}`), h("span", { class: "child-open" }, "Open", icon("right")))))))];
   const leads = question || copy || fault;
   const leftPart = ["remaining", JSON.stringify(card?.remaining), card?.remaining && (() => remainingField(card.remaining))];
-  const facts = [leftPart, ...(ordinary ? timeline() : question ? [runFact, waiting.part] : session.status === "error" ? [runFact] : copy ? [
-    goalFact, you, runFact, waiting.part,
-  ] : [...(headline ? [goalFact] : []), ...work(), you, runFact, waiting.part])].filter(([, , build]) => build);
+  const facts = [leftPart, ...(ordinary ? timeline() : question ? [...drawings, runFact, waiting.part] : session.status === "error" ? [...drawings, runFact] : copy ? [
+    goalFact, you, ...drawings, runFact, waiting.part,
+  ] : [...(headline ? [goalFact] : []), ...work(), you, ...drawings, runFact, waiting.part])].filter(([, , build]) => build);
 
   // Folds: their keys on one line, what they hold under it. A fold and its key keep their nodes while their contents refresh.
   const folded = showMessage && (question || copy);

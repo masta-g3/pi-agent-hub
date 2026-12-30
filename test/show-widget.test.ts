@@ -9,7 +9,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import piAgentHubExtension from "../src/extension/index.js";
 import { showWidgetTool } from "../src/extension/show-widget.js";
 import { startSessionInteraction } from "../src/extension/session-interaction.js";
-import { readConversation, toolDetail, type ConversationPage } from "../src/core/conversation.js";
+import { lastWords, readConversation, toolDetail, type ConversationPage } from "../src/core/conversation.js";
 import { DRAWING_BYTES, drawingLink } from "../src/core/drawing.js";
 import { KIND_ENV, SESSION_ID_ENV } from "../src/core/names.js";
 import { INTERACTION_BYTE_CAP, isWriteRequest, parseInteractionRequest, requestSessionInteraction, type InteractionRequest } from "../src/core/session-interaction.js";
@@ -116,6 +116,17 @@ test("only a drawing that succeeded and fits is marked", () => {
   assert.equal(marked(draw("c", SVG, "render_canvas"), result("c")), undefined);
 });
 
+test("the last words name the newest three drawings since your prompt, by the calls the conversation marks", () => {
+  const you = (id: string) => entry(id, { role: "user", content: "Draw it" });
+  const branch = [you("u1"), says("old", draw("c0")), result("c0"), you("u2"), says("a", draw("c1"), draw("bad")), result("c1"), result("bad", { isError: true }),
+    says("b", { type: "text", text: "Look" }, draw("c2"), draw("c3")), result("c2"), result("c3"), says("c", { ...draw("c4"), arguments: { widget_code: SVG } }, draw("runs")), result("c4")];
+  const { drawings } = lastWords(branch, "b1", 100);
+  assert.deepEqual(drawings, { branchId: "b1", calls: [{ call: "b:1", title: "How it works" }, { call: "b:2", title: "How it works" }, { call: "c:0" }] });
+  const marked = readConversation(branch, { branchId: "b1", tools: true }).items.flatMap((item) => item.tools ?? []).filter((line) => line.widget).map((line) => line.call);
+  assert.deepEqual(marked.slice(-3), drawings!.calls.map(({ call }) => call));
+  assert.equal(lastWords([...branch, you("u3")], "b1", 100).drawings, undefined, "a new prompt starts without them");
+});
+
 test("the bridge gives one drawing exactly, only on the shown branch and only for a parent", async () => {
   const dir = await mkdtemp("/tmp/hc-draw.");
   const env = { PI_AGENT_HUB_DIR: dir };
@@ -134,6 +145,8 @@ test("the bridge gives one drawing exactly, only on the shown branch and only fo
     const request = (body: Record<string, unknown>) => requestSessionInteraction({ ...server.target, version: 1, id: crypto.randomUUID(), ...body } as InteractionRequest, env);
     try {
       const { branchId } = await request({ kind: "read", tools: true }) as ConversationPage;
+      const { drawings } = await request({ kind: "state" }) as { drawings?: unknown };
+      assert.deepEqual(drawings, subagent ? undefined : { branchId, calls: [{ call: "a:0", title: "How it works" }] });
       if (subagent) { await assert.rejects(request({ kind: "widget", branchId, call: "a:0" }), /Not available for a subagent/u); continue; }
       const read = await request({ kind: "widget", branchId, call: "a:0" }) as { markup: string };
       assert.equal(read.markup, worst);
@@ -157,7 +170,7 @@ test("the web serves a drawing only to its conversation's frame, confined, and n
   const web = createWebServer({
     staticDir: ".", sessions: () => [row, managedSession("kid", { kind: "subagent", parentId: "a", status: "running", agentName: "critic" })],
     theme: () => ({ css: ":root { --text: #123456; }", key: "t1" }), identify: async () => ({ piSessionId: "pi-k", instanceId: "i-k" }),
-    loadState: async () => ({ questionProtocol: true, answerChannel: "rpiv-events", pending: [] }), loadConversation: async () => readConversation(branch, { branchId: "b", tools: true }),
+    loadState: async () => ({ questionProtocol: true, answerChannel: "rpiv-events", pending: [], drawings: { branchId: "b", calls: [{ call: "a:0" }] } }), loadConversation: async () => readConversation(branch, { branchId: "b", tools: true }),
     async loadDrawing(...args: unknown[]) { asked.push(args); if (fail) throw new Error(fail); return SVG; },
   } as unknown as WebServerDeps);
   await new Promise<void>((done) => web.server.listen(0, "127.0.0.1", done));
@@ -204,6 +217,7 @@ test("the web serves a drawing only to its conversation's frame, confined, and n
     assert.equal(json.policy, "default-src 'self'; frame-ancestors 'none'");
     assert.equal(json.body.includes("MARKUP"), false);
     assert.equal((JSON.parse(json.body) as { conversation: ConversationPage }).conversation.items[0]!.tools![0]!.widget, true);
-    assert.equal((await ask("/api/sessions/a/agents/kid", {})).body.includes("widget"), false);
+    assert.deepEqual(JSON.parse((await ask("/api/sessions/a?conversation=0", {})).body).interaction.drawings, { branchId: "b", calls: [{ call: "a:0" }] });
+    for (const path of ["/api/sessions/a/agents/kid", "/api/sessions/a/agents/kid?conversation=0"]) assert.doesNotMatch((await ask(path, {})).body, /widget|drawings/u);
   } finally { await web.close(); }
 });

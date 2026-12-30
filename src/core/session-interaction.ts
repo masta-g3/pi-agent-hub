@@ -4,7 +4,7 @@ import { createConnection } from "node:net";
 import { isAbsolute, join } from "node:path";
 import { isObject, nonnegativeFinite } from "./atomic-json.js";
 import { sessionsStateDir } from "./paths.js";
-import { CONVERSATION_ROLES, ITEM_BYTES, conversationToken, validForkText, validToolCall, PICTURE_BYTES_MAX, TOOL_LINES_MAX, TOOL_PATH_CHARS, TOOL_SECTIONS_MAX, TOOL_TEXT_BYTES, type ConversationRead, type LastWords, type Picture, type ToolDetail } from "./conversation.js";
+import { CONVERSATION_ROLES, ITEM_BYTES, LAST_DRAWINGS_MAX, conversationToken, validForkText, validToolCall, PICTURE_BYTES_MAX, TOOL_LINES_MAX, TOOL_PATH_CHARS, TOOL_SECTIONS_MAX, TOOL_TEXT_BYTES, type ConversationRead, type LastWords, type Picture, type ToolDetail } from "./conversation.js";
 import { ACTION_DETAIL_MAX, ACTION_TOOL_MAX, CALL_TEXT_CHARS } from "./tool-action.js";
 import { HELPER_TASK_CHARS, PROMPT_LABEL_CHARS, QUEUED_MAX, type QueuedMessages } from "./prompt.js";
 import { CAPTION_BYTES_MAX, IMAGE_BYTES_MAX, IMAGE_COUNT_MAX, IMAGE_MIME_TYPES, IMAGE_PIXELS_MAX, IMAGE_TOTAL_BYTES_MAX, IMAGE_REPLY_TYPE, imageDimensions, type ImageMimeType } from "./image-header.js";
@@ -420,7 +420,9 @@ const validLastWords = (value: Record<string, unknown>, live: boolean): boolean 
   && (value.writing === undefined || live && value.writing === true && value.lastMessage !== undefined)
   && (value.lastPrompt === undefined ? value.lastPromptAt === undefined : typeof value.lastPrompt === "string" && [...value.lastPrompt].length <= PROMPT_LABEL_CHARS + 1 && optionalTime(value.lastPromptAt))
   && (value.turn === undefined || isObject(value.turn) && identifier(value.turn.branchId) && typeof value.turn.user === "string" && optionalCount(value.turn.messages) && value.turn.messages !== undefined && optionalText(value.turn.latest))
-  && (value.previousMessage === undefined || value.lastMessage === undefined && isObject(value.previousMessage) && messageText(value.previousMessage.text) && optionalTime(value.previousMessage.at));
+  && (value.previousMessage === undefined || value.lastMessage === undefined && isObject(value.previousMessage) && messageText(value.previousMessage.text) && optionalTime(value.previousMessage.at))
+  && (value.drawings === undefined || isObject(value.drawings) && identifier(value.drawings.branchId) && Array.isArray(value.drawings.calls) && value.drawings.calls.length > 0 && value.drawings.calls.length <= LAST_DRAWINGS_MAX
+    && value.drawings.calls.every((drawing) => isObject(drawing) && validToolCall(drawing.call) && optionalText(drawing.title)));
 
 const optionalCount = (value: unknown) => value === undefined || Number.isInteger(value) && Number(value) > 0;
 const isQueuedMessages = (value: unknown): boolean => isObject(value) && optionalCount(value.more) && Array.isArray(value.messages) && value.messages.length <= QUEUED_MAX

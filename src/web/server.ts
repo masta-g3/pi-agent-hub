@@ -1319,8 +1319,8 @@ export function createWebServer(deps: WebServerDeps): WebServer {
 }
 
 /** What the preview shows of the last exchange; an older bridge sends no times, count or earlier message. */
-function lastWordsOf({ lastPrompt, lastPromptAt, lastMessage, lastMessageAt, writing, turn, previousMessage }: SessionInteractionState): LastWords {
-  return { lastPrompt, lastPromptAt, lastMessage, lastMessageAt, writing, turn, previousMessage };
+function lastWordsOf({ lastPrompt, lastPromptAt, lastMessage, lastMessageAt, writing, turn, previousMessage, drawings }: SessionInteractionState): LastWords {
+  return { lastPrompt, lastPromptAt, lastMessage, lastMessageAt, writing, turn, previousMessage, drawings };
 }
 
 /** A subagent's: its latest message, its time and how many it wrote, without its prompt, which is its parent's task. */
