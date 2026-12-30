@@ -4,6 +4,7 @@ import { heldMessages } from "./held-messages.js";
 import { messageQueue } from "./message-queue.js";
 import { textOf } from "../core/conversation.js";
 import type { PiModelInfo, ThinkingLevelName } from "../core/session-interaction.js";
+import { BRANCH_MARK, type PiTree } from "./branch-move.js";
 import { initialForkDelivery, runningForkSdk } from "./historical-fork.js";
 import { forkCompactReady, forkRunStarted, type ForkCompactEvidence } from "./fork-compact.js";
 import { join } from "node:path";
@@ -79,6 +80,8 @@ const COMMAND_INTERVAL_MS = 1_000;
 const FORK_COMPACT_INSTRUCTIONS = "This session branches from the prior conversation. Another agent will continue that prior work. Preserve product decisions and unresolved context from the discussion that code and docs cannot show. Stop pursuing the prior task and wait for a new task from the user, which may be related or unrelated.";
 /** Runs Pi's reload for a `/reload` sent from the dashboard or the web app. */
 const RELOAD_COMMAND = "hub-reload";
+/** Runs a move between branches for the bridge (`src/extension/branch-move.ts`). */
+const MOVE_COMMAND = "hub-move";
 const FORK_RESET_TIMEOUT_MS = 5_000;
 const FORK_RESET_POLL_MS = 50;
 const FORK_ATTEMPT_PATTERN = /^[A-Za-z0-9_-]{16,80}$/;
@@ -91,6 +94,10 @@ The user supervises this session from the pi-hub dashboard and usually does not 
 - Work ready or blocked: use hand_off if available, with the outcome or blocker, the recommended next action, and an evidence path.
 - Do not ask only in plain chat text; it is easy to miss. Do not use these tools for routine progress.
 - A dashboard reply approves only what it says. Follow existing tool and workflow rules.`;
+
+/** For the first turn of a session made by editing a message; its name is a copy until the agent replaces it. */
+export const FORK_NAME_NOTE = `## New direction
+The user edited an earlier message to start this separate session. Its name is copied from the original session. First call set_session_name with a name for the new direction, even though the session already has one. Then do what the user asks. Do not mention the renaming.`;
 
 export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   startInteraction?: typeof startSessionInteraction;
@@ -318,6 +325,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     if (process.env[SESSION_ID_ENV]) additions.push(DASHBOARD_NOTE);
     const guidance = process.env[WORKTREE_GUIDANCE_ENV]?.trim();
     if (guidance && guidance.length <= WORKTREE_GUIDANCE_MAX_LENGTH) additions.push(guidance);
+    if (delivery?.claimFirstTurn() && pi.getActiveTools().includes("set_session_name")) additions.push(FORK_NAME_NOTE);
     if (!additions.length) return;
     return { systemPrompt: [event.systemPrompt, ...additions].join("\n\n") };
   });
@@ -331,6 +339,19 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   pi.registerCommand?.(RELOAD_COMMAND, {
     description: "Reload Pi (sent by Hub for /reload)",
     handler: async (_args, ctx) => { await ctx.reload(); },
+  });
+
+  let pendingMove: ((tree: PiTree) => Promise<void>) | undefined;
+  pi.registerCommand?.(MOVE_COMMAND, {
+    description: "Show another version of the conversation (sent by Hub)",
+    handler: async (_args, ctx) => {
+      const move = pendingMove;
+      pendingMove = undefined;
+      if (!move) return;
+      await move(ctx);
+      // Every extension has put the branch's own state in place by now.
+      background(heartbeat(currentState, ctx as PiContext));
+    },
   });
 
   pi.on("session_start", async (_event, ctx) => {
@@ -384,6 +405,9 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
           deliverFork: delivery?.bind(_event.reason, () => ctx.sessionManager.getBranch()),
           getPiSessionId: () => piCtx.sessionManager?.getSessionId?.(),
           getBranch: () => piCtx.sessionManager!.getBranch!() ?? [],
+          ...(piCtx.sessionManager.getEntries ? { getEntries: () => piCtx.sessionManager!.getEntries!() } : {}),
+          inTree: (run) => { pendingMove = run; pi.sendUserMessage(`/${MOVE_COMMAND}`, { expandPromptTemplates: true }); },
+          markBranch: () => { pi.appendEntry(BRANCH_MARK, {}); },
           isIdle: () => piCtx.isIdle!(), hasPendingMessages: () => piCtx.hasPendingMessages!(),
           getEditorText: () => piCtx.ui!.getEditorText!(),
           setEditorText: (text) => piCtx.ui!.setEditorText!(text),

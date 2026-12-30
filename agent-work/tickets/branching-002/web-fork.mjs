@@ -21,7 +21,8 @@ const env = { HOME: join(T, 'home'), USER: 'proof', LOGNAME: 'proof', SHELL: '/b
 writeFileSync(join(T, 'agent/settings.json'), JSON.stringify({ defaultProvider: 'local-proof', defaultModel: 'fixture', defaultProjectTrust: 'always', enableInstallTelemetry: false }));
 const rulesCopy = join(T, 'agent/extensions/workflow-runtime');
 cpSync(join(rules, 'extensions/workflow-runtime'), rulesCopy, { recursive: true });
-// Each provider call is one line: the user texts it received. "Track this" sets a workflow step; "Keep working" stays busy until released.
+// Each provider call is one line: the user texts it received. "Track this" and "Review this" set a workflow step; "Keep working" stays busy until released.
+// An agent asked to name its session does so once, before it answers; a call after a tool's result is not logged.
 writeFileSync(join(T, 'agent/extensions/local.ts'), `
 import { appendFileSync, existsSync } from 'node:fs';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
@@ -31,12 +32,16 @@ export default (pi) => pi.registerProvider('local-proof', {
   models: [{ id: 'fixture', name: 'Fixture', reasoning: false, input: ['text'], cost, contextWindow: 32768, maxTokens: 1024 }],
   streamSimple(_model, context) {
     const users = context.messages.filter((m) => m.role === 'user').map((m) => typeof m.content === 'string' ? m.content : m.content.map((b) => b.text ?? '').join(''));
-    appendFileSync('${T}/calls.jsonl', JSON.stringify(users) + '\\n');
     const stream = createAssistantMessageEventStream();
-    const last = context.messages.at(-1);
-    const track = last.role === 'user' && users.at(-1).startsWith('Track this');
-    const message = { role: 'assistant', api: 'local-proof', provider: 'local-proof', model: 'fixture', timestamp: Date.now(), stopReason: track ? 'toolUse' : 'stop',
-      content: track ? [{ type: 'toolCall', id: 'track-1', name: 'set_workflow_step', arguments: { stepId: 'execute' } }] : [{ type: 'text', text: 'Reply to: ' + users.at(-1) }],
+    const fresh = context.messages.at(-1).role === 'user';
+    if (fresh) appendFileSync('${T}/calls.jsonl', JSON.stringify(users) + '\\n');
+    const naming = context.messages.some((m) => m.role === 'system' && JSON.stringify(m).includes('call set_session_name with a name for the new direction'));
+    if (fresh && naming) appendFileSync('${T}/named.jsonl', JSON.stringify(users.at(-1)) + '\\n');
+    const tool = !fresh ? undefined : naming ? { name: 'set_session_name', arguments: { name: 'DuckDB Storage' } }
+      : users.at(-1).startsWith('Track this') ? { name: 'set_workflow_step', arguments: { stepId: 'execute' } }
+      : users.at(-1).startsWith('Review this') ? { name: 'set_workflow_step', arguments: { stepId: 'review' } } : undefined;
+    const message = { role: 'assistant', api: 'local-proof', provider: 'local-proof', model: 'fixture', timestamp: Date.now(), stopReason: tool ? 'toolUse' : 'stop',
+      content: tool ? [{ type: 'toolCall', id: 'call-' + context.messages.length, ...tool }] : [{ type: 'text', text: 'Reply to: ' + users.at(-1) }],
       usage: { input: 10, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 11, cost: { ...cost, total: 0 } } };
     const end = () => { stream.push({ type: 'start', partial: message }); stream.push({ type: 'done', reason: message.stopReason, message }); stream.end(); };
     const wait = () => existsSync('${T}/release') ? end() : setTimeout(wait, 50);
@@ -49,6 +54,7 @@ const tmux = (...args) => execFileSync('tmux', ['-f', '/dev/null', ...args], { e
 const cli = (...args) => execFileSync(process.execPath, [join(hub, 'dist/cli.js'), ...args], { env, encoding: 'utf8', cwd: join(T, 'repo') });
 const registry = () => JSON.parse(readFileSync(join(T, 'hub/registry.json'), 'utf8')).sessions;
 const row = (id) => registry().find((item) => item.id === id);
+const stepOf = ({ workflow }) => workflow?.steps[workflow.activeIndex].id;
 const calls = () => existsSync(join(T, 'calls.jsonl')) ? readFileSync(join(T, 'calls.jsonl'), 'utf8').trim().split('\n').map(JSON.parse) : [];
 const entries = (file) => readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse);
 const dialogue = (file) => entries(file).filter((e) => e.type === 'message' && ['user', 'assistant'].includes(e.message.role))
@@ -100,21 +106,21 @@ try {
     await page.goto('about:blank');
     await page.goto(`${base}/#/s/${id}`);
     await page.locator('.turn.is-user .turn-body', { hasText: 'Use SQLite' }).click();
-    await page.getByRole('button', { name: 'Edit in new session' }).click();
+    await page.getByRole('button', { name: 'Edit message' }).click();
     await page.getByLabel('Edited message').fill(text);
     await page.waitForFunction(() => ![...document.querySelectorAll('.send')].find((el) => el.textContent === 'Send in new session').disabled);
   };
   const edited = 'Use DuckDB\n  "literally" @file';
   const before = calls().length;
   await startEdit(edited);
-  await page.locator('.edit-note', { hasText: 'Original still working. Both can change the same files.' }).waitFor();
+  await page.locator('.edit-note', { hasText: 'Agent is working. Stop it, or send in a new session. Both can change the same files.' }).waitFor();
   await page.getByRole('button', { name: 'Send in new session' }).click();
   await page.waitForURL((url) => url.hash.startsWith('#/s/') && !url.hash.endsWith(id));
   assert.equal(registry().length, 2);
   const fork = registry().find((item) => item.id !== id);
   assert.ok(page.url().endsWith(fork.id));
   await page.locator('.turn.is-user', { hasText: 'Use DuckDB' }).waitFor();
-  await until('fork reply', () => dialogue(fork.sessionFile).length === 5);
+  await until('fork reply', () => dialogue(fork.sessionFile).length === 6);
   const said = dialogue(fork.sessionFile);
   assert.deepEqual(said.filter(([role]) => role === 'user').map(([, text]) => text), ['Track this: compare options', edited]);
   assert.deepEqual(said.at(-1), ['assistant', `Reply to: ${edited}`]);
@@ -123,8 +129,13 @@ try {
   assert.equal(entries(source.sessionFile).slice(0, sourceEntries.length).every((entry, index) => JSON.stringify(entry) === JSON.stringify(sourceEntries[index])), true);
   assert.equal(entries(source.sessionFile).length, sourceEntries.length, 'nothing was added to the original');
   assert.equal((await read()).interaction.messageDelivery, 'busy');
-  assert.deepEqual([row(id).piSessionId, row(id).workflow?.currentStepId], [source.piSessionId, source.workflow.currentStepId]);
+  assert.deepEqual([row(id).piSessionId, stepOf(row(id))], [source.piSessionId, 'execute']);
   ok('one edit from the web made one separate session with only the earlier history; the original kept working');
+
+  await until('the agent named the fork', () => row(fork.id).title === 'DuckDB Storage');
+  assert.equal((await read(fork.id)).card.forkOf.id, id, 'FROM still leads to the original');
+  assert.equal(row(id).title, source.title);
+  ok('the edited fork was named by its agent on its first turn');
 
   assert.equal(row(fork.id).workflow, undefined);
   cli('restart', fork.id);
@@ -133,6 +144,11 @@ try {
   assert.equal(row(fork.id).workflow, undefined);
   assert.equal(row(fork.id).piSessionId, fork.piSessionId);
   assert.equal(calls().filter((users) => users.at(-1) === edited).length, 1, 'a restart never sends the edit again');
+  await page.goto('about:blank');
+  await page.goto(`${base}/#/s/${fork.id}`);
+  await page.getByLabel('Reply', { exact: true }).fill('And then');
+  await page.locator('.dock').getByRole('button', { name: 'Send', exact: true }).click();
+  await until('a later fork turn', () => dialogue(fork.sessionFile).at(-1)[1] === 'Reply to: And then');
   ok('the new session has no inherited tracking, also after a restart');
 
   await page.route('**/fork-from-message', async (route) => { await route.fetch({ timeout: 60_000 }); await route.abort(); });
@@ -155,16 +171,86 @@ try {
   await idle('Reply to: Keep working on it');
   ok('the original finished its own work');
 
+  // ---- the same session: Send here, its versions and the workflow step ----
+  const forksThen = registry().length;
+  const step = (of) => until(`step ${of}`, () => stepOf(row(id)) === of);
+  const users = async () => (await read()).conversation.items.filter((item) => item.role === 'user').map((item) => item.text);
+  const pick = async (text) => { await page.locator('.turn.is-user .turn-body', { hasText: text }).click(); await page.getByRole('button', { name: 'Edit message' }).click(); };
+  const pane = () => tmux('capture-pane', '-p', '-t', row(id).tmuxSession);
+  await page.goto('about:blank');
+  await page.goto(`${base}/#/s/${id}`);
+  // The recovered edit stays until the user discards it: finding its session is not proof that Pi took the text.
+  await page.locator('.edit-row').getByRole('button', { name: 'Discard' }).click();
+  await say('Review this'); await idle('Reply to: Review this');
+  await step('review');
+  const old = await users();
+  tmux('send-keys', '-t', row(id).tmuxSession, '-l', 'typed in Pi');
+  await until('the draft in Pi', () => pane().includes('typed in Pi'));
+  const from = calls().length;
+  await pick('Add tests');
+  await page.getByLabel('Edited message').fill('Add more tests');
+  await page.locator('.send-here:enabled').click();
+  await page.locator('.versions .count', { hasText: '2/2' }).waitFor();
+  await idle('Reply to: Add more tests');
+  assert.deepEqual(calls().slice(from), [['Track this: compare options', 'Use SQLite', 'Add more tests']], 'the agent got the kept history and the edit, once');
+  assert.deepEqual(await users(), ['Track this: compare options', 'Use SQLite', 'Add more tests']);
+  await step('execute');
+  assert.ok(pane().includes('typed in Pi'), 'text typed in Pi stays');
+  assert.deepEqual([registry().length, row(id).title, row(id).piSessionId], [forksThen, source.title, source.piSessionId]);
+  ok('Send here continued in the same session with the earlier history; the workflow step went back with it');
+
+  await page.getByRole('button', { name: 'Previous version' }).click();
+  await page.locator('.versions .count', { hasText: '1/2' }).waitFor();
+  assert.deepEqual(await users(), old);
+  await step('review');
+  assert.equal(calls().length, from + 1, 'looking at a version asks the agent nothing');
+  const instance = (await read()).session.instanceId;
+  cli('restart', id);
+  await until('restarted source', async () => { const { interaction, session } = await read(); return interaction && session.instanceId !== instance; });
+  assert.deepEqual(await users(), old, 'the version shown survives a restart');
+  await delay(1_500);
+  assert.equal(stepOf(row(id)), 'review');
+  await page.goto('about:blank');
+  await page.goto(`${base}/#/s/${id}`);
+  await say('Go on'); await idle('Reply to: Go on');
+  assert.deepEqual(calls().at(-1), [...old, 'Go on'], 'a reply continues the version shown');
+  await page.getByRole('button', { name: 'Next version' }).click();
+  await page.locator('.versions .count', { hasText: '2/2' }).waitFor();
+  assert.deepEqual(await users(), ['Track this: compare options', 'Use SQLite', 'Add more tests']);
+  await step('execute');
+  ok('the versions go both ways, also after a restart, with their own step, and a reply continues the one shown');
+
+  rmSync(join(T, 'release'));
+  await say('Keep working again');
+  await pick('Add more tests');
+  await page.getByLabel('Edited message').fill('Add fewer tests');
+  await page.locator('.edit-note', { hasText: 'Agent is working. Stop it, or send in a new session.' }).waitFor();
+  assert.equal(await page.locator('.send-here').isDisabled(), true);
+  assert.equal(await page.getByRole('button', { name: 'Previous version' }).getAttribute('aria-disabled'), 'true');
+  // The bridge itself refuses, whatever a page believes.
+  const now = await read();
+  const prompt = now.conversation.items.find((item) => item.text === 'Add more tests');
+  const refused = await fetch(`${base}/api/sessions/${id}/edit-here`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base },
+    body: JSON.stringify({ piSessionId: now.session.piSessionId, instanceId: now.session.instanceId, branchId: now.conversation.branchId, entryId: prompt.id, forkToken: prompt.forkToken, text: 'Too early' }) });
+  assert.deepEqual([refused.status, await refused.json()], [409, { status: 'refused', error: 'Agent is working' }]);
+  assert.equal((await users()).at(-1), 'Keep working again', 'nothing moved');
+  writeFileSync(join(T, 'release'), '');
+  await page.locator('.send-here:enabled').click();
+  await page.locator('.versions .count', { hasText: '3/3' }).waitFor();
+  await idle('Reply to: Add fewer tests');
+  assert.equal(calls().some((texts) => texts.includes('Too early')), false);
+  assert.equal(calls().filter((texts) => texts.at(-1) === 'Add fewer tests').length, 1);
+  ok('while the agent worked nothing moved or was sent; Send here came back by itself');
+  assert.deepEqual(readFileSync(join(T, 'named.jsonl'), 'utf8').trim().split('\n').map(JSON.parse), [edited, 'Use Postgres'], 'only the first turn of an edited fork is asked for a name');
+
   // Without the Rules reset a tracked history cannot be copied unlinked.
   rmSync(rulesCopy, { recursive: true });
   cli('restart', id);
   await until('source without Rules', async () => (await read()).interaction?.messageFork);
   const files = readdirSync(resolve(source.sessionFile, '..')).sort();
   const rows = registry().length;
-  // The recovered edit stays until the user discards it: finding its session is not proof that Pi took the text.
   await page.goto('about:blank');
   await page.goto(`${base}/#/s/${id}`);
-  await page.locator('.edit-row').getByRole('button', { name: 'Discard' }).click();
   await startEdit('Use MySQL');
   await page.getByRole('button', { name: 'Send in new session' }).click();
   await page.locator('.edit-note.fault', { hasText: 'Cannot confirm an unlinked copy. Enable or update Rules and reload Pi.' }).waitFor();
