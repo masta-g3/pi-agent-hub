@@ -3059,6 +3059,7 @@ function composer(session, interaction, blocked, keys) {
     suggestions.hubKey = key;
     stepSlot.hubKey = key;
     const line = (...parts) => h("p", { class: "reply-keys" }, parts.flatMap((part, index) => index ? [" · ", part] : [part]));
+    const scrolled = suggestions.querySelector(".skills")?.scrollTop ?? 0;
     suggestions.replaceChildren(...matches.length
       ? [h("ul", { class: "skills", role: "listbox", "aria-label": "Skills" }, matches.map((skill, index) => h("li", {},
           h("button", { class: "skill", type: "button", role: "option", "aria-selected": String(index === at), onpointerdown: keep, onclick: () => pick(skill.name) },
@@ -3068,6 +3069,9 @@ function composer(session, interaction, blocked, keys) {
       h("button", { class: `chip${index === steps.pick ? " primary" : ""}`, type: "button", onpointerdown: keep, onclick: () => pick(id) }, `/${id}`)));
     keyLine.replaceChildren(...matches.length ? [line([h("kbd", {}, "↑↓"), " Choose"], [h("kbd", {}, "Tab"), " Complete"], [h("kbd", {}, "Esc"), " Close"])]
       : steps ? [line([h("kbd", {}, "Enter"), ` ${busy ? "Steer" : "Send"} /${steps.ids[steps.pick]}`], [h("kbd", {}, "←/→"), " Step"])] : []);
+    // The rebuilt list keeps its place, then moves only as far as the pick needs.
+    const list = suggestions.querySelector(".skills");
+    if (list) list.scrollTop = scrolled;
     suggestions.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
     stepSlot.querySelector(".primary")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }

@@ -3327,6 +3327,36 @@ check("/ lists loaded skills, step chips fill the next step, and Send runs the s
   assert.equal(await page.getByRole("listbox", { name: "Skills" }).count(), 0);
 });
 
+check("/ lists every loaded skill: a phone scrolls the list, and the arrows bring those below the fold into view", async (page) => {
+  reset([session("a")]);
+  world.skills = Array.from({ length: 30 }, (_, index) => ({ name: `skill-${index + 1}`, description: "One of many" }));
+  await open(page, "/#/s/a");
+  await reply(page).fill("/skill");
+  await page.getByRole("option", { name: /\/skill-30/u }).click();
+  assert.equal(await reply(page).inputValue(), "/skill-30 ");
+  await desktop(page, async (wide) => {
+    await open(wide, "/#/s/a");
+    await reply(wide).click();
+    await wide.keyboard.type("/skill");
+    const list = wide.getByRole("listbox", { name: "Skills" });
+    await list.waitFor();
+    assert.equal(await list.getByRole("option").count(), 30);
+    await wide.keyboard.press("ArrowUp");
+    assert.match(await list.getByRole("option", { selected: true }).textContent(), /^\/skill-30/u);
+    assert.equal(await list.evaluate((el) => {
+      const box = el.getBoundingClientRect(), row = el.querySelector('[aria-selected="true"]').getBoundingClientRect();
+      return row.top >= box.top - 1 && row.bottom <= box.bottom + 1;
+    }), true);
+    // The next pick is already in view, so the list stays where it is.
+    const at = await list.evaluate((el) => el.scrollTop);
+    assert.ok(at > 0);
+    await wide.keyboard.press("ArrowUp");
+    assert.equal(await list.evaluate((el) => el.scrollTop), at);
+    await wide.keyboard.press("Tab");
+    assert.equal(await reply(wide).inputValue(), "/skill-29 ");
+  });
+});
+
 check("a replaced conversation blocks skill replies until its own detail arrives, and a gone session closes its card", async (page) => {
   reset([session("a", { workflow: { ...WORKFLOW, lens: undefined } })]);
   world.skills = [{ name: "review", description: "" }];

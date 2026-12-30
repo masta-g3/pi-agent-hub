@@ -74,7 +74,7 @@ If the page loses its connection, it says **Reconnecting** and turns off sending
 | Working, box empty | **Stop** interrupts the turn. Pi stays open |
 | Working, with text | **Steer** sends it before the agent's next step. **Queue** sends it when the agent finishes |
 
-- **Skills.** Type `/` for the session's skills, and for `/compact` and `/reload` while the agent is idle. When a workflow step is complete, a key offers the next one, such as `/review`. Tapping that key sends it.
+- **Skills.** Type `/` at the start of a message for all of the session's skills, project skills first, and for `/compact` and `/reload` while the agent is idle. When a workflow step is complete, a key offers the next one, such as `/review`. Tapping that key sends it.
 - **Shortcuts.** Your [dashboard shortcuts](CONFIG.md#dashboard-shortcuts) are keys here too.
 - **Earlier messages of yours.** With a keyboard, `↑` at the start of the box brings them back.
 - **After Stop,** messages that waited are not sent. **Put in reply box** brings their text back. Their pictures are lost.

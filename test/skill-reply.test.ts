@@ -12,7 +12,7 @@ test("completion lists prefix matches before substring matches, accepts /skill:,
   assert.deepEqual(skillMatches("/skill:RE", skills).map(s => s.name), ["review", "reflect"]);
   // "execute" starts with e; the others only contain it, in list order.
   assert.deepEqual(skillMatches("/e", skills).map(s => s.name), ["execute", "review", "reflect", "write-pr", "test-coverage"]);
-  assert.equal(skillMatches("/", skills).length, 6);
+  assert.deepEqual(skillMatches("/", skills), skills);
   assert.deepEqual(skillMatches("/review now", skills), []);
   assert.deepEqual(skillMatches("review", skills), []);
   assert.deepEqual(skillMatches("/zzz", skills), []);

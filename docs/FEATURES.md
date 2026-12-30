@@ -256,7 +256,7 @@ If a handoff suggested a reply, the box starts with it. Nothing is sent until yo
 
 ### Skills in Reply
 
-Type `/` to list the session's skills. `Tab` or `Enter` completes a name. You can add words after it, such as `/review the card`.
+Type `/` at the start of a message to list the session's skills, project skills first. `↑` / `↓` move through the whole list. `Tab` or `Enter` completes a name. You can add words after it, such as `/review the card`.
 
 With a workflow, an empty reply box offers its steps, with the next one picked. `←` / `→` change the pick, and `Enter` sends it. `>` sends the next step's skill without opening the box, once the current step is complete.
 

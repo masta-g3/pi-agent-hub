@@ -43,7 +43,7 @@ import {
 import { isUnread, visibleAttention } from "../core/unread.js";
 import { alwaysExpanded, buildDashboardProjection, COCKPIT_ROW_LABELS, buildRenderModel, needsYouOwners, type AttentionAnnouncement, type CockpitTier, type DashboardProjection, type FilterDisclosure, type RenderCardPanel, type RenderSession } from "./render-model.js";
 import { boardShape } from "./board-geometry.js";
-import { meterGlyph, MIN_LAYOUT_WIDTH, NARROW_LAYOUT_MAX_WIDTH, pad, renderSessions, truncate, wrapWords, type PanelViewport, type SessionListTarget, type SessionsLayout } from "./layout.js";
+import { meterGlyph, MIN_LAYOUT_WIDTH, NARROW_LAYOUT_MAX_WIDTH, pad, renderSessions, truncate, windowStart, wrapWords, type PanelViewport, type SessionListTarget, type SessionsLayout } from "./layout.js";
 import { isMouseSequence, parseMouseEvent, type MouseEvent } from "./mouse.js";
 import { createEarlierPanel, earlierLoaded, handleEarlierInput, oldestShown, renderEarlierPanel, type EarlierPanel } from "./earlier-panel.js";
 import { changesLoaded, createChangesPanel, handleChangesInput, renderChangesPanel, type ChangesPanel } from "./changes-panel.js";
@@ -2301,11 +2301,12 @@ export class SessionsView implements Component {
     const matches = this.replyMatches(draft);
     const match = Math.min(draft.match, Math.max(0, matches.length - 1));
     const chips = this.replyChips(draft);
+    const from = windowStart(matches.length, match, REPLY_SKILL_ROWS);
     const skillLines = matches.length
-      ? matches.map((skill, index) => replySkillRow(skill, index === match, this.theme))
+      ? matches.slice(from, from + REPLY_SKILL_ROWS).map((skill, index) => replySkillRow(skill, from + index === match, this.theme))
       : chips ? [replyChipRow(chips.ids, chips.pick, this.lastWidth, this.theme)] : [];
     this.cardPanel.panel.body = [
-      ["REPLY", ...(!narrow ? [title] : []), label].join(` ${glyphs.pendingStep} `),
+      ["REPLY", ...(!narrow ? [title] : []), label, ...(matches.length > REPLY_SKILL_ROWS ? [`${match + 1}/${matches.length}`] : [])].join(` ${glyphs.pendingStep} `),
       shownInput(draft),
       ...skillLines,
       ...(draft.delivery === "send" || narrow ? [] : [
@@ -3805,6 +3806,9 @@ function replaceFooter(lines: string[], message: string): string[] {
 function questionSummary(question?: { header: string; question: string }): { header: string; question: string } | undefined {
   return question ? collapsedQuestion(question) : undefined;
 }
+
+/** `/` completion rows shown at once; the rest scroll with the pick. */
+const REPLY_SKILL_ROWS = 6;
 
 /** One `/` completion row: the skill name in the accent, then its description, cut to the width. */
 function replySkillRow(skill: SessionSkill, selected: boolean, theme: SessionsTheme | undefined): string {

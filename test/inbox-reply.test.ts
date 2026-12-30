@@ -39,7 +39,7 @@ class History {
 const UP = "\u001b[A", DOWN = "\u001b[B";
 /** The reply line with its caret. */
 const line = (view: SessionsView, width = 120) => (/^.*█.*$/m.exec(text(view, width))?.[0] ?? "").replace(/^.*│/u, "").trim();
-async function setup(options: { busy?: boolean; error?: string; ready?: boolean; host?: string; height?: number; skills?: boolean; workflow?: boolean; reply?: false; history?: History } = {}) {
+async function setup(options: { busy?: boolean; error?: string; ready?: boolean; host?: string; height?: number; skills?: boolean | typeof SKILLS; workflow?: boolean; reply?: false; history?: History } = {}) {
   const selected = structuredClone(session);
   if (options.workflow) selected.workflow = structuredClone(WORKFLOW);
   if (options.ready) selected.context = { version: 1, updatedAt: 1, attention: { kind: "ready", text: "Review the change", recommendation: "Run the checks", ...(options.reply === false ? {} : { reply: "Yes, run them." }), requestId: "r" } };
@@ -51,7 +51,7 @@ async function setup(options: { busy?: boolean; error?: string; ready?: boolean;
   let offline = false;
   const view = new SessionsView(controller, () => { throw new Error("global quit fired"); }, {
     terminalRows: () => options.height ?? 24, interactionTarget, now: () => now,
-    loadInteractionState: async () => { if (offline) throw new Error("bridge is silent"); return { questionProtocol: true, pending: [], messageDelivery: delivery, ...(options.skills || options.workflow ? { skills: SKILLS } : {}) }; },
+    loadInteractionState: async () => { if (offline) throw new Error("bridge is silent"); return { questionProtocol: true, pending: [], messageDelivery: delivery, ...(options.skills || options.workflow ? { skills: Array.isArray(options.skills) ? options.skills : SKILLS } : {}) }; },
     sendMessage: async (target, message, mode) => { sent.push({ target, message, delivery: mode }); if (options.error) throw new Error(options.error); },
     stopTurn: async (target) => { stops.push(target); },
     ...(options.history ? { loadConversation: options.history.read } : {}),
@@ -426,6 +426,19 @@ test("busy delivery focus keeps the arrows for Steer and Queue, and the pick sta
   view.handleInput("\t"); assert.match(text(view, 120), /\[reflect\]/);
   view.handleInput("\r"); await tick();
   assert.deepEqual(sent.map(item => [item.message, item.delivery]), [["/skill:reflect", "followUp"]]);
+});
+
+test("a long skill list shows six rows that scroll with the pick, and says where the pick is", async () => {
+  const { view } = await setup({ skills: Array.from({ length: 20 }, (_, index) => ({ name: `skill-${index + 1}`, description: "" })) });
+  const shown = () => text(view, 120).match(/\/skill-\d+/gu);
+  view.handleInput("p"); type(view, "/");
+  assert.deepEqual(shown(), [1, 2, 3, 4, 5, 6].map(n => `/skill-${n}`));
+  assert.match(text(view, 120), /Send · 1\/20/);
+  view.handleInput(UP);
+  assert.deepEqual(shown(), [15, 16, 17, 18, 19, 20].map(n => `/skill-${n}`));
+  assert.match(text(view, 120), /Send · 20\/20/);
+  view.handleInput("\t");
+  assert.match(line(view), /\/skill-20/);
 });
 
 test("without a workflow or loaded skills there are no chips", async () => {
