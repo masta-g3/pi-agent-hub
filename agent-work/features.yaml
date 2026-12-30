@@ -3834,3 +3834,35 @@
   created_at: '2026-12-29'
   plan_file: agent-work/history/20261229_terminal-catchup-002_terminal_gaps.md
   completed_at: '2026-12-29'
+- id: connectors-005
+  status: pending
+  title: One fork reset
+  subtitle: Merge the two fork reset methods
+  description: Fork and compact and Fork from message use one reset contract, changed
+    together in Hub and Rules with the same safety checks.
+  priority: 3
+  created_at: '2026-12-30'
+- id: connectors-006
+  status: pending
+  title: Run ticket states
+  subtitle: Accept ticket states from other packages
+  description: A workflow package can report its own ticket states in a multi-ticket
+    run; design this once a second real package shows what it needs.
+  priority: 4
+  created_at: '2026-12-30'
+- id: connectors-007
+  status: pending
+  title: Slow ticket limits
+  subtitle: Let packages supply their time limits
+  description: A workflow package can supply its own time limits, so its slow tickets
+    are marked without the user editing the Hub config.
+  priority: 4
+  created_at: '2026-12-30'
+- id: connectors-008
+  status: pending
+  title: Next-step skill name
+  subtitle: Let steps name their own skill
+  description: The next-step button works when a workflow step names a skill that
+    differs from the step id.
+  priority: 4
+  created_at: '2026-12-30'

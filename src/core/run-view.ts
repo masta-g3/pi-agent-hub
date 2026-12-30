@@ -78,7 +78,7 @@ function stepCounts(tickets: RunTicketView[], order: readonly string[]): RunView
 /** The id's tail after the prefix every ticket shares, else the whole id. */
 function shortIds(ids: readonly string[]): string[] {
   const prefix = (id: string) => id.slice(0, id.lastIndexOf("-") + 1);
-  const shared = ids.length > 1 && ids.every((id) => prefix(id) && prefix(id) === prefix(ids[0]!));
+  const shared = ids.length > 1 && ids.every((id) => prefix(id) && prefix(id) !== id && prefix(id) === prefix(ids[0]!));
   return ids.map((id) => shared ? id.slice(prefix(id).length) : id);
 }
 

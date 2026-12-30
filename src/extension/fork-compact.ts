@@ -78,10 +78,11 @@ export function forkRunStarted(branch: readonly unknown[]): boolean {
   return isObject(workflow) && isObject(workflow.data) && workflow.data.orchestration !== undefined;
 }
 
-const RESET_ERROR = "Cannot confirm an unlinked copy. Enable or update Rules and reload Pi.";
+const RESET_ERROR = "Cannot confirm an unlinked copy. Enable or update your workflow package and reload Pi.";
 function tracking(prefix: readonly unknown[]) {
   let required = false;
   let worktree: { recordId: string; revision: number } | undefined;
+  let producer: string | undefined;
   for (const entry of prefix) {
     if (!isObject(entry) || entry.type !== "custom") continue;
     if (entry.customType === WORKFLOW_ENTRY) required = true;
@@ -93,13 +94,14 @@ function tracking(prefix: readonly unknown[]) {
     const previous = parseWorktreeLifecycle(data.worktree);
     if (!previous) throw new Error(RESET_ERROR);
     worktree = { recordId: previous.recordId, revision: previous.revision };
+    producer = previous.producer;
   }
-  return { required, worktree };
+  return { required, worktree, producer };
 }
 
 /** Unlike F, this copy must be safe to open even if the producer never starts in the new process. */
 export function verifyDetachedReset(prefix: readonly unknown[], suffix: unknown, id: string): asserts suffix is DetachedEntry[] {
-  const { required, worktree } = tracking(prefix);
+  const { required, worktree, producer } = tracking(prefix);
   if (!Array.isArray(suffix) || suffix.length !== (required ? 3 : 0)) throw new Error(RESET_ERROR);
   if (!required) return;
   const [ctx, wf, receipt] = suffix;
@@ -111,7 +113,7 @@ export function verifyDetachedReset(prefix: readonly unknown[], suffix: unknown,
     || receipt.data.version !== 1 || receipt.data.id !== id || receipt.data.status !== "ready") throw new Error(RESET_ERROR);
   const marker = ctx.data.worktree;
   if (worktree ? !only(marker, "version", "recordId", "producer", "revision", "updatedAt", "cleared")
-    || !parseWorktreeLifecycle(marker)?.cleared || marker.recordId !== worktree.recordId || marker.producer !== "rules"
+    || !parseWorktreeLifecycle(marker)?.cleared || marker.recordId !== worktree.recordId || marker.producer !== producer
     || marker.revision !== worktree.revision + 1 : marker !== undefined) throw new Error(RESET_ERROR);
 }
 

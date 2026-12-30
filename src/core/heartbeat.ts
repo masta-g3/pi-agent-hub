@@ -216,7 +216,6 @@ export function parseSessionActivity(value: unknown): SessionActivity | undefine
 
 const ORCHESTRATION_TICKETS_MAX = 24;
 const ORCHESTRATION_ID_MAX = 80;
-const ORCHESTRATION_ID = /^[a-z][a-z0-9-]*-\d{3}$/;
 
 /** A Rules entry's published orchestration run, whether or not the parent's own step is underway. */
 export function parseEntryOrchestration(value: unknown): SessionOrchestration | undefined {
@@ -224,13 +223,13 @@ export function parseEntryOrchestration(value: unknown): SessionOrchestration | 
   return orchestrationOf(value.orchestration.tickets.map((ticket) => isObject(ticket) ? ticket.id : undefined), value.orchestration.goal);
 }
 
-/** Any malformed or repeated id drops the whole list, so a marker never names a partial run. */
+/** Any malformed or repeated id drops the whole list, so a marker never names a partial run. Ids keep their spelling and match in any case. */
 function orchestrationOf(ids: unknown, outcome: unknown): SessionOrchestration | undefined {
   if (!Array.isArray(ids) || !ids.length || ids.length > ORCHESTRATION_TICKETS_MAX) return undefined;
-  const ticketIds = ids.map((id) => typeof id === "string" ? id.trim().toLowerCase() : "");
-  const valid = ticketIds.every((id) => id.length <= ORCHESTRATION_ID_MAX && ORCHESTRATION_ID.test(id));
+  const ticketIds = ids.flatMap((id) => actionText(id, ORCHESTRATION_ID_MAX) ?? []);
+  const valid = ticketIds.length === ids.length && new Set(ticketIds.map((id) => id.toLowerCase())).size === ids.length;
   const goal = actionText(outcome, 120);
-  return valid && new Set(ticketIds).size === ticketIds.length ? { ticketIds, ...(goal ? { goal } : {}) } : undefined;
+  return valid ? { ticketIds, ...(goal ? { goal } : {}) } : undefined;
 }
 
 /** A Rules entry with a step gives a positioned workflow; one without a step but with a lens gives that lens alone. */

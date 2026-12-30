@@ -4,7 +4,7 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import { parseEntryOrchestration, parseWorkflowEntry } from "../src/core/heartbeat.js";
 import { helperSplit, runCount } from "../src/core/row-lead.js";
 import type { RuntimeSession } from "../src/core/types.js";
-import type { BuildRenderModelInput } from "../src/tui/render-model.js";
+import { runnerTicket, type BuildRenderModelInput } from "../src/tui/render-model.js";
 import { buildDashboardCommands, selectWorkspaceCommands } from "../src/tui/dashboard-commands.js";
 import { stripAnsi } from "../src/tui/theme.js";
 import { buildInboxSnapshot, inboxDetail } from "../src/web/inbox.js";
@@ -81,15 +81,14 @@ test("a request, a fault and silence stand alone on an orchestrator's row", () =
   }
 });
 
-test("older Rules send the parent's planning step: the lists still read Planning, without symbols or a count", () => {
-  const old = fromEntry(ORCHESTRATION_PLANNING_ENTRY);
-  assert.equal(old.workflow!.lens!.doing, "Writing plan");
-  assert.equal(status([old]), "ORCH     Planning");
-  const row = web([old]);
-  assert.deepEqual([row.line, row.stepper, row.runCount, row.orchestrator], [{ kind: "doing", text: "Planning" }, undefined, undefined, true]);
-  assert.equal(status([{ ...old, status: "idle" }, ...three]), "ORCH     Waiting for 3 subagents");
-  // Another unfinished step of its own is not planning.
-  assert.equal(status([{ ...old, workflow: { ...old.workflow!, activeIndex: 1 } }]), "ORCH     Writing plan");
+test("a run with any ticket ids names its runners in the run's own spelling", () => {
+  const ids = ["#42", "ENG-1234"];
+  const lens = { run: { label: "RUN", nodes: ids.map((label) => ({ label, state: "active" as const })), tickets: ids.map((id) => ({ id, state: "running" as const, step: "A", since: 1 })), stepOrder: ["A", "B"] } };
+  const runner = kid("a", { workflow: { steps: [{ id: "build", short: "B" }], activeIndex: 0, updatedAt: 2, ticketId: "eng-1234" } });
+  const sessions = [run({ lens, orchestration: { ticketIds: ids } }), runner];
+  assert.equal(runnerTicket(runner, sessions[0]), "ENG-1234");
+  const tickets = inboxDetail(sessions, "o", NOW)!.card.run!.tickets;
+  assert.deepEqual(tickets.map((ticket) => [ticket.id, ticket.short, ticket.step]), [["#42", "#42", "A"], ["ENG-1234", "ENG-1234", "B"]]);
 });
 
 test("a planning orchestrator shows its tickets, sits under Other active and has no step of its own", () => {

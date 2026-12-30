@@ -98,7 +98,7 @@ for (const mode of ["missing", "wrong-token", "receipt-only", "malformed", "reli
       const heartbeat = await h.read();
       assert.equal(h.compactions.length, 0);
       assert.equal(heartbeat.operation?.id, attempt);
-      assert.match(heartbeat.message ?? "", /Enable or update Rules/);
+      assert.match(heartbeat.message ?? "", /Enable or update your workflow package/);
       if (mode === "missing" || mode === "receipt-only") assert.equal(heartbeat.context?.ticket?.id, "old-001");
       if (mode === "relinked") assert.equal(heartbeat.context?.ticket?.id, "other-001");
     } finally { await h.close(); t.mock.timers.reset(); }
@@ -251,7 +251,7 @@ async function strict(t: { mock: { timers: { enable(options: { apis: ["Date"]; n
     t.mock.timers.tick(5_001);
     await until(async () => (await h.read()).operation?.phase === "error");
     assert.equal(h.compactions.length, 0);
-    assert.equal((await h.read()).message, "Fork compaction failed: Ticket reset was not confirmed. Enable or update Rules, then retry from the original session.");
+    assert.equal((await h.read()).message, "Fork compaction failed: Ticket reset was not confirmed. Enable or update your workflow package, then retry from the original session.");
   } finally { await h.close(); t.mock.timers.reset(); }
 }
 

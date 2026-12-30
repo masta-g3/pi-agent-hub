@@ -78,6 +78,7 @@ This release will be 2.0.0.
 
 ### Changed
 
+- Use any workflow package more freely: a multi-ticket run accepts any ticket IDs, such as `#42` or `ENG-1234`, and shows them as written, and **Fork from message** accepts a worktree reset from the package that recorded the worktree. Fork errors no longer name Rules.
 - Restart on the dashboard says when the agent works, since resuming or starting anew stops its turn, and how many working sessions `a` would restart.
 - Name a handoff's website the same on the row, on the card and in `:`, such as **View PR #42** instead of **Open site**.
 - Web overview: **Show 4 more** under **Subagents** lists every running subagent in place, with nested ones under the one that started them.

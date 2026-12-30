@@ -1276,8 +1276,8 @@ export function orchestratorRun(session: RuntimeSession, tree: SessionTreeIndex<
   if (!run) return undefined;
   const runners = new Map<string, RunnerFacts>();
   for (const child of tree.descendants(session.id)) {
-    const ticketId = child.kind === "subagent" && !child.ended && child.parentId === session.id ? child.workflow?.ticketId?.toLowerCase() : undefined;
-    if (!ticketId || !session.orchestration!.ticketIds.includes(ticketId)) continue;
+    const ticketId = child.ended ? undefined : runnerTicket(child, session)?.toLowerCase();
+    if (!ticketId) continue;
     const step = child.workflow?.steps[child.workflow.activeIndex]?.short;
     // The newest runner per ticket wins: a relaunched runner replaces a failed one.
     const previous = runners.get(ticketId);
@@ -1302,7 +1302,7 @@ function orchestratedTicket(session: RuntimeSession, tree: SessionTreeIndex<Runt
 /** Only a direct child that works one of its parent's run tickets is a runner, named by that ticket; nested helpers stay plain. */
 export function runnerTicket(session: RuntimeSession, parent: RuntimeSession | undefined): string | undefined {
   const ticketId = session.kind === "subagent" && parent && session.parentId === parent.id ? session.workflow?.ticketId?.toLowerCase() : undefined;
-  return ticketId && parent!.orchestration?.ticketIds.includes(ticketId) ? ticketId : undefined;
+  return ticketId ? parent!.orchestration?.ticketIds.find((id) => id.toLowerCase() === ticketId) : undefined;
 }
 
 function displayStatusFor(status: SessionStatus): RenderSession["displayStatus"] {

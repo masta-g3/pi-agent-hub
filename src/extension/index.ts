@@ -558,7 +558,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
               onError: fail,
             });
           } else if (Date.now() >= deadline) {
-            void fail(new Error("Ticket reset was not confirmed. Enable or update Rules, then retry from the original session."));
+            void fail(new Error("Ticket reset was not confirmed. Enable or update your workflow package, then retry from the original session."));
           } else startupCompactionTimer = setTimeout(check, FORK_RESET_POLL_MS);
         } catch (error) {
           void fail(error instanceof Error ? error : new Error(String(error)));

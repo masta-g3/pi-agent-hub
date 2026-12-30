@@ -17,14 +17,14 @@ test("detached reset is synchronous, attempt-bound and never mutates the prefix"
   const original = structuredClone(prefix);
   const request = () => detachedReset(events, prefix, attempt, digest);
   assert.deepEqual(detachedReset(events, [entry("other", {})], attempt, digest), []);
-  assert.throws(request, /Rules/);
+  assert.throws(request, /workflow package/);
   const reply = (patch = {}) => bus.emit("pi-agent-hub:fork-reset-ready", { version: 1, id: attempt, digest, entries: [context(), workflow(), receipt()], ...patch });
   for (const patch of [{ digest: "old" }, { id: "wrong" }, { entries: [workflow(), context(), receipt()] }]) {
     bus.once("pi-agent-hub:fork-reset", () => reply(patch));
-    assert.throws(request, /Rules/);
+    assert.throws(request, /workflow package/);
   }
   bus.once("pi-agent-hub:fork-reset", () => { reply(); reply(); });
-  assert.throws(request, /Rules/);
+  assert.throws(request, /workflow package/);
   bus.once("pi-agent-hub:fork-reset", data => { assert.deepEqual(data, { version: 1, id: attempt, digest }); reply(); });
   assert.equal(request().length, 3);
   assert.deepEqual(prefix, original);
@@ -32,16 +32,22 @@ test("detached reset is synchronous, attempt-bound and never mutates the prefix"
   for (const field of ["orchestration", "heldStep", "stepFacts", "worktreeRecord", "execution", "ticketId", "lens"]) {
     const dirty = workflow();
     Object.assign(dirty.data as object, { [field]: {} });
-    assert.throws(() => verifyDetachedReset(prefix, [context(), dirty, receipt()], attempt), /Rules/);
+    assert.throws(() => verifyDetachedReset(prefix, [context(), dirty, receipt()], attempt), /workflow package/);
   }
   const hidden = entry("workflow-runtime", { updatedAt: 1, steps: [{ id: "build", short: "B", ticketId: "old" }] });
-  assert.throws(() => verifyDetachedReset(prefix, [context(), hidden, receipt()], attempt), /Rules/);
+  assert.throws(() => verifyDetachedReset(prefix, [context(), hidden, receipt()], attempt), /workflow package/);
   const marker = { version: 1, recordId: "known", producer: "rules", revision: 3, updatedAt: 2, cleared: true };
   const tracked = [entry("pi-agent-hub-context", { version: 1, updatedAt: 2, worktree: marker })];
   const clear = (worktree: unknown) => verifyDetachedReset(tracked, [entry("pi-agent-hub-context", { version: 1, updatedAt: 3, worktree }), workflow(), receipt()], attempt);
-  assert.throws(() => clear(marker), /Rules/);
-  assert.throws(() => clear({ ...marker, revision: 4, recordId: "wrong" }), /Rules/);
+  assert.throws(() => clear(marker), /workflow package/);
+  assert.throws(() => clear({ ...marker, revision: 4, recordId: "wrong" }), /workflow package/);
   clear({ ...marker, revision: 4 });
+  // Only the package that wrote the worktree note may clear it.
+  assert.throws(() => clear({ ...marker, revision: 4, producer: "other" }), /workflow package/);
+  const others = [entry("pi-agent-hub-context", { version: 1, updatedAt: 2, worktree: { ...marker, producer: "other" } })];
+  const reset = (producer: string) => verifyDetachedReset(others, [entry("pi-agent-hub-context", { version: 1, updatedAt: 3, worktree: { ...marker, revision: 4, producer } }), workflow(), receipt()], attempt);
+  reset("other");
+  assert.throws(() => reset("rules"), /workflow package/);
 });
 
 test("reset readiness requires a matching receipt after both cleared producer snapshots", () => {

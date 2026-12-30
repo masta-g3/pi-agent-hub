@@ -304,7 +304,7 @@ const onlyKeys = (body: Record<string, unknown>, keys: readonly string[]) => Obj
 /** The engine's reason in fixed words: its own can name files. `stale`: this selection can never be sent. */
 function forkRefusal(reason: string): { error: string; stale?: true } {
   if (reason === SESSION_CHANGED || forkPromptChanged(reason)) return { error: "Conversation changed; choose the message again", stale: true };
-  // Both tell the reader what to update; the second is the Rules reset (src/extension/fork-compact.ts).
+  // Both tell the reader what to update; the second is the workflow package's reset (src/extension/fork-compact.ts).
   if (reason === FORK_VERSION_ERROR || reason.startsWith("Cannot confirm an unlinked copy.")) return { error: boundedText(reason, 240)! };
   if (/history is not saved yet$/u.test(reason)) return { error: "Pi has not saved this conversation yet" };
   if (reason === "Another fork is being prepared") return { error: "Another edit is being prepared; try again" };

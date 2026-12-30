@@ -476,10 +476,11 @@ test("a Rules orchestration run yields its ticket ids, positioned or not", () =>
   assert.equal(parseEntryOrchestration(ORCHESTRATION_EPIC_ENTRY)?.ticketIds[0], "sfcity-010");
   assert.deepEqual(parseEntryOrchestration(ORCHESTRATION_TICKET_ENTRY), { ticketIds: ["web-002"] });
   assert.deepEqual(parseEntryOrchestration(ORCHESTRATION_PLANNING_ENTRY), { ticketIds: ["web-002"] });
-  assert.deepEqual(parseEntryOrchestration({ orchestration: { tickets: [{ id: " Web-002 ", state: "queued", extra: 1 }] } }), { ticketIds: ["web-002"] });
+  assert.deepEqual(parseEntryOrchestration({ orchestration: { tickets: [{ id: " Web-002 ", state: "queued", extra: 1 }] } }), { ticketIds: ["Web-002"] });
+  assert.deepEqual(parseEntryOrchestration({ orchestration: { tickets: [{ id: "#42" }, { id: "ENG-1234" }, { id: "Fix login" }] } }), { ticketIds: ["#42", "ENG-1234", "Fix login"] });
   const id = (index: number) => `x-${String(index).padStart(3, "0")}`;
   for (const orchestration of [undefined, {}, { tickets: [] }, { tickets: "x-001" }, { tickets: [{ id: "x-001" }, { id: "x-001" }] },
-    { tickets: [{ id: "x-001" }, { id: "nope" }] }, { tickets: [{ id: 7 }] }, { tickets: [{ id: `${"a".repeat(77)}-001` }] },
+    { tickets: [{ id: "x-001" }, { id: "X-001" }] }, { tickets: [{ id: "x-001" }, { id: " " }] }, { tickets: [{ id: 7 }] }, { tickets: [{ id: `${"a".repeat(77)}-001` }] },
     { tickets: Array.from({ length: 25 }, (_, index) => ({ id: id(index) })) }]) {
     assert.equal(parseEntryOrchestration({ orchestration }), undefined, JSON.stringify(orchestration)?.slice(0, 60));
   }
@@ -495,7 +496,7 @@ test("heartbeat orchestration is validated apart from the workflow and lens", ()
   for (const goal of [undefined, 7, " ", "x".repeat(121)]) {
     assert.deepEqual(beat({ ticketIds: ["web-002"], goal }).orchestration, { ticketIds: ["web-002"] });
   }
-  for (const bad of [{ ticketIds: [] }, { ticketIds: ["web-002", "web-002"] }, { ticketIds: ["bad"] }, { tickets: [{ id: "web-002" }] }, "web-002"]) {
+  for (const bad of [{ ticketIds: [] }, { ticketIds: ["web-002", "web-002"] }, { ticketIds: ["web-002", ""] }, { tickets: [{ id: "web-002" }] }, "web-002"]) {
     const parsed = beat(bad);
     assert.equal(parsed.orchestration, undefined, JSON.stringify(bad));
     assert.deepEqual(parsed.lens, lens);

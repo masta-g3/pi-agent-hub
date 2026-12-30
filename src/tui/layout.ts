@@ -2893,7 +2893,7 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
     activity: session.activity,
     ...(session.waiting ? { waiting: session.waiting } : {}),
     stepper: Boolean(stepper),
-    doing: rowDoing(session, Boolean(session.orchestrator)),
+    doing: rowDoing(session),
     child: session.boardExpanded ? undefined : session.runningSubagent,
     runGoal: session.runGoal,
     // As the web's `sessionCopy()`: a run never borrows its last planning ticket's words.

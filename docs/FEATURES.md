@@ -485,7 +485,7 @@ You can also ask the agent, such as "merged, clean up and archive". It can archi
 
 `f` copies the conversation into a new session. The copy keeps the linked ticket.
 
-`F` copies it, unlinks the ticket and workflow, and compacts the copy. The new session shows **Compacting…** and takes no replies until that ends. If the conversation has a ticket or workflow, Rules must be loaded. If the compaction fails, the new session stays and shows the reason.
+`F` copies it, unlinks the ticket and workflow, and compacts the copy. The new session shows **Compacting…** and takes no replies until that ends. If the conversation has a ticket or workflow, the package that added it must be loaded. If the compaction fails, the new session stays and shows the reason.
 
 Neither one changes the original conversation or your files. Sessions in a Hub worktree cannot be forked.
 

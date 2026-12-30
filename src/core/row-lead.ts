@@ -172,12 +172,8 @@ export function helperSplit(id: string, descendants: readonly Pick<RuntimeSessio
 }
 /** A session that declared a ticket run. */
 export const orchestrates = (session: Pick<RuntimeSession, "orchestration">): boolean => Boolean(session.orchestration?.ticketIds.length);
-/** The lens DOING for a list row. An orchestrator inside its own plan step only plans, whatever that step's lens says (Rules before December 2026). */
-export function rowDoing(session: { workflow?: WorkflowRuntimeSnapshot; lens?: WorkflowLens }, orchestrator: boolean): string | undefined {
-  const { workflow } = session;
-  if (orchestrator && workflow && !workflow.currentStepComplete && workflow.steps[workflow.activeIndex]?.id === "plan-md") return "Planning";
-  return (workflow?.lens ?? session.lens)?.doing;
-}
+/** The lens DOING for a list row. */
+export const rowDoing = ({ workflow, lens }: { workflow?: WorkflowRuntimeSnapshot; lens?: WorkflowLens }): string | undefined => (workflow?.lens ?? lens)?.doing;
 /** An orchestrator's committed tickets, also from Rules that sent only the tally; one ticket has no count. */
 export function runTally(session: RuntimeSession): WorkflowLensCount | undefined {
   const lens = orchestrates(session) ? session.workflow?.lens ?? session.lens : undefined;

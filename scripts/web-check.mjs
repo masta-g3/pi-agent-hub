@@ -13189,9 +13189,9 @@ check("a declared run reads ORCH while its agent plans the next ticket or runs a
   const runner = session("r1", { kind: "subagent", parentId: "o", status: "running", agentName: "ticket-runner", piSessionId: undefined, interaction: undefined });
   const activity = { current: { tool: "read", detail: "plan.md", at: Date.now() } };
   const executing = { ...planning.workflow, activeIndex: 1 };
-  // An older Rules sends the parent's own planning step: its nodes and words never reach the row.
-  const stages = { doing: "Writing plan", stages: [{ label: "Types", state: "active" }] };
-  for (const [over, words] of [[{ status: "idle" }, "ORCHWaiting for ticket-runner"], [{ status: "running", activity }, "ORCHPlanning"], [{ status: "running", workflow: { ...planning.workflow, lens: stages } }, "ORCHPlanning"],
+  // The run says what it does; its nodes never reach the row.
+  const stages = { doing: "Planning", stages: [{ label: "Types", state: "active" }] };
+  for (const [over, words] of [[{ status: "idle" }, "ORCHWaiting for ticket-runner"], [{ status: "running", workflow: { ...planning.workflow, lens: stages } }, "ORCHPlanning"],
     [{ status: "running", workflow: executing, activity }, "ORCHDoing read plan.md"], [{ status: "running", workflow: executing }, "ORCHWorking"]]) {
     reset([session("o", { title: "Reach epic", ...planning, ...over }), ...(words === "ORCHWorking" ? [] : [runner])]);
     await open(page);
@@ -13235,7 +13235,7 @@ check("an orchestrator's row ends with its count, uncut at every width, and its 
 });
 
 check("a run of one ticket shows its list while its agent plans", async (page) => {
-  // An older Rules sends the parent's own plan list: it names no ticket.
+  // The parent's own plan list names no ticket.
   reset([session("o", { title: "Shop ticket", status: "running", orchestration: { ticketIds: ["shop-001"] }, workflow: { steps: STEPS_PEX, activeIndex: 0, updatedAt: 1, lens: { doing: "Writing plan", list: { label: "DRAFT", items: [{ state: "done", text: "plan written" }], before: 0, after: 0 } } } })]);
   await open(page, "/#/preview/o");
   await factOf(page, "Now").getByText(/^Step 1 of /u).waitFor();

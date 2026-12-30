@@ -108,7 +108,7 @@ test(`Pi ${sdk.VERSION}: detached file preserves exactly the native prefix or re
     timestamp: new Date().toISOString(), fromId: "missing", summary: "Not on this branch" }], []), /Incomplete/);
   source.appendCustomEntry("workflow-runtime", { ticketId: "ticket-042", orchestration: {} });
   const tracked = source.getBranch();
-  await assert.rejects(stageHistoricalFork(sdk, source, dir, tracked, []), /Rules/);
+  await assert.rejects(stageHistoricalFork(sdk, source, dir, tracked, []), /workflow package/);
   const clean = await stageHistoricalFork(sdk, source, dir, tracked, [
     { customType: "pi-agent-hub-context", data: { version: 1, updatedAt: 1 } },
     { customType: "workflow-runtime", data: { updatedAt: 1, steps: [{ id: "build", short: "B" }] } },
