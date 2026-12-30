@@ -190,7 +190,11 @@ export interface PiAgentHubContextV1 {
   attention?: SessionAttention;
   progress?: SessionProgress;
   worktree?: WorktreeLifecycleSnapshot;
+  /** What the producer says is left to do after its work, such as a merge; Hub gives the labels no meaning. */
+  remaining?: RemainingItem[];
 }
+
+export interface RemainingItem { label: string; detail?: string }
 
 export interface ManagedWorktree {
   path: string;

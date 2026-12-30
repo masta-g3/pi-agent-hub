@@ -1188,6 +1188,39 @@ check("workspace preview keeps selection across 899/900 but leaves a replaced co
   assert.deepEqual(world.reads, []);
 });
 
+check("what is left to do shows beside the age in the list and on the board, shortens before the project, and lists its details when opened", async (page) => {
+  const left = (...remaining) => ({ context: { version: 1, updatedAt: 10, remaining } });
+  reset([session("a", { title: "Monterrey contacts", group: "plaza", ...left({ label: "Merge", detail: "PR #42" }) }),
+    session("b", { title: "Edit In Place", group: "a-project-with-a-long-name", ...left({ label: "Merge" }, { label: "Clean up" }, { label: "Clean up" }) }),
+    session("c", { title: "Plain" }),
+    session("d", { title: "On the board", group: "plaza", workflow: { ...FLOW(2), currentStepComplete: true }, ...left({ label: "Check", detail: "rules worktree" }) })]);
+  for (const width of [390, 1180]) {
+    await page.setViewportSize({ width, height: 844 });
+    await open(page);
+    const resting = page.getByRole("button", { name: /^Resting/u });
+    if (await resting.getAttribute("aria-expanded") === "false") await resting.click();
+    await rowOf(page, "Monterrey contacts").locator(".left").waitFor();
+    assert.equal(await rowOf(page, "Monterrey contacts").locator(".left").innerText(), "Merge", `${width}`);
+    assert.equal(await rowOf(page, "Edit In Place").locator(".left").innerText(), "Merge +2", `${width}`);
+    assert.equal(await rowOf(page, "Plain").locator(".left").count(), 0);
+    assert.equal(await rowOf(page, "On the board").locator(".head > .step").count(), 0, "a finished step gives its place");
+    assert.equal(await page.locator(".tier-head", { hasText: "For you" }).count(), 0, "it asks for nothing");
+    if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `left-${width}.png`) });
+  }
+  // A row too narrow for both keeps the project.
+  await page.setViewportSize({ width: 200, height: 844 });
+  await rowOf(page, "Edit In Place").locator(".left").waitFor({ state: "hidden" });
+  assert.ok(await rowOf(page, "Edit In Place").locator(".project").evaluate((el) => el.clientWidth) > 80);
+  await page.setViewportSize({ width: 1180, height: 844 });
+  await open(page, "/#/preview/a");
+  await factOf(page, "Left to do").getByText("Merge · PR #42").waitFor();
+  assert.ok(await page.locator(".preview-facts .card-label", { hasText: "Left to do" }).evaluate((el) => el.scrollWidth <= el.clientWidth), "the label is whole");
+  if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, "left-preview.png") });
+  await open(page, "/#/board");
+  await page.locator(".board .left", { hasText: "Check" }).first().waitFor();
+  if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, "left-board.png") });
+});
+
 check("workspace preview shows last resting outcome and recorded closure without reviving actions", async (page) => {
   reset([session("r", { dismissedRequestId: "old", ...attention("ready", "old", "Earlier handoff") }),
     session("b", { bucket: "archived", bucketChangedAt: 5, closure: "abandoned" })]);

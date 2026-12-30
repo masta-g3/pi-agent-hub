@@ -355,11 +355,15 @@ kbd {
 .title-line { margin-top: 2px; }
 .head .group { flex: 0 0 auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: var(--t-sm); }
 .head .fill { flex: 1 1 0; min-width: 0; }
-.head > .live, .head > .request, .head > .step, .head > .age { flex: none; font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
+.head > .live, .head > .request, .head > .step, .head > .left, .head > .age { flex: none; font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
 .head > .live { color: var(--success); }
 .head > .request { color: var(--warning); }
 .head > .child-asks { flex: none; color: var(--muted); font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
 .head > .step, .head > .age { color: var(--muted); }
+/* What is left to do: a fact in the row's own ink, never a request's tone. */
+.head > .left { color: var(--text); }
+.left-short, .head.short-left .left-whole { display: none; }
+.head.short-left .left-short { display: inline; }
 .head > .age { min-width: 3ch; text-align: right; }
 /* The live mode names the step in accent, as on the dashboard's roster. */
 .head > .step.mode, .micro .step.mode, .ro-step .mode { color: var(--accent); }
@@ -372,7 +376,7 @@ kbd {
 :is(.head, .card-title) > .new { flex: none; color: var(--accent); font-size: var(--t-xs); font-weight: 600; }
 .head > .fit-probe { flex: none; position: absolute; visibility: hidden; }
 /* Set by `fitRows()` in web/app.js as the title measures, in order: the step, the group, the age, then `new`. */
-.head.drop-step > .step, .head.drop-group > .group, .head.drop-age > .age, .head.drop-new > .new { display: none; }
+.head.drop-step > .step, .head.drop-group > .group, .head.drop-age > .age, .head.drop-left > .left, .head.drop-new > .new { display: none; }
 /* Once the last optional fact has gone, wrap child counts before eating into the title at large text sizes. */
 .list .head.drop-new { flex-wrap: wrap; }
 .list .head.drop-new > .title { flex: 1 1 12ch; }
@@ -1234,7 +1238,8 @@ body.split .back.up, body.split .back.to-board { display: inline-flex; }
 .card-field { display: grid; grid-template-columns: var(--label-col) 1fr; column-gap: var(--s2); align-items: baseline; font-size: var(--small); }
 .card-label { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A key's label is a control's name: its field widens the label column instead of clipping it. */
-.card-field:has(> .sub-key) { grid-template-columns: minmax(var(--label-col), max-content) 1fr; align-items: center; }
+.card-field:has(> .sub-key), .card-field:has(> .whole) { grid-template-columns: minmax(var(--label-col), max-content) 1fr; }
+.card-field:has(> .sub-key) { align-items: center; }
 .card-field > .sub-key { overflow: visible; }
 .card-value { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .card-value strong { font-size: var(--t-md); font-weight: 600; }

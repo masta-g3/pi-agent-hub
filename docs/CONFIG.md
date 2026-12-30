@@ -478,6 +478,8 @@ Hub retains only this normalized lifecycle snapshot, not the full generic contex
 
 The optional `progress` object requires a nonblank `goal` (the session's intended outcome, up to 80 characters) and a finite `updatedAt`. Hub ignores `done` and `next`. Invalid progress does not hide a ticket or request.
 
+The optional `remaining` list says what is left to do after the work. It holds one to 16 items, each with a `label` of up to 16 characters, such as `Merge`, and an optional `detail` of up to 80. Rows show the labels, counted once one repeats; the card adds the details. Hub gives labels no meaning. A malformed list hides only itself. Publish a snapshot without it to clear it.
+
 Attention can include an optional nonblank `requestId` of at most 64 characters. The producer owns this identity: attention remains visible without it, but only an unseen session/request ID pair is eligible for transient delivery. Unknown fields are ignored. Hub copies the latest valid snapshot into its heartbeat. It does not read producer files or persist context in `registry.json`.
 
 Pi's native session name is the canonical title and is sent separately as `heartbeat.piSessionName`; Hub caches each nonblank heartbeat name. See [Session names](FEATURES.md#session-names) for initial names and ticket ownership. `R` renames an unlinked live session without submitting its editor contents. `N` reads the saved Pi name from `session_info`; it does not generate a new name.

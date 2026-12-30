@@ -1,6 +1,6 @@
 import { isAbsolute } from "node:path";
 import { finiteNumber, isObject, nonnegativeFinite } from "./atomic-json.js";
-import type { PiAgentHubContextV1, SessionAttention, SessionProgress, WorktreeLifecycleRepository, WorktreeLifecycleSnapshot } from "./types.js";
+import type { PiAgentHubContextV1, SessionAttention, SessionProgress, RemainingItem, WorktreeLifecycleRepository, WorktreeLifecycleSnapshot } from "./types.js";
 
 const TICKET_ID_MAX = 80;
 const SUBTITLE_MAX = 64;
@@ -12,6 +12,9 @@ const RECOMMENDATION_MAX = 150;
 const REPLY_MAX = 150;
 const ARTIFACT_MAX = 1024;
 const GOAL_MAX = 80;
+const REMAINING_MAX = 16;
+const REMAINING_LABEL_MAX = 16;
+const REMAINING_DETAIL_MAX = 80;
 const WORKTREE_ID_MAX = 128;
 const WORKTREE_PRODUCER_MAX = 80;
 const WORKTREE_PATH_MAX = 1024;
@@ -29,6 +32,7 @@ export function parseSessionContext(value: unknown): PiAgentHubContextV1 | undef
   // not hide otherwise valid ticket, attention, or liveness metadata.
   const worktree = parseWorktreeLifecycle(value.worktree);
   const progress = parseProgress(value.progress);
+  const remaining = parseRemaining(value.remaining);
   return {
     version: 1,
     updatedAt: value.updatedAt,
@@ -36,6 +40,7 @@ export function parseSessionContext(value: unknown): PiAgentHubContextV1 | undef
     ...(attention ? { attention } : {}),
     ...(progress ? { progress } : {}),
     ...(worktree ? { worktree } : {}),
+    ...(remaining ? { remaining } : {}),
   };
 }
 
@@ -112,6 +117,19 @@ function parseProgress(value: unknown): SessionProgress | undefined {
   if (!isObject(value) || !finiteNumber(value.updatedAt)) return undefined;
   const goal = boundedText(value.goal, GOAL_MAX);
   return goal ? { goal, updatedAt: value.updatedAt } : undefined;
+}
+
+/** All or nothing: a partial list would say that less is left than there is. */
+function parseRemaining(value: unknown): RemainingItem[] | undefined {
+  if (!Array.isArray(value) || value.length < 1 || value.length > REMAINING_MAX) return undefined;
+  const items: RemainingItem[] = [];
+  for (const item of value) {
+    const label = isObject(item) ? boundedText(item.label, REMAINING_LABEL_MAX) : undefined;
+    const detail = isObject(item) ? optionalText(item.detail, REMAINING_DETAIL_MAX) : null;
+    if (!label || detail === null) return undefined;
+    items.push({ label, ...(detail ? { detail } : {}) });
+  }
+  return items;
 }
 
 // Paths keep internal whitespace; terminal controls are rejected before display or copy.

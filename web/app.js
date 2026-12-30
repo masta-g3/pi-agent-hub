@@ -1385,9 +1385,9 @@ const worktreeGlyph = (kind) => h("span", { class: `wt-mark${kind === "check" ? 
  * `hidden` counts child requests the reader cannot see: a request on a shown micro row is not counted again.
  */
 function rowFacts(session, withStep = true, hidden = session.hiddenChildRequests, compact = false) {
-  // A stepper line names the step, so the title does not repeat it, and an orchestrator's line stands for its own; a mode it does not name stays, as on the dashboard.
+  // A stepper line names the step, so the title does not repeat it, and an orchestrator's line stands for its own; what is left to do stands for a finished step; a mode it does not name stays, as on the dashboard.
   const closure = withStep && session.closure && CLOSURE_LABELS[session.closure];
-  const step = withStep && !closure && (compact || !(session.stepper || session.orchestrator) || session.mode) && stepWord(session);
+  const step = withStep && !closure && (compact || !(session.stepper || session.orchestrator) || session.mode) && !(session.remaining && session.stepDone) && stepWord(session);
   // The state word says what the row is about; the dot says only that the agent works; the envelope, as on a folded heading, that a turn waits unread. A
   // request is always unread, and its word already says so. A board card's glyph says it instead.
   const dot = !withStep ? undefined : isLive(session) ? ["live", session.wait?.word ?? "Working"] : session.unread && !session.attention ? ["unread", "Unread"] : undefined;
@@ -1396,6 +1396,7 @@ function rowFacts(session, withStep = true, hidden = session.hiddenChildRequests
     // A request's own word takes priority over the hidden child count.
     hidden > 0 ? h("span", { class: session.attention ? "child-asks" : "request", title: `${plural(hidden, "subagent request")}` }, `?${hidden}`, h("span", { class: "child-word" }, " subagent")) : undefined,
     closure ? h("span", { class: "step" }, closure) : step && h("span", { class: `step${session.mode ? " mode" : ""}` }, step),
+    session.remaining && h("span", { class: "left", title: `Left to do: ${session.remaining.text}` }, h("span", { class: "left-whole" }, session.remaining.text), h("span", { class: "left-short", "aria-hidden": "true" }, session.remaining.short)),
     dot && h("span", { class: `state-dot ${dot[0]}`, role: "img", "aria-label": dot[1], title: dot[1] }, dot[0] === "unread" && nerd.waiting),
     // A deferred request's wake time takes the age's place, as on the dashboard.
     session.snooze?.deferred ? h("span", { class: "age later" }, `Later ${laterTime(session.snooze.until)}`) : session.age && h("span", { class: "age" }, session.age),
@@ -1710,7 +1711,7 @@ function rowParts(session, board, tier, preview = false) {
 }
 
 /**
- * The first line gives way as the list narrows. A project on its own line sheds the step before it is cut, then the age
+ * The first line gives way as the list narrows. A project on its own line sheds the step and shortens what is left to do before it is cut, then the age and that label go
  * to keep twelve characters. Beside a title (a request, a row without a project) the title is cut first: the step, the
  * group, the age, then `new` go until it keeps twelve characters (or all of a shorter one). `only` limits the fit to
  * those rows, as after a patch.
@@ -1734,12 +1735,12 @@ function fitRows(root, only) {
   const roomy = (el, width = widths.values().next().value) => el.clientWidth + 0.5 >= Math.min(el.scrollWidth, width);
   // Reads and writes are batched across rows for each step: one layout per step, not one per row.
   // `new` goes last, as the dashboard keeps it past the title's truncation.
-  const drops = ["drop-step", "drop-group", "drop-age", "drop-new"];
+  const drops = ["drop-step", "short-left", "drop-group", "drop-age", "drop-left", "drop-new"];
   for (const head of heads) head.classList.remove(...drops);
   let crowded = heads;
   for (const drop of drops) {
     // A project alone on its line is worth more than the step.
-    crowded = crowded.filter((head) => !roomy(lead(head), drop === "drop-step" && lead(head).matches(".project") ? Infinity : widths.get(kindOf(head))));
+    crowded = crowded.filter((head) => !roomy(lead(head), (drop === "drop-step" || drop === "short-left") && lead(head).matches(".project") ? Infinity : widths.get(kindOf(head))));
     if (!crowded.length) break;
     for (const head of crowded) head.classList.add(drop);
   }
@@ -6021,6 +6022,8 @@ function helpersField(card, showSubs) {
     : cardField("Subagents", h("span", {}, value), split);
 }
 
+/** What the producer says is left to do, one line each. */
+const remainingField = (items) => h("div", { class: "card-field" }, h("span", { class: "card-label whole" }, "Left to do"), h("div", { class: "card-value" }, items.map((item) => h("div", {}, [item.label, item.detail].filter(Boolean).join(" · ")))));
 const stepperField = (stepper) => h("div", { class: "card-field" }, h("span", { class: "card-label step-name" }, stepper.label), h("div", { class: "card-value" }, stepperNodes(stepper, "full wrap")));
 const lifecycleText = (live, card) => card.section === "archived" ? `Archived${live.closure ? ` · ${CLOSURE_LABELS[live.closure]}` : ""}` : card.section === "backlog" ? "Backlog" : undefined;
 
@@ -6032,6 +6035,7 @@ function cardBody(live, card, memo, showSubs, { request, between }) {
   const field = cardField;
   const fields = [];
   if (card.goal) fields.push(field("Goal", card.goal));
+  if (card.remaining) fields.push(remainingField(card.remaining));
   if (card.stepper) fields.push(stepperField(card.stepper));
   if (card.doing) fields.push(field("Doing", h("strong", {}, card.doing)));
   // The live call shows beside DOING, as on the dashboard card: the label can stay the same for a whole step.
@@ -7671,9 +7675,10 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
       h("span", { class: "glyph request", "aria-hidden": "true" }, KIND_GLYPHS[child.attention]),
       h("span", { class: "one-line" }, h("strong", {}, `${childLabel(child)} ${CHILD_ASKS[child.attention]}`), child.asks && `: ${child.asks}`), h("span", { class: "child-open" }, "Open", icon("right")))))))];
   const leads = question || copy || fault;
-  const facts = (ordinary ? timeline() : question ? [runFact, waiting.part] : session.status === "error" ? [runFact] : copy ? [
+  const leftPart = ["remaining", JSON.stringify(card?.remaining), card?.remaining && (() => remainingField(card.remaining))];
+  const facts = [leftPart, ...(ordinary ? timeline() : question ? [runFact, waiting.part] : session.status === "error" ? [runFact] : copy ? [
     goalFact, you, runFact, waiting.part,
-  ] : [...(headline ? [goalFact] : []), ...work(), you, runFact, waiting.part]).filter(([, , build]) => build);
+  ] : [...(headline ? [goalFact] : []), ...work(), you, runFact, waiting.part])].filter(([, , build]) => build);
 
   // Folds: their keys on one line, what they hold under it. A fold and its key keep their nodes while their contents refresh.
   const folded = showMessage && (question || copy);

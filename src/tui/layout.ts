@@ -6,7 +6,7 @@ import { hyperlink, sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAn
 import { plainTerminalText } from "../core/terminal-text.js";
 import { turnEndLine, turnEndWords } from "../core/turn.js";
 import { RUN_STEP_MAX } from "../core/heartbeat.js";
-import { evidenceAction, isCompacting, lastEventAt, leadNamesRun, outcomeHeadline, rowDoing, rowLead, sameName, waitedFor, waitingWord, waitWords, type HelperWait } from "../core/row-lead.js";
+import { evidenceAction, isCompacting, lastEventAt, leadNamesRun, outcomeHeadline, remainingWords, rowDoing, rowLead, sameName, waitedFor, waitingWord, waitWords, type HelperWait } from "../core/row-lead.js";
 import { QUEUED_WHEN, queuedLines, queuedRest, repeatsText } from "../core/prompt.js";
 import { activityLabel, fitRun, fitStepper, runParts, workflowStepper, type StepperPart } from "../core/stepper.js";
 import { gaugeOrder, inStepLabel, type RunTicketView, type RunView } from "../core/run-view.js";
@@ -1470,7 +1470,8 @@ function columnIdentity(session: RenderSession, glyph: string, width: number, st
   const running = session.runningSubagentCount ? styles.live(`${glyphs.subagents}${session.runningSubagentCount}`) : "";
   const tree = [disclosure, running, failedChildren(session, styles)].filter(Boolean).join(" ");
   const age = rowAge(session) ? styles.muted(rowAge(session)!) : "";
-  const tails = [[child, tree, age], [child, tree], [childShort, tree, age], [childShort, tree]].map((parts) => parts.filter(Boolean).join(" "));
+  const left = remainingTails(session, styles);
+  const tails = [...left.flatMap((words) => [[childShort, tree, words, age], [childShort, tree, words]]), [child, tree, age], [child, tree], [childShort, tree, age], [childShort, tree]].map((parts) => parts.filter(Boolean).join(" "));
   const lead = `${glyph ? `${glyph} ` : ""}${pinGlyph(session, styles)}`;
   const room = (tail: string) => width - displayWidth(lead) - (tail ? displayWidth(tail) + 1 : 0);
   const tail = tails.find((candidate) => room(candidate) >= displayWidth(session.group)) ?? tails.at(-1)!;
@@ -2209,6 +2210,12 @@ function rowAge(session: RenderSession): string | undefined {
   return session.displayStatus === "running" && session.activityAge === "now" ? undefined : session.activityAge;
 }
 
+/** What is left to do, whole then short, as a row's right side takes it: quieter than a request, stronger than the age. */
+function remainingTails(session: RenderSession, styles: LayoutStyles): string[] {
+  const items = session.kind === "subagent" || session.section === "archived" ? undefined : session.context?.remaining;
+  return items ? [...new Set([remainingWords(items), remainingWords(items, true)])].map((words) => styles.text(inGlyphs(plainAttentionText(words)))) : [];
+}
+
 function pinGlyph(session: RenderSession, styles: LayoutStyles): string {
   if (!session.pinned) return "";
   return `${session.pinFocused ? styles.accent(`${glyphs.pinned}${session.pinSlot}`) : styles.muted(`${glyphs.pin}${session.pinSlot}`)} `;
@@ -2255,7 +2262,7 @@ function rowRightAdornment(session: RenderSession, styles: LayoutStyles, repoMod
   }
   // Only Backlog and Archived parents reach here: Active parents are modules.
   const backlog = styles.muted("backlog");
-  return [join([hidden, backlog]), hidden, backlog].find(fits) ?? "";
+  return [...remainingTails(session, styles).map((left) => join([hidden, left, backlog])), join([hidden, backlog]), hidden, backlog].find(fits) ?? "";
 }
 
 /** The most cells a row's identity asks for before a request or the mode, and before the age. */
@@ -2279,6 +2286,15 @@ function fleetOneLineTail(session: RenderSession, width: number, styles: LayoutS
   const withModel = [hidden, model, signal, age].filter(Boolean).join("  ");
   // The whole project and title must still fit beside the model.
   const modelFits = Boolean(model) && width - displayWidth(withModel) - 1 >= projectWidth + displayWidth(session.title) + (session.unopened ? NEW_BADGE.length : 0);
+  // What is left to do is written short before the title is cut; then it asks for as much room as the mode does, and
+  // never takes the place of a request, a run's exception or the mode.
+  const remaining = remainingTails(session, styles);
+  for (const [index, left] of remaining.entries()) {
+    const whole = index < remaining.length - 1 ? projectWidth + displayWidth(session.title) : 0;
+    const tail = [[hidden, signal, left, age], [hidden, signal, left]].map((parts) => ({ aged: Boolean(age) && parts.includes(age), text: parts.filter(Boolean).join("  ") }))
+      .find(({ aged, text }) => fits(text, aged ? IDENTITY_WHOLE : IDENTITY_MIN) && width - displayWidth(text) - 1 >= whole);
+    if (tail) return tail.text;
+  }
   return [...(modelFits ? [[hidden, model, signal, age]] : []),
     [hidden, signal, age], [hidden, signal], [hidden, age], [hidden], [signal], [age]]
     // A hidden request alone asks for the least: it says which row owns it.
@@ -3120,6 +3136,12 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   const stepper = options.replying ? [] : runCard ? runCard.position : positioned ? [{ line: stepperLine(session, width, styles, "full"), priority: 1 }] : runFieldLines(session, width, styles);
   // A run has no rail to move: its card keeps WHERE first.
   const railLast = compact && positioned;
+  // What is left to do comes before the finished work it follows.
+  const remaining = options.replying || session.kind === "subagent" ? undefined : session.context?.remaining;
+  if (remaining) {
+    lines.push(...fieldLines("LEFT", styles.muted, remaining.map((item) => styles.text(truncate(plainAttentionText([item.label, item.detail].filter(Boolean).join(` ${glyphs.pendingStep} `)), valueWidth))), [1]));
+    group();
+  }
   if (where && !railLast) lines.push({ line: where, priority: 3 });
   const from = options.replying ? [] : forkedFromLine(session, width, styles);
   const fromLast = railLast || Boolean(runCard);
@@ -3259,8 +3281,10 @@ function renderSessionRow(session: RenderSession, width: number, styles: LayoutS
       const hidden = session.hiddenChildRequestCount ? styles.warning(`?${session.hiddenChildRequestCount}`) : "";
       const headline = plainAttentionText(outcomeHeadline(session.attention));
       const mode = activeWorkflowMode(session);
-      const tail = [hidden, mode && styles.accent(mode.short)].filter(Boolean).join("  ");
-      const right = available >= displayWidth(headline + tail) + 5 ? tail : hidden;
+      const [remaining, remainingShort] = remainingTails(session, styles);
+      const tails = [[hidden, mode && styles.accent(mode.short), remaining], [hidden, remaining], [hidden, remainingShort]].map((parts) => parts.filter(Boolean).join("  "));
+      // The mode asks for the whole headline; what is left to do, for a readable one.
+      const right = tails.find((tail, index) => tail && available >= (index || !mode ? Math.min(IDENTITY_WHOLE, displayWidth(headline)) : displayWidth(headline)) + displayWidth(tail) + (remaining ? 1 : 5)) ?? hidden;
       const room = available - (right ? displayWidth(right) + 1 : 0);
       const badge = newBadge(session, room, styles);
       const left = `${prefix}${styles.strong(truncate(headline, room - displayWidth(badge)))}${worktree}${markers}${badge}`;

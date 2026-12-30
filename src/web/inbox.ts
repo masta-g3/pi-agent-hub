@@ -7,7 +7,7 @@ import { listedParent } from "../core/session-tree.js";
 import { artifactText } from "../core/session-context.js";
 import { plainTerminalText } from "../core/terminal-text.js";
 import type { HelperEnd, HelperEnding, RuntimeSession, SessionAction, SessionAttentionKind, SessionSpend, SessionCompaction, SessionClosure, SessionStatus, WorkflowLensCount, WorkflowLensState } from "../core/types.js";
-import { evidenceAction, foldedWord, foldsAway, handoffEvidence, declaredRun, helperLead, helperSplit, isCompacting, leadNamesRun, longCall, orchestrates, outcomeHeadline, rowDoing, rowLead, runCount, sameName, waitedFor, waitingForHelpers, waitingWord, waitWords, type HandoffEvidence, type HelperWait, type RowLead, type RowLeadFacts } from "../core/row-lead.js";
+import { evidenceAction, foldedWord, foldsAway, handoffEvidence, declaredRun, helperLead, helperSplit, isCompacting, leadNamesRun, longCall, orchestrates, outcomeHeadline, remainingWords, rowDoing, rowLead, runCount, sameName, waitedFor, waitingForHelpers, waitingWord, waitWords, type HandoffEvidence, type HelperWait, type RowLead, type RowLeadFacts } from "../core/row-lead.js";
 import { activityLabel, fitRun, fitStepper, runParts, workflowStepper, type StepperPart } from "../core/stepper.js";
 import { searchableValues } from "../core/dashboard-filter.js";
 // The page draws the Nerd Font set from its bundled font, whatever glyph mode the dashboard runs in.
@@ -125,6 +125,8 @@ export interface InboxSession {
   contextUse?: { tokens?: number; window: number; percent?: number; afterCompaction?: true };
   /** The repository the dashboard groups this owner under: a short hash of its path as `key`, never the path. `same`: its name only repeats the group. */
   repo?: { key: string; label: string; same?: true };
+  /** What is left to do after the work, as the dashboard's row says it, and shorter for a crowded one; never on an archived row. */
+  remaining?: { text: string; short: string };
   /** The dashboard's title markers: the worktree's state (`⎇`, `⇡` awaiting merge, `⚠` check), an orchestrator's `⊛`, `⧉N` repositories (only above one), and `new`. */
   worktree?: WorktreeKind;
   orchestrator?: true;
@@ -200,6 +202,8 @@ export interface InboxCard {
   stepper?: InboxStepper;
   /** The active node's own count. `all` adds up every phase, only when each sends its count. A gate counts something else, so it has no `phase`. */
   nodeCount?: { text: string; phase?: true; all?: WorkflowLensCount };
+  /** What is left to do, one item each with its detail. */
+  remaining?: { label: string; detail?: string }[];
   /** A lens without a stepper keeps its stages, pass and summary on WHERE. */
   stages?: { label: string; state: "done" | "active" | "pending" }[];
   pass?: number;
@@ -714,6 +718,7 @@ function inboxCard(row: RuntimeSession, descendants: readonly RuntimeSession[], 
     log: (row.activity?.recent ?? []).map((item) => ({ text: action(item.tool, item.detail), at: item.at })),
     subagents: capped(children, CARD_SUBAGENTS, withAncestors(children.filter(running), children)).map((child) => inboxChildRow(child, row, now)),
     ...optional("helperSplit", helperSplit(row.id, descendants), 60),
+    ...(row.kind !== "subagent" && row.context?.remaining ? { remaining: row.context.remaining.map((item) => ({ label: plainTerminalText(item.label), ...(item.detail ? { detail: plainTerminalText(item.detail) } : {}) })) } : {}),
     ...(row.model ? { modelTag: text(modelTag(row.model), 40) } : {}),
     ...optional("thinking", row.model?.thinking, CARD_CHARS),
     repo: basename(primaryWorktree(row)?.repoRoot ?? row.cwd),
@@ -819,6 +824,9 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
       ...row.contextUsage, ...(row.contextUsage.tokens === undefined ? {} : { percent: contextPercent(row.contextUsage) }),
     } } : {}),
     ...(repo ? { repo } : {}),
+    ...(row.kind !== "subagent" && lifecycle.section !== "archived" && row.context?.remaining ? { remaining: {
+      text: plainTerminalText(remainingWords(row.context.remaining)), short: plainTerminalText(remainingWords(row.context.remaining, true)),
+    } } : {}),
     ...(row.kind !== "subagent" && worktreeKind(row) ? { worktree: worktreeKind(row) } : {}),
     ...(ticketCount ? { orchestrator: true as const, ticketCount } : {}),
     ...(row.kind !== "subagent" ? repoCountOf(row) : {}),

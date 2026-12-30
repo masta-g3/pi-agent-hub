@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { callWords, readsAtAGlance } from "./tool-action.js";
-import type { RuntimeSession, SessionAction, SessionActivity, SessionAttention, TurnEnd, WorkflowLens, WorkflowLensCount, WorkflowRuntimeSnapshot } from "./types.js";
+import type { RemainingItem, RuntimeSession, SessionAction, SessionActivity, SessionAttention, TurnEnd, WorkflowLens, WorkflowLensCount, WorkflowRuntimeSnapshot } from "./types.js";
 import { turnEndOf } from "./turn.js";
 import { runningQuestion, visibleAttention } from "./unread.js";
 
@@ -89,6 +89,18 @@ function fileTail(artifact: string): string | undefined {
   if (!tail || tail === "." || tail === "..") return undefined;
   const pathLike = artifact.includes("/") || /^\.?[^.\s]+\.[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(tail);
   return pathLike ? artifact.split("/").slice(-2).join("/") : undefined;
+}
+
+/**
+ * What is left to do, as a list row says it: `Merge`, or with counts once a label repeats, `Merge 1 · Clean up 2`.
+ * `short` keeps the first label and how many more. Never attention: it changes no tier, order or notification.
+ */
+export function remainingWords(items: readonly RemainingItem[] | undefined, short = false): string {
+  if (!items?.length) return "";
+  if (short) return items.length > 1 ? `${items[0]!.label} +${items.length - 1}` : items[0]!.label;
+  const labels = [...new Set(items.map((item) => item.label))];
+  const counted = labels.length < items.length;
+  return labels.map((label) => counted ? `${label} ${items.filter((item) => item.label === label).length}` : label).join(" · ");
 }
 
 export const isCompacting = (activity: SessionActivity | undefined): boolean => activity?.compaction?.phase === "running";
