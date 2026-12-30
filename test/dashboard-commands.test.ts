@@ -392,6 +392,7 @@ test("evidence is one exact-token catalog action with a kind-specific label", ()
 
   for (const [artifact, kind, label] of [
     ["config/models.py", "file", "Review diff"],
+    ["plans/plan.md", "file", "Open file"],
     ["https://www.mg3.dev/records", "site", "Open www.mg3.dev"],
     ["https://github.com/masta-g3/pi-agent-hub/pull/42", "site", "View PR #42"],
   ] as const) {

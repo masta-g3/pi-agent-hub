@@ -1293,8 +1293,11 @@ test("diff reads only the bound working file against HEAD, without a bridge, mut
     assert.equal(late.status, 409);
     assert.doesNotMatch(await late.text(), /staged|unrelated/u);
     assert.equal((await h.post(path, { token })).status, 409);
-    h.sessions = [handoff("not-tracked.md", { cwd })];
-    const missing = await h.post(path, { token: await evidenceToken(h, "Review diff") });
+    await writeFile(join(cwd, "plan.md"), "# Plan\n");
+    h.sessions = [handoff("plan.md", { cwd })];
+    assert.deepEqual(await (await h.post(path, { token: await evidenceToken(h, "Open file") })).json(), { text: "# Plan\n", added: true });
+    h.sessions = [handoff("missing.md", { cwd })];
+    const missing = await h.post(path, { token: await evidenceToken(h, "Open file") });
     assert.equal(missing.status, 409);
     assert.ok((await missing.json() as { error: string }).error);
     assert.deepEqual(h.calls, []);

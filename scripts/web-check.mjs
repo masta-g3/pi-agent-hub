@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, fork } from "node:child_process";
 import { createECDH, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createConnection, createServer } from "node:net";
 import { availableParallelism, homedir, tmpdir } from "node:os";
@@ -1315,6 +1315,38 @@ check("handoff evidence: real separate tab from passive split, phone and chat; s
   await open(page);
   await page.locator("#app").getByRole("radio").first().check();
   await assertSoon(async () => assert.deepEqual((await filled(page)).sort(), ["Conversation", "Send answer"], "an enabled answer takes precedence"));
+});
+
+check("handoff evidence: a new plan in a worktree of the session's repository opens as a document, and a file elsewhere says why not", async (page) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "hub-browser-plan-")));
+  try {
+    const cwd = join(root, "repo");
+    const tree = join(root, "tree");
+    mkdirSync(cwd);
+    const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8", env: { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: "1" } });
+    git("init", "-q");
+    git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "initial", "--allow-empty");
+    git("worktree", "add", "-q", "-b", "work", tree);
+    writeFileSync(join(tree, "plan.md"), "# The plan\n\n- [a link](https://example.org)\n- <script>text</script>\n");
+    writeFileSync(join(root, "loose.md"), "loose");
+    for (const [path, size] of [["/", WIDE_1200], ["/#/preview/a", VIEWPORT]]) {
+      const row = handoffSession(join(tree, "plan.md"), { cwd });
+      reset([row]);
+      await page.setViewportSize(size);
+      await open(page, path);
+      await page.getByRole("button", { name: "Open file", exact: true }).click();
+      const file = page.locator(".patch");
+      await file.getByRole("heading", { name: "The plan" }).waitFor();
+      await file.getByText("New file, not committed yet").waitFor();
+      assert.equal(await file.locator("li").count(), 2);
+      assert.equal(await file.locator("a, script").count(), 0, "text from a file has no live link");
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      change(() => { row.context.attention.artifact = join(root, "loose.md"); });
+      await page.locator(".path", { hasText: "loose.md" }).waitFor();
+      await page.getByRole("button", { name: "Open file", exact: true }).click();
+      await page.getByText("This file is outside the session's folders.").waitFor();
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 check("handoff evidence: tracked file review uses collapsible text hunks; late reads never follow a replacement", async (page) => {

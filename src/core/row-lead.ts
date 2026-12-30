@@ -53,9 +53,12 @@ export function handoffEvidence(session: RuntimeSession): HandoffEvidence | unde
   return { kind: site ? "site" : "file", token, label };
 }
 
-/** Evidence by what it opens: a GitHub pull request by its number, another site by its host, a file by its diff. */
+/** A file that is written to be read. */
+export const isDocument = (path: string): boolean => /\.(?:md|markdown)$/iu.test(path);
+
+/** Evidence by what it opens: a GitHub pull request by its number, another site by its host, a file by its diff, a document by its name's kind alone: a new one has no diff. */
 export function evidenceAction(evidence: HandoffEvidence, artifact: string): string {
-  if (evidence.kind === "file") return "Review diff";
+  if (evidence.kind === "file") return isDocument(artifact) ? "Open file" : "Review diff";
   const pull = /^https?:\/\/github\.com\/[^/]+\/[^/]+\/pull\/(\d+)(?:[/?#]|$)/iu.exec(artifact)?.[1];
   return pull ? `View PR #${pull}` : `Open ${evidence.label}`;
 }

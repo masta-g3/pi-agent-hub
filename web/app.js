@@ -2709,21 +2709,26 @@ function shortPath(path) {
 /** How long a patch waits for the list of the other changed files. */
 const LIST_WAIT_MS = 400;
 /** Only the exact artifact can receive a result. A deferred pane can keep a completed patch, never a pending read. */
-async function reviewDiff(id, token, output, row) {
+async function reviewDiff(id, proof, output, row) {
   const loading = h("p", { role: "status" }, "Reading changes…");
   output.hubComplete = false;
   row.querySelector(".other-files")?.remove();
   output.replaceChildren(loading);
   // Read together with the rest of the change, whose key then comes with the patch and moves nothing.
   const list = post(`/api/sessions/${encodeURIComponent(id)}/changes`, {});
-  const { kind, data } = await post(`/api/sessions/${encodeURIComponent(id)}/diff`, { token });
+  const { kind, data } = await post(`/api/sessions/${encodeURIComponent(id)}/diff`, { token: proof.token });
   const early = await Promise.race([list, new Promise((resolve) => setTimeout(resolve, LIST_WAIT_MS))]);
   if (!loading.isConnected) return;
-  if (kind !== "accepted" || typeof data.patch !== "string") {
+  if (kind !== "accepted" || typeof (data.patch ?? data.text) !== "string") {
     output.replaceChildren(h("p", { class: "notice", role: "alert" }, data.error ?? "Changes unavailable. Try again."));
     return;
   }
   output.hubComplete = true;
+  if (data.text !== undefined) {
+    output.replaceChildren(h("p", { role: "status" }, data.added ? "New file, not committed yet" : "No changes since the last commit"),
+      !data.text ? h("p", {}, "Empty file") : proof.document ? h("div", { class: "preview-copy md" }, renderMarkdown(data.text, inert)) : h("pre", {}, data.text));
+    return;
+  }
   output.replaceChildren(h("p", { role: "status" }, "Current working tree vs HEAD"),
     data.patch ? h("pre", {}, data.patch.split(/^@@ /mu, 1)[0]) : h("p", {}, "No changes."), ...hunkNodes(data.patch));
   // The evidence names one file. The rest of the change is a key away, once the list says there is more.
@@ -2764,14 +2769,14 @@ function evidence(id, artifact, proof) {
 /** The key that inspects a handoff's evidence, bound to its token, and where a patch shows. */
 function evidenceKey(id, proof, row, look, label) {
   const site = proof.kind === "site";
-  const output = site ? undefined : h("section", { class: "patch", "aria-label": "File changes" });
+  const output = site ? undefined : h("section", { class: "patch", "aria-label": proof.document ? "File" : "File changes" });
   const button = h("button", { class: `${look} evidence-key`, type: "button", "data-token": proof.token,
-    title: site ? "Open site in a new tab (V)" : "Review diff (V)", onclick: () => {
+    title: site ? "Open site in a new tab (V)" : `${label} (V)`, onclick: () => {
       if (!button.isConnected) return;
       const passive = paneRequest();
       if (passive?.evidence?.token === proof.token) holdPane(passive);
       if (site) window.open(`/api/sessions/${encodeURIComponent(id)}/site?token=${encodeURIComponent(proof.token)}`, "_blank", "noopener,noreferrer");
-      else void reviewDiff(id, proof.token, output, row);
+      else void reviewDiff(id, proof, output, row);
     } }, label);
   return { button, output };
 }
@@ -8369,7 +8374,7 @@ function helpSheet() {
       [["n"], "New session"],
       [["p"], "Reply"],
       [[">"], "Next skill"],
-      [["V"], "Review diff or open site"],
+      [["V"], "Review diff, or open a file or site"],
       [["i"], "Session summary"],
       [["a"], "Mark read"],
       [["A"], "Archive"],

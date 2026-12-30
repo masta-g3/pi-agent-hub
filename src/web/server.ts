@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompress, constants as zlib, createBrotliCompress, createGzip, gzip, type BrotliCompress, type Gzip } from "node:zlib";
 import { listChangedFiles, readChangedFile } from "../app/changed-files.js";
-import { readHandoffDiff } from "../app/handoff-diff.js";
+import { readHandoffDiff, type HandoffFile } from "../app/handoff-diff.js";
 import { helperResultTime, isFinalAnswer, readHelperResult } from "../app/helper-result.js";
 import { isErrno } from "../core/atomic-json.js";
 import { interactionTarget } from "../app/session-interaction.js";
@@ -775,11 +775,11 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     if (action === "diff") {
       if (url.search || Object.keys(body).length !== 1 || typeof body.token !== "string") throw new HttpError(400, "Expected a handoff token only");
       const { token } = boundEvidence(session, "file", body.token);
-      let patch: string;
-      try { patch = await readHandoffDiff(session, token); }
+      let file: HandoffFile;
+      try { file = await readHandoffDiff(session, token); }
       catch (error) { throw new HttpError(409, error instanceof Error ? error.message : "Diff unavailable"); }
       boundEvidence(findSession(session.id), "file", token);
-      return json(res, 200, { patch });
+      return json(res, 200, typeof file === "string" ? { patch: file } : file);
     }
 
     // Read only. Without a token, the list; with one from that list, a file's patch. The page never names a path.

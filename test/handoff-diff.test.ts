@@ -15,9 +15,15 @@ function session(cwd: string, artifact: string): RuntimeSession {
     context: { version: 1, updatedAt: 2, attention: { kind: "ready", requestId: "request", text: "Done", artifact } } });
 }
 
-function review(cwd: string, artifact: string) {
-  const row = session(cwd, artifact);
+function open(cwd: string, artifact: string, more: Partial<RuntimeSession> = {}) {
+  const row = { ...session(cwd, artifact), ...more };
   return readHandoffDiff(row, handoffEvidence(row)!.token);
+}
+
+/** A patch, or a whole file's text. */
+async function review(cwd: string, artifact: string): Promise<string> {
+  const file = await open(cwd, artifact);
+  return typeof file === "string" ? file : file.text;
 }
 
 function fixture(t: TestContext) {
@@ -68,33 +74,29 @@ test("compares raw HEAD with staged plus unstaged bytes from the primary worktre
   assert.match(patch, /--- a\/src\/file.txt\n\+\+\+ b\/src\/file.txt\n@@.*\n-base\n\+staged\n\+working\n/);
   assert.doesNotMatch(patch, /secret|source checkout|hub-review-/);
   assert.equal(await review(tree, "./src/file.txt"), patch);
-  await assert.rejects(review(tree, join(cwd, "src/file.txt")), /unavailable/i);
+  await assert.rejects(review(tree, join(cwd, "src/file.txt")), /outside the session/i, "the main checkout is not a worktree");
 });
 
-test("staged additions use an empty baseline; literal paths and text never become commands or terminal controls", async (t) => {
+test("a staged new file shows its text; literal paths and text never become commands or terminal controls", async (t) => {
   const { cwd, git, write } = fixture(t);
   for (const name of ["-option.txt", "*.txt", ":(glob)*.txt", "file name.txt"]) {
     write(name, "\x1b[31mne\rw\x1b[0m\u202e\r\n");
     git("--literal-pathspecs", "add", "--", name);
-    const patch = await review(cwd, `./${name}`);
-    assert.ok(patch.includes(`+++ b/${name}\n`));
-    assert.match(patch, /\+new\n/);
-    assert.doesNotMatch(patch, /[\x1b\u202e\r]/);
+    assert.deepEqual(await open(cwd, `./${name}`), { text: "new\n", added: true });
   }
 });
 
-test("rejects path escapes, nested repos, missing, untracked, directory, gitlink, symlink hops and non-file modes", async (t) => {
+test("rejects path escapes, nested repos, missing, directory, gitlink, symlink hops and non-file modes", async (t) => {
   const { root, cwd, git, write } = fixture(t);
-  write("untracked.txt", "secret");
   symlinkSync("src/file.txt", join(cwd, "link.txt"));
   git("add", "link.txt");
   rmSync(join(cwd, "link.txt"));
   write("link.txt", "replacement");
-  for (const path of ["src/../other.txt", "../repo/other.txt", ".git/config", "./src", "untracked.txt", "link.txt"]) {
+  for (const path of ["src/../other.txt", "../repo/other.txt", ".git/config", "./src", "link.txt"]) {
     await assert.rejects(review(cwd, path), /^Error: Diff unavailable/i, path);
   }
   rmSync(join(cwd, "other.txt"));
-  await assert.rejects(review(cwd, "other.txt"), /unavailable/i);
+  await assert.rejects(review(cwd, "other.txt"), /no longer exists/i);
   symlinkSync("src/file.txt", join(cwd, "other.txt"));
   await assert.rejects(review(cwd, "other.txt"), /unavailable/i);
   git("init", "-q", "src");
@@ -114,11 +116,11 @@ test("a subdirectory session stays inside its own cwd, never a workspace symlink
   const subdir = join(cwd, "src");
   write("src/file.txt", "changed\n");
   assert.match(await review(subdir, "file.txt"), /\+\+\+ b\/src\/file.txt\n/);
-  await assert.rejects(review(subdir, join(cwd, "other.txt")), /unavailable/i);
+  await assert.rejects(review(subdir, join(cwd, "other.txt")), /outside the session/i);
   const alias = join(root, "workspace-link");
   symlinkSync(cwd, alias);
   await assert.rejects(review(alias, "src/file.txt"), /unavailable/i);
-  await assert.rejects(review(cwd, join(alias, "src/file.txt")), /unavailable/i);
+  await assert.rejects(review(cwd, join(alias, "src/file.txt")), /outside the session/i);
 });
 
 test("rejects an unmerged index and a HEAD symlink replaced with a staged regular file", async (t) => {
@@ -151,10 +153,10 @@ test("bounds both inputs and patch, rejects binary and invalid UTF-8, and remove
   write("large.txt", "small");
   write("binary.txt", "text");
   await assert.rejects(review(cwd, "large.txt"), /too large/i);
-  await assert.rejects(review(cwd, "binary.txt"), /unavailable/i);
+  await assert.rejects(review(cwd, "binary.txt"), /not a text file/i);
   for (const contents of [Buffer.from([0xff]), Buffer.from([0])]) {
     write("other.txt", contents);
-    await assert.rejects(review(cwd, "other.txt"), /unavailable/i);
+    await assert.rejects(review(cwd, "other.txt"), /not a text file/i);
   }
   for (const size of [1024 * 1024 + 1, 256 * 1024]) {
     write("other.txt", "x".repeat(size));
@@ -216,7 +218,7 @@ test("old lines of a secret stay hidden after its file was moved, copied or clea
   git("worktree", "add", "-q", "-b", "work", tree);
   const at = (...args: string[]) => git("-C", tree, ...args);
   const row = (artifact: string) => ({ ...session(tree, artifact), worktrees: [{ path: tree, repoRoot: join(root, "repo"), branch: "work", baseBranch: "main", role: "primary" as const }] });
-  const read = async (artifact: string) => { const shown = row(artifact); return readHandoffDiff(shown, handoffEvidence(shown)!.token); };
+  const read = async (artifact: string) => { const shown = row(artifact); return await readHandoffDiff(shown, handoffEvidence(shown)!.token) as string; };
   // Moved and edited in one commit, then cleaned: neither the old nor the new bytes are the secret's own.
   at("mv", ".env", "config.txt");
   writeFileSync(join(tree, "config.txt"), "KEY=supersecret\nHOST=a\nPORT=1\nUSER=v\n");
@@ -250,4 +252,72 @@ test("a Git folder that belongs to another repository is refused, as Changed fil
   await assert.rejects(review(other, "src/file.txt"), /Its Git folder points elsewhere/);
   write("src/file.txt", "edited\n");
   assert.match(await review(cwd, "src/file.txt"), /-base\n\+edited/);
+});
+
+test("a new file shows its text, a committed document too, and an ignored or secret one is refused with the reason", async (t) => {
+  const { cwd, git, write, commit } = fixture(t);
+  write("plan.md", "# Plan\r\n\x1b[31m- one\u202e\n");
+  assert.deepEqual(await open(cwd, "plan.md"), { text: "# Plan\n- one\n", added: true });
+  write("empty.txt", "");
+  assert.deepEqual(await open(cwd, "empty.txt"), { text: "", added: true });
+  commit();
+  assert.deepEqual(await open(cwd, "plan.md"), { text: "# Plan\n- one\n" });
+  assert.equal(await open(cwd, "other.txt"), "", "an unchanged file that is no document has no changes");
+  write("plan.md", "# Plan\n- two\n");
+  assert.match(await review(cwd, "plan.md"), /\+- two/);
+  write("large.md", "x".repeat(256 * 1024 + 1));
+  await assert.rejects(open(cwd, "large.md"), /too large/i);
+  write(".gitignore", "local.md\n");
+  write("local.md", "private\n");
+  await assert.rejects(open(cwd, "local.md"), /Git ignores this file/);
+  write(".env", "KEY=supersecret\n");
+  await assert.rejects(open(cwd, "./.env"), /Hidden: may hold secrets/);
+  git("add", ".env");
+  write("copy.md", "KEY=supersecret\n");
+  await assert.rejects(open(cwd, "copy.md"), /Hidden: may hold secrets/);
+});
+
+test("a new file opens before the first commit", async (t) => {
+  const { root } = fixture(t);
+  const cwd = join(root, "fresh");
+  mkdirSync(cwd);
+  execFileSync("git", ["init", "-q"], { cwd });
+  writeFileSync(join(cwd, "plan.md"), "# Plan\n");
+  assert.deepEqual(await open(cwd, "plan.md"), { text: "# Plan\n", added: true });
+});
+
+test("a file in a linked worktree of the session's repositories opens, and nothing else outside them", async (t) => {
+  const { root, cwd, git } = fixture(t);
+  const tree = join(root, "elsewhere", "tree");
+  git("worktree", "add", "-q", "-b", "work", tree);
+  mkdirSync(join(tree, "plans"));
+  const plan = join(tree, "plans/plan.md");
+  writeFileSync(plan, "# Plan\n");
+  writeFileSync(join(tree, "src/file.txt"), "edited\n");
+  for (const path of [plan, realpathSync(plan)]) assert.deepEqual(await open(cwd, path), { text: "# Plan\n", added: true });
+  assert.match(await review(cwd, join(tree, "src/file.txt")), /-base\n\+edited/);
+  // A session in a folder of its repository reads that folder of the worktree only.
+  assert.match(await review(join(cwd, "src"), join(tree, "src/file.txt")), /\+edited/);
+  await assert.rejects(open(join(cwd, "src"), plan), /outside the session/);
+  // A worktree of an additional repository, and that repository itself.
+  const main = join(root, "main");
+  mkdirSync(main);
+  execFileSync("git", ["init", "-q"], { cwd: main });
+  await assert.rejects(open(main, plan), /outside the session/, "another repository's worktree");
+  assert.deepEqual(await open(main, plan, { additionalCwds: [cwd] }), { text: "# Plan\n", added: true });
+  assert.match(await review(cwd, "src/file.txt"), /^$/);
+  // Guards hold there too.
+  writeFileSync(join(tree, ".env"), "KEY=1\n");
+  await assert.rejects(open(cwd, join(tree, ".env")), /Hidden: may hold secrets/);
+  symlinkSync(plan, join(tree, "link.md"));
+  await assert.rejects(open(cwd, join(tree, "link.md")), /unavailable/i);
+  await assert.rejects(open(cwd, join(tree, "gone.md")), /no longer exists/);
+  // A folder that only claims to be a worktree: Git's record names another place.
+  const fake = join(root, "fake");
+  mkdirSync(fake);
+  writeFileSync(join(fake, ".git"), readFileSync(join(tree, ".git")));
+  writeFileSync(join(fake, "plan.md"), "stolen\n");
+  await assert.rejects(open(cwd, join(fake, "plan.md")), /points elsewhere/);
+  writeFileSync(join(root, "loose.md"), "loose\n");
+  await assert.rejects(open(cwd, join(root, "loose.md")), /outside the session/);
 });

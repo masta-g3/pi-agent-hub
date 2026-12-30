@@ -245,9 +245,9 @@ test("the selected card and patch keep the exact path, and the action keycap inv
   const { view, render } = handoff(path, { readHandoffDiff: async () => { throw new Error("Diff unavailable for this file."); } });
   const lines = render().split("\n");
   assert.ok(lines.some(line => line.includes(path)));
-  const row = lines.findIndex(line => line.includes("V Review diff"));
+  const row = lines.findIndex(line => line.includes("V Open file"));
   assert.ok(row >= 0);
-  view.handleInput(`\x1b[<0;${lines[row]!.indexOf("Review diff") + 1};${row + 1}M`);
+  view.handleInput(`\x1b[<0;${lines[row]!.indexOf("Open file") + 1};${row + 1}M`);
   await setImmediate();
   assert.match(render(), /Diff unavailable/);
   assert.ok(render().includes(path));
@@ -293,4 +293,21 @@ test("a review names its hunks in words and says how many other files changed, w
   list([{ name: "models", files: [file("models.py"), file("n"), file("o")], more: 0 }]);
   await setImmediate();
   assert.match(render(), /2 other files changed: Changed files in All actions/);
+});
+
+test("a new document reads as Markdown and other new files as they are, never coloured as a diff", async () => {
+  for (const [artifact, shown] of [["plan.md", /• one|- one/], ["notes.txt", /- one/]] as const) {
+    const { view, render } = handoff(artifact, { readHandoffDiff: async () => ({ text: "# The plan\n\n- one\n- **two**\n", added: true }) });
+    render();
+    view.handleInput("V");
+    await setImmediate();
+    const text = render();
+    assert.match(text, /New file, not committed yet/);
+    assert.match(text, /The plan/);
+    assert.match(text, shown);
+    assert.equal(text.includes("**two**"), artifact === "notes.txt");
+    assert.doesNotMatch(text, /vs HEAD/);
+    const row = view.render(126).find((line) => stripAnsi(line).includes("one"))!;
+    assert.ok(!row.includes(styleToken(darkTheme, "toolDiffRemoved", "- one")));
+  }
 });

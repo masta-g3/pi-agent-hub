@@ -109,10 +109,21 @@ export async function workingBytes({ file, stat }: Awaited<ReturnType<typeof che
   }
 }
 
+function textOnly(bytes: Buffer): void {
+  if (bytes.includes(0) || !isUtf8(bytes)) throw new ReviewError("This is not a text file.");
+}
+/** Keeps Git's line boundaries: a lone carriage return must not create another patch line. */
+const plain = (text: string) => stripVTControlCharacters(text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Bidi_Control}]/gu, "");
+
+/** A whole file to read, within a patch's limits. */
+export function readable(bytes: Buffer): string {
+  textOnly(bytes);
+  if (bytes.length > PATCH_LIMIT) oversized();
+  return plain(bytes.toString("utf8"));
+}
+
 export async function patch(before: Buffer, after: Buffer, path: string, signal: AbortSignal): Promise<string> {
-  for (const bytes of [before, after]) {
-    if (bytes.includes(0) || !isUtf8(bytes)) unavailable();
-  }
+  for (const bytes of [before, after]) textOnly(bytes);
   if (before.equals(after)) return "";
   const parent = await realpath(tmpdir());
   for (let dir = parent; ; dir = dirname(dir)) {
@@ -130,8 +141,7 @@ export async function patch(before: Buffer, after: Buffer, path: string, signal:
     if (hunk < 0) unavailable();
     const result = `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}${text.slice(hunk)}`;
     if (Buffer.byteLength(result) > PATCH_LIMIT) oversized();
-    // Keep Git's line boundaries: a lone carriage return must not create another patch line.
-    return stripVTControlCharacters(result).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Bidi_Control}]/gu, "");
+    return plain(result);
   } finally {
     await rm(temp, { recursive: true, force: true });
   }

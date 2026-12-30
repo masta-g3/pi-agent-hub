@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdtemp, open, readdir, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { isErrno } from "../core/atomic-json.js";
 import type { ManagedSession } from "../core/types.js";
@@ -78,11 +78,12 @@ async function gitLine(path: string): Promise<string | undefined> {
  * The Git folder must be this working folder's own. A `.git` file, link, `commondir`, linked object store or alternate
  * can name another repository, whose committed files would then be served as this session's.
  */
-async function ownGitFolder(root: string, signal: AbortSignal): Promise<void> {
+async function ownGitFolder(root: string, signal: AbortSignal): Promise<{ store: string; linked: boolean }> {
   const elsewhere = (): never => { throw new ReviewError("Its Git folder points elsewhere"); };
   const dot = join(root, ".git");
   let folder = dot;
   let store = dot;
+  let linked = false;
   if ((await lstat(dot)).isFile()) {
     const named = /^gitdir: (.+)$/su.exec(await gitLine(dot) ?? "")?.[1] ?? elsewhere();
     folder = store = await realpath(resolve(root, named));
@@ -90,6 +91,7 @@ async function ownGitFolder(root: string, signal: AbortSignal): Promise<void> {
     if (back) {
       // A linked worktree: registered in the repository it shares, and that entry names this folder.
       store = dirname(dirname(folder));
+      linked = true;
       const common = await gitLine(join(folder, "commondir")) ?? elsewhere();
       if (basename(dirname(folder)) !== "worktrees" || await realpath(resolve(folder, common)) !== store || await realpath(resolve(folder, back)) !== dot) elsewhere();
     } else {
@@ -101,11 +103,31 @@ async function ownGitFolder(root: string, signal: AbortSignal): Promise<void> {
   if (await there(join(store, "commondir")) || await there(join(store, "objects/info/alternates"))) elsewhere();
   const objects = join(store, "objects");
   const inside = await Promise.all([objects, join(objects, "pack")].map((path) => readdir(path, { withFileTypes: true })));
-  const linked = await Promise.all([join(folder, "index"), join(store, "refs"), objects].map(there));
+  const parts = await Promise.all([join(folder, "index"), join(store, "refs"), objects].map(there));
   // Git reads those files by its own rules (a trailing space or carriage return counts differently): it must have opened what was checked.
   const opened = (await git(root, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], signal, 8192, { env: homeEnv() })).toString("utf8").replace(/\n$/u, "").split("\n");
   if (opened.length !== 2 || await realpath(opened[0]!) !== folder || await realpath(opened[1]!) !== store) elsewhere();
-  if (linked.some((stat) => stat?.isSymbolicLink()) || inside.flat().some((item) => item.isSymbolicLink())) elsewhere();
+  if (parts.some((stat) => stat?.isSymbolicLink()) || inside.flat().some((item) => item.isSymbolicLink())) elsewhere();
+  return { store, linked };
+}
+
+/**
+ * The folder in a linked worktree that stands for one of these folders of its repository, or undefined for any other
+ * place. `tree` holds a `.git`; Git's own record in the repository has to name it back.
+ */
+export async function worktreeFolder(tree: string, folders: readonly string[], signal: AbortSignal): Promise<string | undefined> {
+  // Another repository is left before Git runs in it.
+  if (!(await lstat(join(tree, ".git"))).isFile()) return undefined;
+  const root = await repositoryRoot(tree, signal);
+  const { store, linked } = await ownGitFolder(root, signal);
+  if (!linked) return undefined;
+  for (const folder of folders) {
+    try {
+      const own = await repositoryRoot(folder, signal);
+      if ((await ownGitFolder(own, signal)).store === store) return join(root, relative(own, await realpath(folder)));
+    } catch (error) { if (signal.aborted) throw error; }
+  }
+  return undefined;
 }
 
 /** The folder holding the nearest `.git`, which must be Git's own top level: `core.worktree` can point anywhere. */

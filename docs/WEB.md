@@ -34,7 +34,7 @@ A preview shows what the session wants, what the agent last said, and what it do
 
 **3 earlier messages** lists what the agent wrote before its latest message. **Show full message** opens a long one, whole up to 64 KB.
 
-The evidence key says what it opens: **Review diff**, **View PR #42**, or **Open** with the site's name. A website opens on the device you use. See [Inspect a handoff](FEATURES.md#inspect-a-handoff) and [Changed files](FEATURES.md#changed-files) for what Hub can show, and what it hides because it may be secret.
+The evidence key says what it opens: **Review diff**, **Open file**, **View PR #42**, or **Open** with the site's name. A website opens on the device you use. See [Inspect a handoff](FEATURES.md#inspect-a-handoff) and [Changed files](FEATURES.md#changed-files) for what Hub can show, and what it hides because it may be secret.
 
 For a session that runs several tickets, **View ticket map** shows each ticket's step, time, and blocker. **Open runner** opens the subagent that works on it.
 

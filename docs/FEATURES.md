@@ -306,7 +306,9 @@ A stopped session has to be restarted first. A finished subagent shows the last 
 
 Press `V` when a handoff names a file or a website. This does not mark the handoff read.
 
-- **Review diff** compares the file on disk with the last commit. It opens tracked text files up to 1 MiB, inside the repository. You can only read here, not stage or edit.
+- **Review diff** compares the file on disk with the last commit. A new file has nothing to compare with, so its text shows. You can only read here, not stage or edit.
+- **Open file** is the same key for a Markdown document. It shows the changes, or the whole document formatted when it is new or has no changes.
+- Both open text files in the session's folders, and in the same folder of any Git worktree of their repositories. Files Git ignores and files that may hold secrets stay closed. A file can be up to 1 MiB; a diff or a whole file up to 256 KiB.
 - For a website, the action names what it opens, such as **View PR #42**, and opens it in your browser. If the row could not show the whole address, `V` shows it first; press `V` again to open it. Over SSH, [turn on terminal links](CONFIG.md#open-handoff-sites-over-ssh).
 
 ## Changed files
