@@ -6,9 +6,6 @@ Release notes for `pi-agent-hub` npm and GitHub releases.
 
 Use this section while developing. Move entries into a versioned section before publishing.
 
-- Web: the New session choices all have one height. A long path shortens from its start, so its folder name stays in view.
-- Changed files folds new files left from before the session under one line, and a handoff's count of other changed files leaves them out.
-
 ## 2.0.0 - 2026-12-30
 
 Hub now has a web app, and both it and the dashboard bring you the agents that need you.
@@ -94,6 +91,8 @@ Hub now has a web app, and both it and the dashboard bring you the agents that n
 
 ### Changed
 
+- Web: the New session choices all have one height. A long path shortens from its start, so its folder name stays in view.
+- Changed files folds new files left from before the session under one line, and a handoff's count of other changed files leaves them out.
 - Use any workflow package more freely: a multi-ticket run accepts any ticket IDs, such as `#42` or `ENG-1234`, and shows them as written, and **Fork from message** accepts a worktree reset from the package that recorded the worktree. Fork errors no longer name Rules.
 - Restart on the dashboard says when the agent works, since resuming or starting anew stops its turn, and how many working sessions `a` would restart.
 - Name a handoff's website the same on the row, on the card and in `:`, such as **View PR #42** instead of **Open site**.
