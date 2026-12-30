@@ -1509,8 +1509,11 @@ check("handoff evidence: tracked file review uses collapsible text hunks; a late
     git("add", file);
     write("staged", "<script>unstaged</script>");
     writeFileSync(join(cwd, "other.txt"), "not for display");
+    // One leftover from before the session, which the count leaves out.
+    writeFileSync(join(cwd, "leftover.md"), "old");
+    await page.waitForTimeout(20);
     const before = git("status", "--porcelain");
-    const row = handoffSession(file, { cwd, title: "Workflow Models", group: "llmpedia_social", interaction: undefined });
+    const row = handoffSession(file, { cwd, title: "Workflow Models", group: "llmpedia_social", interaction: undefined, createdAt: Date.now() });
     Object.assign(row.context.attention, { title: "Post writers updated to GPT-6.3 Astra", recommendation: "Review changes before committing.", text: "Updated Social Agent, Paper Post and shared post-writing defaults." });
     reset([row]);
     const reads = [];
@@ -10673,6 +10676,53 @@ check("Changed files opens from the summary and All actions, lists every reposit
     await palItem(page, /Changed files/u).click();
     await changeRow(page, "application.js").waitFor();
     assert.deepEqual([...world.opens, ...world.calls], []);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+check("Changed files folds the new files older than the session, on a phone and at 1200, and Refresh keeps the fold as it is", async (page) => {
+  const { root, repo } = changedRepos();
+  try {
+    repo.git("add", ".");
+    repo.git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "all");
+    for (const name of ["one", "two", "three"]) repo.write(`leftover-${name}.md`, "a\nb\n");
+    await page.waitForTimeout(20);
+    const createdAt = Date.now();
+    await page.waitForTimeout(20);
+    repo.write("src/prompt.ts", "export const added = 2;\n");
+    repo.write("today.md", "new\n");
+    reset([session("a", { title: "Changer", cwd: repo.cwd, createdAt })]);
+    for (const width of [390, 1200]) {
+      await page.setViewportSize(width === 390 ? { width, height: 844 } : WIDE_1200);
+      await open(page, "/#/s/a");
+      await page.locator(".chat-band").waitFor();
+      await allActions(page.locator(".chat-band")).click();
+      await palItem(page, /Changed files/u).click();
+      const sheet = page.getByRole("dialog", { name: "Changed files" });
+      const fold = sheet.getByRole("button", { name: "3 older, from before this session" });
+      await fold.waitFor();
+      const shown = () => sheet.locator(".change:visible .change-path").allTextContents();
+      assert.deepEqual(await shown(), ["src/prompt.ts", "today.md"]);
+      assert.equal(await sheet.locator(".changes-total").textContent(), "2 files+2−1");
+      assert.ok((await fold.boundingBox()).height >= 44);
+      if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `changes-older-${width}.png`) });
+      // The keys pass the hidden rows by, and reach them once they show.
+      await changeRow(page, "today.md").focus();
+      await page.keyboard.press("ArrowDown");
+      assert.equal(await fold.evaluate((key) => key === document.activeElement), true);
+      await page.keyboard.press("Enter");
+      assert.equal((await shown()).length, 5);
+      await page.keyboard.press("ArrowDown");
+      assert.match(await page.evaluate(() => document.activeElement.textContent), /leftover-one/u);
+      await page.keyboard.press("Enter");
+      await sheet.locator(".patch .diff-add").first().waitFor();
+      if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `changes-older-open-${width}.png`) });
+      await sheet.getByRole("button", { name: "Refresh" }).click();
+      await assertSoon(async () => assert.equal((await shown()).length, 5));
+      assert.equal(await fold.getAttribute("aria-expanded"), "true");
+      await fold.click();
+      assert.equal((await shown()).length, 2);
+      await page.keyboard.press("Escape");
+    }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

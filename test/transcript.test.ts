@@ -214,12 +214,18 @@ test("a hunk's line reads as the lines it covers", () => {
   assert.equal(hunkLabel("@@ changes @@"), undefined);
 });
 
-test("other changes leave out the reviewed file, count the unlisted ones, and stay unknown when a repository failed", () => {
-  const files = [{ path: "a.ts" }, { path: "src/b.ts" }];
-  assert.equal(otherChanges([{ files, more: 3 }], patchPath("--- a/src/b.ts\n+++ b/src/b.ts\n@@ -1 +1 @@\n")), 4);
+test("other changes leave out the reviewed file and older ones, give no number for a list cut short, and stay unknown when a repository failed", () => {
+  const files = [{ path: "a.ts" }, { path: "src/b.ts" }, { path: "c.ts" }];
+  const old = { path: "old.md", older: true as const };
+  const patch = "--- a/src/b.ts\n+++ b/src/b.ts\n@@ -1 +1 @@\n";
+  assert.equal(otherChanges([{ files, more: 0 }], patchPath(patch)), "2 other files changed");
+  assert.equal(otherChanges([{ files: [...files.slice(0, 2), old], more: 0 }], "a.ts"), "1 other file changed");
+  assert.equal(otherChanges([{ files: [...files, old], more: 0 }], "old.md"), "3 other files changed", "the shown file is itself folded");
+  assert.equal(otherChanges([{ files: [files[0]!, old], more: 0 }], "a.ts"), undefined, "only leftovers besides it");
+  assert.equal(otherChanges([{ files, more: 3 }], "a.ts"), "Other changed files");
   assert.equal(otherChanges([{ files, more: 0 }], patchPath("")), undefined);
   assert.equal(otherChanges([{ files, more: 0 }], "in/another/worktree.ts"), undefined);
-  assert.equal(otherChanges([{ files: [{ path: "a.ts" }], more: 0 }], "a.ts"), 0);
+  assert.equal(otherChanges([{ files: [{ path: "a.ts" }], more: 0 }, { files: [{ path: "a.ts", older: true }], more: 0 }], "a.ts"), undefined, "which of the two is shown is not known");
   assert.equal(otherChanges([{ files, more: 0 }, { files: [], more: 0, error: "Not a Git repository" }], "a.ts"), undefined);
 });
 

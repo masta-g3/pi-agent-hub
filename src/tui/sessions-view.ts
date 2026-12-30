@@ -1939,7 +1939,7 @@ export class SessionsView implements Component {
         void this.actions.changedFiles?.list(this.controller.selected()!).then((repos) => {
           const others = otherChanges(repos, typeof patch === "string" ? patchPath(patch) : patch.path);
           if (!others || !current()) return;
-          panel.body = [panel.body[0]!, `${others} other ${others === 1 ? "file" : "files"} changed: Changed files in All actions`, ...panel.body.slice(1)];
+          panel.body = [panel.body[0]!, `${others}: Changed files in All actions`, ...panel.body.slice(1)];
           // A reader who scrolled on keeps their lines.
           if (panel.offset) panel.offset += 1;
           this.actions.requestRender?.();

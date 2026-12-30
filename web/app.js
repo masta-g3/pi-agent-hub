@@ -1,5 +1,5 @@
 // Web app for pi-agent-hub. Producer text only ever reaches the page through text nodes.
-import { acceptPage, callParts, callResult, clearTranscript, newTranscript, runSummary, shownItems, sizeLabel, toolCount, hunkLabel, otherChanges, patchPath, groupSummary, partsSummary, runParts, runningLabel } from "/transcript.js";
+import { acceptPage, callParts, callResult, clearTranscript, newTranscript, runSummary, shownItems, sizeLabel, toolCount, hunkLabel, olderLabel, otherChanges, patchPath, splitOlder, groupSummary, partsSummary, runParts, runningLabel } from "/transcript.js";
 import { earlierLabel, earlierRows, findWhole, isCut, messageTitle, newEarlier, readEarlier, readWhole, sameTurn, showNewest, wantsWhole, wholeOf } from "/earlier.js";
 import { editRefusal, settleSent, settleWaiting, storedEdit, waitingTurns } from "/chat.js";
 import { editablePrompt, promptHistory, promptLabel, readBack, QUEUED_SENT, QUEUED_WHEN, queuedLabel, queuedLines, queuedRest, repeatsText, splitPrompt } from "/prompt.js";
@@ -2741,7 +2741,7 @@ async function openFile(id, proof, artifact) {
   // The evidence names one file. The rest of the change is a key away, once the list says there is more.
   const { kind: listed, data: changes } = await list;
   const others = listed === "accepted" && otherChanges(changes.repos, data.path ?? patchPath(data.patch));
-  if (others && isOpen()) foot.prepend(h("button", { class: "link-btn other-files", type: "button", onclick: () => void openChanges(id) }, `${others} other ${others === 1 ? "file" : "files"} changed ›`));
+  if (others && isOpen()) foot.prepend(h("button", { class: "link-btn other-files", type: "button", onclick: () => void openChanges(id) }, `${others} ›`));
 }
 
 /** A patch's hunks, each folding under the lines it covers. */
@@ -8457,9 +8457,11 @@ async function openChanges(id) {
   let repos = [];
   let reading = 0;
   let open;
+  // The repositories whose older files show, by their place in the list.
+  const unfolded = new Set();
   const list = h("div", { class: "changes-list", onkeydown: (event) => {
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-    const keys = [...list.querySelectorAll(".change")];
+    const keys = [...list.querySelectorAll(".change, .older-key")].filter((key) => key.offsetParent);
     const at = keys.indexOf(document.activeElement);
     if (!step || at < 0) return;
     event.preventDefault();
@@ -8479,8 +8481,9 @@ async function openChanges(id) {
   /** Counts can move between the list and a file's read: the row and the total then follow the patch. */
   const drawCounts = () => {
     const more = repos.reduce((sum, repo) => sum + repo.more, 0);
-    const sum = (key) => files().reduce((all, file) => all + (file[key] ?? 0), 0);
-    total.replaceChildren(plural(files().length + more, "file"), ...more ? [] : counts({ added: sum("added"), removed: sum("removed") }).filter(Boolean));
+    const { recent } = splitOlder(files());
+    const sum = (key) => recent.reduce((all, file) => all + (file[key] ?? 0), 0);
+    total.replaceChildren(plural(recent.length + more, "file"), ...more ? [] : counts({ added: sum("added"), removed: sum("removed") }).filter(Boolean));
     for (const file of files()) rowOf(file.token)?.querySelector(".change-count").replaceChildren(...counts(file).filter(Boolean));
   };
   /** The open file's row is marked and its patch sits where the width puts it. */
@@ -8513,14 +8516,25 @@ async function openChanges(id) {
     if (data.note) said.textContent = data.note;
     else said.replaceWith(...hunkNodes(data.patch));
   }
-  const repoSection = (repo) => h("section", {},
+  const fileList = (files, props = {}) => h("ul", props, files.map((file) => h("li", {}, h("button", { class: "change", type: "button", "data-token": file.token, onclick: () => void choose(file) },
+    h("span", { class: "change-kind", title: CHANGE_WORDS[file.status] }, h("span", { "aria-hidden": "true" }, file.status), h("span", { class: "sr" }, CHANGE_WORDS[file.status])),
+    h("span", { class: "change-path" }, file.from && h("span", { class: "muted" }, `${file.from} → `), file.path),
+    h("span", { class: "change-count" })))));
+  /** New files that were there before the session, under one key. */
+  const olderFold = (files, index) => {
+    const rows = fileList(files, { hidden: !unfolded.has(index) });
+    const key = h("button", { class: "fold-key older-key", type: "button", "aria-expanded": String(!rows.hidden), onclick: () => {
+      if (!unfolded.delete(index)) unfolded.add(index);
+      rows.hidden = !unfolded.has(index);
+      key.setAttribute("aria-expanded", String(!rows.hidden));
+    } }, olderLabel(files.length));
+    return [key, rows];
+  };
+  const repoSection = (repo, index) => { const { recent, older } = splitOlder(repo.files); return h("section", {},
     h("h3", {}, repo.name, !repo.error && h("span", { class: "muted" }, ` · ${repo.since ? `since ${repo.since}` : "not committed"}`)),
     repo.error ? h("p", { class: "notice" }, repo.error) : !repo.files.length && h("p", { class: "muted" }, "No changes"),
-    h("ul", {}, repo.files.map((file) => h("li", {}, h("button", { class: "change", type: "button", "data-token": file.token, onclick: () => void choose(file) },
-      h("span", { class: "change-kind", title: CHANGE_WORDS[file.status] }, h("span", { "aria-hidden": "true" }, file.status), h("span", { class: "sr" }, CHANGE_WORDS[file.status])),
-      h("span", { class: "change-path" }, file.from && h("span", { class: "muted" }, `${file.from} → `), file.path),
-      h("span", { class: "change-count" }))))),
-    repo.more > 0 && h("p", { class: "muted" }, `and ${plural(repo.more, "more file")}`));
+    fileList(recent), older.length > 0 && olderFold(older, index),
+    repo.more > 0 && h("p", { class: "muted" }, `and ${plural(repo.more, "more file")}`)); };
   async function load() {
     const mine = reading += 1;
     refresh.disabled = true;
@@ -8539,7 +8553,7 @@ async function openChanges(id) {
     open = undefined;
     list.replaceChildren(...repos.map(repoSection), ...files().length ? [total] : [], h("p", { class: "muted" }, "Includes every change in these folders, whoever made it."));
     drawCounts();
-    announce(`${plural(files().length, "changed file")} listed`);
+    announce(`${plural(splitOlder(files()).recent.length, "changed file")} listed`);
     if (kept) await choose(kept); else place();
   }
   const moved = () => { if (list.isConnected) place(); else columns.removeEventListener("change", moved); };

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -493,4 +493,34 @@ test("during a stopped rebase a Hub worktree still lists its branch and names th
   const path = join(root, "link/tree");
   const repo = await only(at(path, { worktreeOwnedByHub: true, worktrees: [{ path, repoRoot: cwd, branch: "feature", baseBranch: "main", role: "primary" }] }));
   assert.deepEqual([repo.since, rows(repo)], ["main", [["U", "a.txt", 4, 0], ["A", "new.txt", 1, 0]]]);
+});
+
+test("only a plain new file whose two times are both before the session is older", async (t) => {
+  const { root, cwd, git, write, commit } = fixture(t);
+  write("edit.txt", "one\n");
+  commit();
+  write("edit.txt", "two\n");
+  write("note.md", "old\n");
+  write("image.bin", Buffer.from([0]));
+  write("staged.md", "old\n");
+  git("add", "staged.md");
+  write(".env", "KEY=1\n");
+  symlinkSync("note.md", join(cwd, "link"));
+  execFileSync("git", ["init", "-q", join(cwd, "inner")], { env: GIT_ENV });
+  write("inner/file", "x");
+  writeFileSync(join(root, "outside.md"), "old\n");
+  const long = new Date(Date.now() - 86_400_000);
+  utimesSync(join(root, "outside.md"), long, long);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const createdAt = Date.now();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const older = async (at: ManagedSession) => (await only(at)).files.filter((file) => file.older).map((file) => file.path);
+  assert.deepEqual(await older(at(cwd, { createdAt })), ["image.bin", "note.md"], "never an edit, a staged file, a secret, a link or a repository");
+  // One moved in keeps its old modification time.
+  renameSync(join(root, "outside.md"), join(cwd, "moved.md"));
+  write("new.md", "new\n");
+  assert.deepEqual(await older(at(cwd, { createdAt })), ["image.bin", "note.md"]);
+  write("note.md", "edited now\n");
+  assert.deepEqual(await older(at(cwd, { createdAt })), ["image.bin"]);
+  assert.deepEqual(await older(at(cwd, { createdAt: 1 })), []);
 });

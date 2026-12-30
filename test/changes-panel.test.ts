@@ -111,3 +111,36 @@ test("a late list or patch never lands in a panel that was closed", async () => 
   await setImmediate();
   assert.doesNotMatch(render(), /web\/app\.js/);
 });
+
+test("older files fold under one line that opens and closes, and a refresh keeps it as it is", async () => {
+  const repos: ChangedRepo[] = [{ name: "hub", more: 0, files: [
+    { token: "t1", status: "M", path: "web/app.js", added: 3, removed: 1 },
+    { token: "t2", status: "A", path: "old/one.md", added: 50, removed: 0, older: true },
+    { token: "t3", status: "A", path: "old/two.md", added: 50, removed: 0, older: true },
+  ] }, { name: "notes", more: 0, files: [{ token: "t4", status: "A", path: "old/three.md", added: 1, removed: 0, older: true }] }];
+  const asked: string[] = [];
+  const { view, render } = open(async () => repos, async (token) => { asked.push(token); return PATCH; });
+  await setImmediate();
+  assert.match(render(), /2 older, from before this session/);
+  assert.match(render(), /1 older, from before this session/);
+  assert.doesNotMatch(render(), /old\/|No changes/);
+  assert.match(render(), /1 file · \+3 -1/, "the total is of what shows");
+  view.handleInput("j");
+  assert.match(render(), /Enter Show/);
+  view.handleInput("\r");
+  assert.match(render(), /old\/one\.md +\+50[\s\S]*old\/two\.md/);
+  assert.match(render(), /Enter Fold/);
+  assert.doesNotMatch(render(), /three\.md/);
+  view.handleInput("r");
+  await setImmediate();
+  assert.match(render(), /old\/one\.md/);
+  view.handleInput("j");
+  view.handleInput("\r");
+  await setImmediate();
+  assert.deepEqual(asked, ["t2"]);
+  view.handleInput("\x1b");
+  view.handleInput("k");
+  view.handleInput("\r");
+  assert.doesNotMatch(render(), /old\//);
+  for (const width of [100, 60, 40, 30]) assert.match(render(width), /2 older/);
+});

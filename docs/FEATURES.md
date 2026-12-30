@@ -317,6 +317,7 @@ Choose **Changed files** in `:` to see what changed in the session's repositorie
 
 - A Hub worktree lists everything since its branch left the base branch, commits included. Other sessions list uncommitted changes.
 - The list covers the whole repository, so it includes changes from you and other sessions.
+- New files that were there before the session fold under one line, such as **48 older, from before this session**. Choose it to show them. The totals and a handoff's **other files changed** leave them out. A fork counts as a new session.
 - `M` modified, `A` added, `D` deleted, `R` renamed, `T` type changed, `U` conflict.
 - The first 200 files show. Binary files, files over 1 MiB, and diffs over 256 KiB do not open.
 

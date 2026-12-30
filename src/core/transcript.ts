@@ -207,11 +207,21 @@ export function callParts(line: ToolLine, detail: ToolDetail, live: boolean): { 
 
 /** The file a patch names, by the list's own path; an empty patch names none. */
 export const patchPath = (patch: string): string | undefined => /^\+\+\+ b\/(.*)$/mu.exec(patch)?.[1];
+/** A list's files as both surfaces show them: older ones fold under one line. */
+export const splitOlder = <File extends { older?: true }>(files: readonly File[]): { recent: File[]; older: File[] } =>
+  ({ recent: files.filter((file) => !file.older), older: files.filter((file) => file.older) });
+export const olderLabel = (count: number): string => `${count} older, from before this session`;
+
 /**
- * How many files changed besides the one a review shows, from the session's list. Undefined when a repository could not
- * be read, or when the list does not have that file: one in another worktree has other neighbours.
+ * What else changed besides the one file a review shows, in words, without the files a list folds. A list cut short has
+ * no number: the age of the rest is unknown. Undefined when nothing else changed, when a repository could not be read, or
+ * when the list does not say which file is shown: one in another worktree has other neighbours.
  */
-export function otherChanges(repos: readonly { files: readonly { path: string }[]; more: number; error?: string }[], shown: string | undefined): number | undefined {
-  if (repos.some((repo) => repo.error) || !repos.some((repo) => repo.files.some((file) => file.path === shown))) return undefined;
-  return repos.reduce((sum, repo) => sum + repo.files.length + repo.more, -1);
+export function otherChanges(repos: readonly { files: readonly { path: string; older?: true }[]; more: number; error?: string }[], shown: string | undefined): string | undefined {
+  const files = repos.flatMap((repo) => repo.files);
+  const ages = new Set(files.filter((file) => file.path === shown).map((file) => Boolean(file.older)));
+  if (repos.some((repo) => repo.error) || ages.size !== 1) return undefined;
+  if (repos.some((repo) => repo.more)) return "Other changed files";
+  const count = splitOlder(files).recent.length - (ages.has(false) ? 1 : 0);
+  return count ? `${count} other ${count === 1 ? "file" : "files"} changed` : undefined;
 }

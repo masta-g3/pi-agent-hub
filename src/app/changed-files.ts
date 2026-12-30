@@ -27,6 +27,8 @@ export interface ChangedFile {
   removed?: number;
   /** Why its content cannot be shown. */
   note?: string;
+  /** New to Git and on disk since before the session: most likely a leftover. Lists fold these. */
+  older?: true;
 }
 export interface ChangedRepo {
   name: string;
@@ -303,21 +305,23 @@ export function withheld(repo: Repo, path: string, bytes: Buffer): boolean {
 
 const LARGE = "Cannot show: larger than 1 MiB";
 
-/** The facts only the working file has: a new file's lines, or why it cannot be shown. */
-async function workingFacts({ root, secrets }: Repo, change: Change): Promise<Pick<ChangedFile, "added" | "removed" | "note">> {
+/** The facts only the working file has: a new file's lines, whether it is older than the session, or why it cannot be shown. */
+async function workingFacts({ root, secrets }: Repo, change: Change, createdAt: number): Promise<Pick<ChangedFile, "added" | "removed" | "note" | "older">> {
   if (change.status === "D") return {};
   try {
     const stat = await lstat(join(root, change.path));
     if (stat.isSymbolicLink()) return { note: "Symbolic link" };
-    if (stat.size > INPUT_LIMIT) return { note: LARGE };
+    // Both times: a file moved or copied in can keep its old modification time.
+    const age = change.untracked && stat.isFile() && Math.max(stat.mtimeMs, stat.ctimeMs) < createdAt ? { older: true as const } : {};
+    if (stat.size > INPUT_LIMIT) return { note: LARGE, ...age };
     if (!change.untracked && !secrets.size) return {};
     const bytes = await workingBytes(await checkedPath(root, change.path));
-    if (bytes.includes(0)) return { note: "Cannot show: binary file" };
-    if (secrets.size && bytes.length && isBlob(bytes, secrets)) return { note: HIDDEN };
+    if (bytes.includes(0)) return { note: "Cannot show: binary file", ...age };
+    if (secrets.size && bytes.length && isBlob(bytes, secrets)) return { note: HIDDEN, ...age };
     if (!change.untracked) return {};
     let added = bytes.length && bytes.at(-1) !== 10 ? 1 : 0;
     for (const byte of bytes) if (byte === 10) added += 1;
-    return { added, removed: 0 };
+    return { added, removed: 0, ...age };
   } catch (error) {
     // A conflict's file can be gone; a new one can go while it is listed.
     if (isErrno(error, "ENOENT")) return {};
@@ -331,7 +335,7 @@ async function listed(session: ManagedSession, repo: Repo, signal: AbortSignal):
   for (const change of repo.changes.slice(0, FILE_LIMIT)) {
     signal.throwIfAborted();
     const note = nameOnly(change);
-    const { added = change.added, removed = change.removed, ...facts } = note ? { note } : await workingFacts(repo, change);
+    const { added = change.added, removed = change.removed, ...facts } = note ? { note } : await workingFacts(repo, change, session.createdAt);
     files.push({
       token: tokenOf(session, repo, change), status: change.status, path: shown(change.path), ...(change.from === undefined ? {} : { from: shown(change.from) }),
       ...(added === undefined ? {} : { added, removed }), ...facts,
@@ -383,7 +387,7 @@ export function readChangedFile(session: ManagedSession, token: string): Promise
     for (const repo of repos) {
       const change = repo?.changes.find((item) => tokenOf(session, repo, item) === token);
       if (!repo || !change) continue;
-      const note = nameOnly(change) ?? (await workingFacts(repo, change)).note;
+      const note = nameOnly(change) ?? (await workingFacts(repo, change, session.createdAt)).note;
       if (note) throw new ReviewError(note);
       const before = /[1-9a-f]/u.test(change.oldId)
         ? await git(repo.root, ["cat-file", "blob", change.oldId], signal, INPUT_LIMIT, { env: repo.env }) : Buffer.alloc(0);

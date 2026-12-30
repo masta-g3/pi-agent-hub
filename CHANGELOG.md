@@ -7,6 +7,7 @@ Release notes for `pi-agent-hub` npm and GitHub releases.
 Use this section while developing. Move entries into a versioned section before publishing.
 
 - Web: the New session choices all have one height. A long path shortens from its start, so its folder name stays in view.
+- Changed files folds new files left from before the session under one line, and a handoff's count of other changed files leaves them out.
 
 ## 2.0.0 - 2026-12-30
 
