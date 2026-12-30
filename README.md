@@ -15,6 +15,16 @@ Hub shows which agents need you, lets you answer without opening them, and keeps
 
 *The web app: follow an agent's work on your computer, answer another one from your phone. The sessions are examples.*
 
+## The idea
+
+With one agent, you can read along. With ten, you can't, and you shouldn't have to.
+
+- **Let agents come to you.** When an agent asks a question, reports a blocker, or hands off finished work, it appears under **For you**.
+- **Get what you need to decide.** Compare the options, or review the result and any advice from the agent. Answer or reply, then go to the next request.
+- **Follow the goal, not every message.** See what the agent is trying to achieve, how far along it is, and what it's working on now. Open the conversation when you need more detail.
+
+Questions, blockers, handoffs, goals, and plan progress come from optional Pi packages. Without them, Hub still shows your sessions, their status, and the agent's latest message. See [Integrations](#integrations).
+
 ## Quick start
 
 You need Pi 1.11.0+, Node.js 22.19+, and tmux 3.1+.
@@ -34,12 +44,9 @@ Then open Hub in your browser, your terminal, or both. They show the same sessio
 | Answer or reply | Use the form or the reply box | `Tab` to answer, `p` to reply |
 | Best for | Reading, images, your phone, notifications | Working inside Pi, live sessions side by side |
 
-Questions and handoffs come from optional Pi packages. See [Integrations](#integrations).
-
 ## What you get
 
-- **Requests first.** Agents that need you are at the top, then errors, running work, and quiet sessions.
-- **Answer and reply in place.** Read the agent's latest message, answer its question, or send a new instruction from the same place.
+- **Requests first.** Agents that need you are at the top of the list. Read the latest message, answer a question, or send a new instruction right there.
 - **On your phone too.** Get a notification when an agent needs you, and answer it there.
 - **Live terminals side by side.** In the dashboard, pin up to four sessions beside the list.
 - **Several repos or a separate branch.** Give one session access to several repos, or start it in its own Git worktrees.

@@ -6,6 +6,8 @@
 
 The daily loop is `]` Next request, `V` to inspect a file or website when offered, `Tab` Answer or `p` Reply, then `]` again. Inspecting a handoff is separate from opening the session or marking it read. `Enter` opens Pi, `i` toggles Details, and `Alt+W` opens the next request from inside Pi. Pins and follow view are opt-in for hands-on work. Pi runs the agents; tmux keeps them alive. Hub also organizes sessions and attaches project-local Skills and MCP.
 
+The user follows goals, not transcripts. Agents work alone and come to the user when they need a decision, with what is needed to make it. Between requests, a session shows what it is trying to achieve, how far along it is and what it does now. The full conversation is there to open, never something the user must read to keep up.
+
 ## Two sibling surfaces
 
 Hub has two front ends: the terminal dashboard and the web app. The web app started as a small phone inbox. It is now a sibling of the dashboard, not a lesser companion.
