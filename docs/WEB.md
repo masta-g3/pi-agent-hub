@@ -5,7 +5,7 @@
 To set it up, reach it from your phone, and turn on notifications, see [Web app setup](CONFIG.md#web-app).
 
 - **Use it:** [The list](#the-list) · [Preview](#preview) · [Answer](#answer-a-question) · [Conversation](#chat) · [Reply](#reply-box)
-- **Manage sessions:** [New session](#new-session) · [Actions](#palette-and-session-actions) · [Fork from message](#fork-from-message) · [Model](#model-and-effort) · [Subagents](#subagents)
+- **Manage sessions:** [New session](#new-session) · [Actions](#palette-and-session-actions) · [Edit a message](#edit-an-earlier-message) · [Model](#model-and-effort) · [Subagents](#subagents)
 - **More:** [Board and Usage](#usage-board-and-repo-view) · [Phone](#on-a-phone) · [Keys](#keys-and-help) · [Theme](#look) · [Limits](#not-in-the-web-app)
 
 Sessions that were already open when you updated Hub need `/reload` in Pi before every feature works here.
@@ -126,23 +126,33 @@ If the session moved to another conversation since the page showed it, Hub refus
 
 To filter the list, type in **All actions** and choose a **Status:**, **Lifecycle:**, or **Group:** entry, or **Filter sessions by “…”**. Tap a filter under the tabs to remove it. Filters are part of the page's address, so you can bookmark them.
 
-## Fork from message
+## Edit an earlier message
 
-Change an earlier prompt and send it in a new session.
+Change a message you sent and continue from there, in the same session or in a new one.
 
-1. Open **Conversation**, tap one of your messages, then its pencil. You can also search **Fork from message…** in **All actions**.
+1. Open **Conversation**, tap one of your messages, then its pencil. You can also search **Edit or fork from message…** in **All actions**.
 2. Edit the text in the reply box.
-3. Choose **Send in new session** (`⌘Enter` or `Ctrl+Enter`).
-
-The new session has the history above **Copied up to here** and no linked ticket. **Both sessions can change the same files, and Hub does not undo any file changes.**
+3. Choose **Send here** or **Send in new session**. `⌘Enter` or `Ctrl+Enter` means Send here when it is offered, else a new session.
 
 **Pause** goes back to your reply and keeps the edit. **Resume edit** returns to it.
+
+Hub does not undo any file changes, whichever way you send it. Commands, skills, prompts with images, and prompts over 64 KiB cannot be edited.
+
+### Send here
+
+The agent continues from before that message, with your edit in its place. The later messages are kept in the earlier version: `‹ 1/2 ›` under the message switches between versions. Your next reply continues the version on screen, and the workflow step and ticket follow it.
+
+Send here and the version arrows are off while the agent works, compacts, has an open question or has messages waiting. If the edit may already have been sent, Hub says so and does not send it again. Check the conversation first.
+
+If you see only **Send in new session**, run `/reload` in Pi. In a Hub worktree you see only **Send here**, because those sessions cannot be forked.
+
+### Send in new session
+
+The new session has only the history before that message, and no linked ticket. If the agent can name sessions, it is asked for a new name on the first turn. The original keeps working, and **both sessions can change the same files.**
 
 If you see **Not sent** or an uncertain result, use **Check for my fork** or **Open fork**. Neither sends the text again. If the new session stays pending, resume it in the terminal dashboard.
 
 The original's name beside **From** in the new session's summary leads back. In the original, **1 fork ›** under the prompt leads to the new session.
-
-Commands, skills, prompts with images, and prompts over 64 KiB cannot be edited this way.
 
 ## Model and effort
 

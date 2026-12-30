@@ -95,6 +95,8 @@ export interface SessionInteractionState extends LastWords { answerChannel?: "rp
   task?: string;
   /** Only a helper's bridge sends it: its page can write to it. An older one is read only and never does. */
   takesWrites?: true;
+  /** This bridge can edit a prompt in place and switch its versions; `unavailable` says why not now. An older bridge never sends it. */
+  editHere?: { unavailable?: string };
   /** What the last Stop left in Pi's editor, so a reloaded or second page offers it too. */
   returned?: ReturnedOffer;
   /** Skills loaded in this Pi session that `/skill:<name>` runs; reply completion and workflow chips use them. */
@@ -171,6 +173,8 @@ export const FORK_PREPARATION_MS = 15_000;
 export const FORK_VERSION_ERROR = "Editing earlier prompts requires Pi 1.11.0 or newer";
 /** The bridge's and the engine's words for a prompt that is no longer the one shown: this selection can never be sent. */
 export const forkPromptChanged = (reason: string) => /^(?:Conversation branch changed|The selected prompt changed|Fork (?:source|history) changed)$/u.test(reason);
+/** What became of a move. `refused` is certain: nothing was sent. After `unconfirmed` the edit may have been. */
+export type MoveResult = { delivery: "accepted" | "unconfirmed" } | { delivery: "refused"; reason: string };
 export type ForkDelivery = "accepted" | "saved-not-sent" | "unconfirmed" | "unsupported";
 export interface ForkPreparation { handle: string; file: string; piSessionId: string; device: string; inode: string; boundary: string }
 export const isForkUuid = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
@@ -188,12 +192,17 @@ export type InteractionRequest = InteractionTarget & { version: 1; id: string } 
   | ({ kind: "check-fork" } & ForkSelection)
   | ({ kind: "prepare-fork"; submissionId: string; childId: string } & ForkSelection)
   | { kind: "publish-fork"; handle: string }
+  /** Continue this conversation from before a prompt with its edited text; what followed stays as another version. */
+  | ({ kind: "edit-here"; text: string } & ForkSelection)
+  /** Show a version `PromptVersions` names; the next message continues it. */
+  | { kind: "show-version"; branchId: string; entryId: string }
   | { kind: "deliver-fork"; token: string; text: string }
   | { kind: "submit-answer"; toolCallId: string; answers: AnswerInput[] }
   | { kind: "run-shortcut"; key: string; expectedSend: string }
-  | { kind: "send-message"; text: string; delivery: MessageDelivery }
+  /** `branchId`: the branch the reader wrote it under; absent, the message goes to whichever is live. */
+  | { kind: "send-message"; text: string; delivery: MessageDelivery; branchId?: string }
   /** A literal caption and its images, dispatched to Pi together; never expanded as a command or template. */
-  | { kind: "send-images"; text: string; images: ReplyImage[]; delivery: MessageDelivery }
+  | { kind: "send-images"; text: string; images: ReplyImage[]; delivery: MessageDelivery; branchId?: string }
   | { kind: "stop" }
   /**
    * Move the messages a Stop put into Pi's editor to the caller, by that Stop's token. `claim` is the caller's own id:
@@ -244,7 +253,7 @@ export interface TakenBack { accepted: true; text: string }
 export interface StopResult { accepted: true; returned?: ReturnedMessages }
 export const RETURNED_BYTES_MAX = 64 * 1024;
 export interface InteractionIdentity { piSessionId: string; instanceId: string }
-export type InteractionResult = { delivery: ForkDelivery } | ForkPreparation | SessionInteractionState | ConversationRead | Picture | ToolDetail | SessionModels | InteractionIdentity | StopResult | TakenBack | QueuedChanged | MessageSent | { text: string } | { accepted: true };
+export type InteractionResult = { delivery: ForkDelivery } | MoveResult | ForkPreparation | SessionInteractionState | ConversationRead | Picture | ToolDetail | SessionModels | InteractionIdentity | StopResult | TakenBack | QueuedChanged | MessageSent | { text: string } | { accepted: true };
 export type InteractionResponse = Partial<InteractionTarget> & { managedId: string; version: 1; id: string } & ({ ok: true; result: InteractionResult } | { ok: false; error: string });
 const identifier = (value: unknown): value is string => typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 /**
@@ -276,7 +285,8 @@ export const responseCap = (request: InteractionRequest): number => request.kind
   : request.kind === "read-queued" || request.kind === "change-queued" ? INTERACTION_BYTE_CAP + 1024 : INTERACTION_BYTE_CAP;
 export const validPictureRef = (entryId: unknown, index: unknown): boolean => identifier(entryId) && Number.isInteger(index) && Number(index) >= 0;
 const digest = (value: unknown) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
-export const validForkSelection = (value: Partial<ForkSelection>) => identifier(value.branchId) && identifier(value.entryId) && digest(value.forkToken);
+export const validVersion = (value: { branchId?: unknown; entryId?: unknown }): value is { branchId: string; entryId: string } => identifier(value.branchId) && identifier(value.entryId);
+export const validForkSelection = (value: Partial<ForkSelection>) => digest(value.forkToken) && validVersion(value);
 export function sameInteractionTarget(a?: Partial<InteractionTarget>, b?: Partial<InteractionTarget>): boolean {
   return a?.managedId === b?.managedId && a?.piSessionId === b?.piSessionId && a?.instanceId === b?.instanceId;
 }
@@ -295,12 +305,14 @@ export function parseInteractionRequest(value: unknown): InteractionRequest | un
       || value.change === "edit" && typeof value.text === "string" && Boolean(value.text.trim()) || value.change === "move" && (value.delivery === "steer" || value.delivery === "followUp"))
     || value.kind === "take-back" && isForkUuid(value.token) && isForkUuid(value.claim)
     || value.kind === "publish-fork" && isForkUuid(value.handle)
+    || value.kind === "edit-here" && validForkSelection(value) && typeof value.text === "string"
+    || value.kind === "show-version" && validVersion(value)
     || value.kind === "deliver-fork" && isForkUuid(value.token) && validForkText(value.text) && value.images === undefined
     || value.kind === "set-model" && modelId(value.provider) && modelId(value.model) && (value.thinking === undefined || (THINKING_LEVELS as readonly unknown[]).includes(value.thinking))
     || value.kind === "read" && (value.before === undefined || text(value.before)) && (value.branchId === undefined || text(value.branchId)) && (value.limit === undefined || Number.isInteger(value.limit) && Number(value.limit) > 0 && Number(value.limit) <= 20)
       && (value.since === undefined || text(value.since) && value.before === undefined) && (value.tools === undefined || value.tools === true) && optionalTrue(value.live)
-    || value.kind === "send-message" && typeof value.text === "string" && Boolean(value.text.trim()) && DELIVERIES.includes(value.delivery) && value.images === undefined
-    || value.kind === "send-images" && DELIVERIES.includes(value.delivery) && imageReplyError(value.text, value.images) === undefined
+    || value.kind === "send-message" && typeof value.text === "string" && Boolean(value.text.trim()) && DELIVERIES.includes(value.delivery) && value.images === undefined && (value.branchId === undefined || identifier(value.branchId))
+    || value.kind === "send-images" && DELIVERIES.includes(value.delivery) && imageReplyError(value.text, value.images) === undefined && (value.branchId === undefined || identifier(value.branchId))
     || value.kind === "run-shortcut" && text(value.key) && text(value.expectedSend)
     || value.kind === "submit-answer" && text(value.toolCallId) && Array.isArray(value.answers) && value.answers.length <= 4 && value.answers.every(isAnswerInput)) return value as unknown as InteractionRequest;
 }
@@ -392,6 +404,8 @@ const isExchange = (value: unknown): boolean => isObject(value) && optionalText(
 const isPictureRef = (value: unknown): boolean => isObject(value) && validPictureRef("entry", value.index) && Number.isFinite(value.bytes)
   && (value.type === undefined || (IMAGE_MIME_TYPES as readonly unknown[]).includes(value.type) && Number(value.width) > 0 && Number(value.height) > 0);
 
+const isVersions = (value: unknown): boolean => isObject(value) && Number.isInteger(value.index) && Number(value.index) > 0 && Number.isInteger(value.count) && Number(value.count) > 1
+  && Number(value.index) <= Number(value.count) && [value.previous, value.next].every((id) => id === undefined || identifier(id));
 const optionalTime = (value: unknown) => value === undefined || nonnegativeFinite(value);
 const messageText = (value: unknown) => typeof value === "string" && [...value].length <= LAST_MESSAGE_CHARS + 1;
 /** An age, a count or an anchor only comes with the text it describes. */
@@ -423,6 +437,7 @@ function validResult(request: InteractionRequest, value: unknown): value is Inte
     && (value.shortcutDisabledReason === undefined || typeof value.shortcutDisabledReason === "string")
     && (value.messageDelivery === undefined || value.messageDelivery === "idle" || value.messageDelivery === "busy")
     && optionalTrue(value.imageInput) && optionalTrue(value.takesWrites)
+    && (value.editHere === undefined || isObject(value.editHere) && optionalText(value.editHere.unavailable))
     && validLastWords(value, request.live === true)
     && (value.thinking === undefined || request.live === true && value.thinking === true)
     && (value.queued === undefined || isQueuedMessages(value.queued))
@@ -439,6 +454,7 @@ function validResult(request: InteractionRequest, value: unknown): value is Inte
       && (item.toolCallId === undefined || typeof item.toolCallId === "string") && (item.interim === undefined || item.interim === true)
       && (item.at === undefined || Number.isFinite(item.at)) && (item.started === undefined || Number.isFinite(item.started)) && (item.until === undefined || Number.isFinite(item.until))
       && (item.forkToken === undefined || item.role === "user" && !item.truncated && identifier(item.id) && validForkText(item.text) && digest(item.forkToken))
+      && (item.versions === undefined || item.role === "user" && isVersions(item.versions))
       // Tool lines only answer a read that asked for them.
       && (request.tools === true || item.tools === undefined && item.moreTools === undefined)
       && (item.tools === undefined || Array.isArray(item.tools) && item.tools.length <= TOOL_LINES_MAX && item.tools.every(isToolLine))
@@ -454,6 +470,7 @@ function validResult(request: InteractionRequest, value: unknown): value is Inte
     && value.models.every((entry) => isObject(entry) && modelId(entry.provider) && modelId(entry.id) && (entry.name === undefined || typeof entry.name === "string" && [...entry.name].length <= MODEL_NAME_CHARS)
       && Array.isArray(entry.levels) && entry.levels.every((level) => (THINKING_LEVELS as readonly unknown[]).includes(level)));
   if (kind === "deliver-fork") return value.delivery === "accepted" || value.delivery === "unconfirmed" || value.delivery === "saved-not-sent" || value.delivery === "unsupported";
+  if (kind === "edit-here" || kind === "show-version") return value.delivery === "accepted" || value.delivery === "unconfirmed" || value.delivery === "refused" && typeof value.reason === "string";
   if (kind === "prepare-fork") return isForkUuid(value.handle) && identifier(value.piSessionId) && value.piSessionId !== request.piSessionId
     && typeof value.file === "string" && value.file.length < 4096 && !value.file.includes("\0") && isAbsolute(value.file) && value.file.endsWith(`_${value.piSessionId}.jsonl`)
     && typeof value.device === "string" && /^\d{1,20}$/.test(value.device) && typeof value.inode === "string" && /^\d{1,20}$/.test(value.inode)

@@ -485,13 +485,15 @@ Change an earlier prompt and send it in a new session. Select a running session 
 1. Pick a prompt. Type to search. **Earlier prompts** loads more.
 2. Edit the text and press `Enter` to send it. `Ctrl+J` adds a line, `Ctrl+X` discards the edit, and `Esc` closes the editor.
 
-The new session has only the history before that prompt, and no linked ticket. **Both sessions can change the same files, and Hub does not undo any file changes.**
+The new session has only the history before that prompt, and no linked ticket. If the agent can name sessions, it is asked for a new name on the first turn. **Both sessions can change the same files, and Hub does not undo any file changes.**
 
 Commands, skills, prompts with images, and prompts over 64 KiB are not listed.
 
 If Hub says **Not sent** or **Not confirmed**, it keeps your edit and does not send it again. Check the new session first. If the original changed meanwhile, you can only copy the edit (`Ctrl+Y` on macOS) or discard it.
 
 **Go to original** and **Go to fork** in `:` move between the two.
+
+To continue in the same session instead, use Pi's own `/tree`, or **Send here** in the [web app](WEB.md#send-here).
 
 ## Project-scoped Skills and MCP
 

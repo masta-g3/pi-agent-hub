@@ -41,6 +41,8 @@ export interface ConversationItem {
   pictures?: PictureRef[];
   /** Pictures of that message past `IMAGE_COUNT_MAX`, only counted. */
   morePictures?: number;
+  /** Only on a prompt sent in more than one version. Absent from extensions that predate it. */
+  versions?: PromptVersions;
   /** Only for a reader that asked for live text: the agent message's own time, which names the same message in `LiveText`. */
   started?: number;
 }
@@ -50,6 +52,12 @@ export interface ConversationItem {
  * names an entry only when it records it. Never the agent's thoughts or a tool call.
  */
 export interface LiveText { at: number; text: string; truncated?: true }
+
+/**
+ * A prompt's place among its versions, oldest first. `previous` and `next` name the version beside it; one that exists
+ * by `index` and `count` but is not named cannot be shown, because Pi can only move to before it (`versionEnd()`).
+ */
+export interface PromptVersions { index: number; count: number; previous?: string; next?: string }
 
 /** An answered or cancelled questionnaire, with what was chosen, typed and noted per question. */
 export interface Exchange { questions: ExchangeQuestion[]; note?: string; cancelled?: true }
@@ -175,6 +183,59 @@ export function forkPromptText(entry: unknown): string | undefined {
 
 export function forkPromptToken(entry: unknown): string | undefined {
   if (forkPromptText(entry) !== undefined) return createHash("sha256").update(JSON.stringify(entry)).digest("hex");
+}
+
+type TreeEntry = { id: string; parentId: string | null; type: string; message?: { role?: unknown } };
+const isUserEntry = (entry: TreeEntry) => entry.type === "message" && entry.message?.role === "user";
+
+/** The entry to move to for the newest state of a version, or undefined when Pi would land before it instead. */
+export function versionEnd(entries: readonly unknown[], version: string): string | undefined {
+  return versionEnds(entries as TreeEntry[]).get(version);
+}
+
+/** Per entry, the last written entry under it, where Pi can move to that one. */
+function versionEnds(entries: readonly TreeEntry[]): Map<string, string> {
+  const last = new Map<string, number>();
+  // A child is always written after its parent.
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const { id, parentId } = entries[index]!;
+    const newest = Math.max(index, last.get(id) ?? 0);
+    last.set(id, newest);
+    if (parentId !== null) last.set(parentId, Math.max(newest, last.get(parentId) ?? 0));
+  }
+  return new Map([...last].flatMap(([id, index]) => {
+    const end = entries[index]!;
+    return isUserEntry(end) || end.type === "custom_message" ? [] : [[id, end.id] as const];
+  }));
+}
+
+/**
+ * The versions of the branch's prompts, by prompt. Versions follow the same earlier message. Their parents can differ:
+ * extensions write entries of their own after a move, and Pi writes a changed system prompt right before a prompt.
+ */
+export function promptVersions(entries: readonly unknown[], branch: readonly unknown[]): Map<string, PromptVersions> {
+  const versions = new Map<string, PromptVersions>();
+  // Without another branch, the usual case, there is nothing to walk.
+  if (entries.length <= branch.length) return versions;
+  const all = entries as TreeEntry[];
+  const follows = new Map<string, string>();
+  const places = new Map<string, string[]>();
+  for (const entry of all) {
+    const place = entry.parentId === null ? "" : follows.get(entry.parentId) ?? "";
+    follows.set(entry.id, entry.type === "message" && entry.message?.role !== "system" || entry.type === "custom_message" ? entry.id : place);
+    if (isUserEntry(entry)) places.set(place, [...places.get(place) ?? [], entry.id]);
+  }
+  const live = new Set((branch as TreeEntry[]).map(({ id }) => id));
+  let ends: Map<string, string> | undefined;
+  for (const ids of places.values()) {
+    const index = ids.length > 1 ? ids.findIndex((id) => live.has(id)) : -1;
+    if (index < 0) continue;
+    ends ??= versionEnds(all);
+    const beside = (id: string | undefined) => id !== undefined && ends!.has(id) ? id : undefined;
+    const previous = beside(ids[index - 1]), next = beside(ids[index + 1]);
+    versions.set(ids[index]!, { index: index + 1, count: ids.length, ...(previous ? { previous } : {}), ...(next ? { next } : {}) });
+  }
+  return versions;
 }
 
 function item(id: string, role: ConversationItem["role"], source: string, at?: number): ConversationItem | undefined {
@@ -595,7 +656,7 @@ const toolCalls = (message: RecordValue | undefined): RecordValue[] => message?.
  */
 export function readConversation(
   branch: readonly unknown[],
-  options: { branchId: string; before?: string; limit?: number; tools?: boolean; live?: boolean; forks?: boolean; notice?: ConversationNotice; cwd?: string; toolMs?: (toolCallId: string) => number | undefined; toolSoFar?: (toolCallId: string) => ToolSoFar | undefined },
+  options: { branchId: string; before?: string; limit?: number; tools?: boolean; live?: boolean; forks?: boolean; versions?: ReadonlyMap<string, PromptVersions>; notice?: ConversationNotice; cwd?: string; toolMs?: (toolCallId: string) => number | undefined; toolSoFar?: (toolCallId: string) => ToolSoFar | undefined },
 ): ConversationPage {
   const limit = Math.min(20, Math.max(1, Math.floor(options.limit ?? 20)));
   // An item's id starts with its entry's.
@@ -682,6 +743,8 @@ export function readConversation(
           const token = forkPromptToken(entry);
           if (token) said.forkToken = token;
         }
+        const versions = said?.role === "user" && options.versions?.get(entry.id);
+        if (said && versions) said.versions = versions;
         push(said && working ? { ...said, interim: true } : said);
       }
       if (message.role !== "assistant" || !Array.isArray(content)) continue;

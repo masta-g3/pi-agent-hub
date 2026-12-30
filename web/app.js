@@ -601,6 +601,7 @@ function answerable(session, data) {
 
 let detailToken = 0;
 let detailLoading = false;
+let detailRun = Promise.resolve();
 let detailAgain = false;
 /** The read in flight, so Retry can let go of one that hangs. */
 let detailAbort;
@@ -636,12 +637,15 @@ const announcer = h("p", { class: "sr announcer", "aria-live": "polite" });
 document.body.append(announcer);
 const announce = (text) => { announcer.textContent = text.length > 200 ? `${text.slice(0, 200)}…` : text; };
 
-/** One read at a time. A call during a read discards that read's result and reads once more after it. */
-async function loadDetail() {
-  if (!route()) return;
+/** One read at a time. A call during a read discards that read's result and reads once more after it. Resolves after the last. */
+function loadDetail() {
+  if (!route()) return Promise.resolve();
   detailToken += 1;
-  if (detailLoading) { detailAgain = true; return; }
-  detailLoading = true;
+  if (detailLoading) detailAgain = true;
+  else { detailLoading = true; detailRun = readDetail(); }
+  return detailRun;
+}
+async function readDetail() {
   try {
     do {
       detailAgain = false;
@@ -688,7 +692,7 @@ async function loadDetail() {
       }
       if (state.readFail?.id === id && !state.readFail.retry) state.readFail = undefined;
       if (missing || !data?.session || (expect && data.session.piSessionId !== expect.piSessionId)) state.detail = { id, missing: true };
-      else applyDetail(id, data, preview);
+      else { applyDetail(id, data, preview); rebindEdit(); }
       render(false);
     } while (detailAgain);
   } finally { detailLoading = false; }
@@ -809,6 +813,8 @@ function applyDetail(id, data, preview = false) {
   // A jump and an Earlier read belong to the branch they were made on; a late answer is ignored by its token.
   if (branchId !== chat.branchId) {
     chat.hold = undefined;
+    // `showVersion()` places the reader itself: a replaced transcript would open at its end first.
+    if (chat.switching) chat.following = false;
     // An opened call was read on the branch the session left.
     chat.openCalls.clear();
     chat.calls.clear();
@@ -1304,6 +1310,8 @@ async function undoLast() {
 }
 
 const target = (session) => ({ piSessionId: session.piSessionId, instanceId: session.instanceId });
+/** The branch a reply is written under, where Hub can switch it: another page can show another version meanwhile. */
+const shownBranch = (session) => state.chat?.id === viewOf(session) && openInteraction()?.editHere && state.chat.branchId !== undefined ? { branchId: state.chat.branchId } : {};
 /** Mark read records the request shown, or none. */
 /** Wake ends the exact snooze the page showed; the request comes back as due at once. */
 const wake = (shown) => write({ id: shown.id }, "wake", { piSessionId: shown.piSessionId, requestId: shown.requestId, revision: shown.revision }, "Woke");
@@ -3094,7 +3102,7 @@ function composer(session, interaction, blocked, keys) {
     }
     let message;
     stayAfterReply(session);
-    const result = await write(session, "reply", { ...target(session), text: wire, delivery }, DELIVERY_RECEIPTS[delivery], { onAccepted: (data) => { message = data.message; } });
+    const result = await write(session, "reply", { ...target(session), ...shownBranch(session), text: wire, delivery }, DELIVERY_RECEIPTS[delivery], { onAccepted: (data) => { message = data.message; } });
     if (reply) {
       state.sent = result === "accepted" || result === "unknown"
         ? state.sent.map((entry) => entry.localId === reply.localId ? { ...entry, status: result, message } : entry)
@@ -3138,7 +3146,7 @@ function composer(session, interaction, blocked, keys) {
     if (state.chat?.id === session.id) { state.sent = [...state.sent, reply]; state.chat.following = true; }
     let message;
     stayAfterReply(session);
-    const result = await write(session, "reply", { ...target(session), text, delivery, images }, what, { onAccepted: (data) => { message = data.message; }, type: IMAGE_REPLY_TYPE, timeout: IMAGE_WRITE_TIMEOUT_MS });
+    const result = await write(session, "reply", { ...target(session), ...shownBranch(session), text, delivery, images }, what, { onAccepted: (data) => { message = data.message; }, type: IMAGE_REPLY_TYPE, timeout: IMAGE_WRITE_TIMEOUT_MS });
     state.sent = result === "accepted" || result === "unknown"
       ? state.sent.map((entry) => entry.localId === reply.localId ? { ...entry, status: result, message } : entry)
       : state.sent.filter((entry) => entry.localId !== reply.localId);
@@ -3517,8 +3525,8 @@ const noticeLine = ({ kind, title, text }) => kind === "failed"
   ? h("div", { class: "turn-notice" }, h("p", { class: "notice-title fault" }, h("span", { "aria-hidden": "true" }, `${nerd.error} `), title), text && h("p", { class: "pre" }, text))
   : h("p", { class: "turn-notice" }, h("strong", {}, `${title}.`), text && ` ${text}`);
 
-/** One message. Only the agent writes Markdown; what a person typed is shown as typed, minus Pi's expansions. `replaced`: the prompt an edit takes the place of. `forks`: the sessions made from this prompt. `cutOff`: a question that nothing can answer any more. */
-function turn(item, time, replaced = false, forks = [], cutOff) {
+/** One message. Only the agent writes Markdown; what a person typed is shown as typed, minus Pi's expansions. `replaced`: what the prompt an edit takes the place of says. `forks`: the sessions made from this prompt. `cutOff`: a question that nothing can answer any more. */
+function turn(item, time, replaced = "", forks = [], cutOff) {
   // A kind this page does not know yet is still shown, as plain text under its own name.
   const role = String(item.role);
   // Not a message: a rule across the transcript where Pi summarized what came before.
@@ -3543,7 +3551,8 @@ function turn(item, time, replaced = false, forks = [], cutOff) {
     h("div", { class: QUIET_ROLES.has(role) ? "turn-role sr" : "turn-role" }, label),
     // The pencil hangs at the bubble's left tail, so choosing a prompt moves nothing.
     role === "user" ? h("div", { class: "bubble" }, body) : body,
-    replaced && h("div", { class: "turn-state" }, "Replaced in the new session"),
+    replaced && h("div", { class: "turn-state" }, replaced),
+    item.versions && versionSwitch(item),
     // Below the bubble and outside it: it moves neither the pencil nor the chosen prompt.
     // A press keeps focus: an open box that lost it would shift the page and move the mark away before release.
     forks.length > 0 && h("button", { class: "link-btn fork-mark", type: "button", onpointerdown: (event) => event.preventDefault(), onclick: () => goToFork(turnsBinding(), item.id) }, `${plural(forks.length, "fork")} ›`));
@@ -4087,7 +4096,7 @@ function stepTurn(delta) {
   showStatus(bound.chat.before ? "First loaded prompt · Earlier messages loads more" : "First prompt");
 }
 
-/** The palette's two prompt steps: Jump to turn, and Fork from message, which lists only the prompts that can be edited. */
+/** The palette's two prompt steps: Jump to turn, and Edit or fork from message, which lists only the prompts that can be edited. */
 const PROMPT_STEPS = new Set(["turns", "fork-message"]);
 /**
  * The palette's prompt steps: Earlier (one page per press, with its pending, failure and Retry), the prompts
@@ -4331,17 +4340,17 @@ function renderDetail() {
     const time = item.at !== undefined && (lastAt === undefined || item.at - lastAt >= TIME_GAP_MS) ? timeLabel(item.at) : "";
     if (item.at !== undefined) lastAt = item.at;
     if (!item.interim) {
-      const replaced = item.id === target?.entryId;
+      const replaced = item.id === target?.entryId && (hereOffered() ? "Replaced by your edit" : "Replaced in the new session");
       if (replaced) {
         const first = !chat.before && !chat.items.slice(0, chat.items.indexOf(item)).some((earlier) => earlier.role !== "compaction");
-        turns.push(["cut", String(first), () => h("p", { class: "cut" }, first ? "No earlier messages" : "Copied up to here")]);
+        turns.push(["cut", `${first}:${hereOffered()}`, () => h("p", { class: "cut" }, first ? "No earlier messages" : hereOffered() ? "Kept up to here" : "Copied up to here")]);
       }
       const made = item.role === "user" ? forksOf(item.id) : [];
       const mark = made.map((fork) => `${fork.id}:${fork.piSessionId}`).join(" ");
       // Read as it was written, the answer keeps its element, without a time above it that would move its words.
       const adopted = chat.adopted.get(item.id);
       const cutOff = item === interrupted ? notice : undefined;
-      turns.push([`t:${item.id}`, adopted ? [item] : [item, time, replaced, mark, JSON.stringify(cutOff)], adopted ? () => settleLive(adopted, item) : () => turn(item, time, replaced, made, cutOff)]);
+      turns.push([`t:${item.id}`, adopted ? [item] : [item, time, replaced, mark, JSON.stringify([cutOff, item.versions])], adopted ? () => settleLive(adopted, item) : () => turn(item, time, replaced, made, cutOff)]);
       continue;
     }
     // A run of work between your message and the agent's reply: its notes, and between them each run of calls as one line.
@@ -4444,6 +4453,7 @@ function renderDetail() {
   held();
   if (request) sync(body.hubParts.get("request").el, request.parts);
   placePencil(parent ? undefined : session, chat);
+  syncVersions(body);
   // Answer from the palette: the form's first choice takes focus once the form is there.
   if (state.answerFocus === detail.id && interaction) {
     state.answerFocus = undefined;
@@ -4551,15 +4561,17 @@ function syncSessionDock(dock, body, session, { chat, interaction, unavailable, 
   if (typing && box && Boolean(typing.dataset.edit) === Boolean(box.dataset.edit)) box.focus();
 }
 
-// ---- edit an earlier message in a new session ----
+// ---- edit an earlier message, here or in a new session ----
 
 /*
  * One edit per conversation (`state.edits`): { binding, original, text, stale, error, attempt, sending, checking }.
  * `binding` is the exact prompt: session, Pi conversation, bridge, branch, entry and its token. `text` is set only once
  * it differs from the prompt. `attempt` names a send, stored before it leaves, so a lost answer is looked up and never
- * sent again. `original`, `sending` and `checking` are page memory. The reply draft is never read or written here.
+ * sent again; one sent in this session (`attempt.here`) made no session, so the conversation itself is the only proof.
+ * `original`, `sending`, `checking` and `rebind` are page memory. The reply draft is never read or written here.
  */
 const EDIT_LOST = "The answer was lost. Your edit may have been sent.";
+const HERE_LOST = "Your edit may have been sent. Check the conversation before sending it again.";
 const EDIT_CHANGED = "Conversation changed. This edit can only be copied.";
 const ATTEMPT_WORDS = { "saved-not-sent": "Not sent.", unconfirmed: "Check this fork before resending.",
   found: "Found your new session. Check it for your edit.", "not-confirmed": "No new session found. That does not prove it failed.",
@@ -4597,15 +4609,28 @@ function leaveEdit() {
 }
 
 const openInteraction = () => state.detail?.id === viewKey() ? state.detail.data?.interaction : undefined;
-/** Why no message of the open conversation can be edited now: undefined when this view has no such action, "" when one can. */
-function forkUnavailable() {
+/** Why an edit cannot do this in the open conversation now, by its bridge's facts: undefined when this view has no such action, "" when it can. */
+function editCheck(reason) {
   if (childRoute() || previewRoute()) return undefined;
   const interaction = openInteraction();
   if (!interaction) return state.detail?.data?.unavailable;
   const session = openRow();
   const read = state.detail.data.session;
   if (!session || session.piSessionId !== read.piSessionId || session.instanceId !== read.instanceId) return "Conversation changed · Wait for it to load";
-  return interaction.messageFork ? "" : interaction.messageForkUnavailable;
+  return reason(interaction);
+}
+const forkUnavailable = () => editCheck(({ messageFork, messageForkUnavailable }) => messageFork ? "" : messageForkUnavailable);
+/** Whether this session's Pi can edit in place at all; `hereUnavailable()` says whether it can now. */
+const hereOffered = () => Boolean(openInteraction()?.editHere);
+const hereUnavailable = () => editCheck(({ editHere }) => editHere && (editHere.unavailable ?? ""));
+/** Why no message can be edited in either way. An edit can be written while the agent works. */
+const editUnavailable = () => hereOffered() ? editCheck(() => "") : forkUnavailable();
+/** What helps against each reason the bridge gives. */
+const HERE_ADVICE = { "Agent is working": "Stop it", "Agent is compacting": "Wait for it", "The agent has an open question": "Answer it", "Messages are waiting in Pi": "Let them run" };
+/** The reason as the page says it; `edit` also names the way that is still open to an edit. */
+function hereReason(reason, edit = false) {
+  const advice = HERE_ADVICE[reason];
+  return advice ? `${reason}. ${advice}${edit && forkUnavailable() === "" ? ", or send in a new session" : " first"}.` : reason;
 }
 /** The prompt the pencil is on: the one tapped or jumped to, none when that one cannot be edited, else the newest that can. */
 function pickedPrompt(chat) {
@@ -4630,11 +4655,11 @@ function pickPrompt(event) {
   render(false);
 }
 /** One pencil for the page, moved to the chosen prompt, so a poll never rebuilds it under a press. */
-const pencil = h("button", { class: "pencil", type: "button", "aria-label": "Edit in new session", title: "Edit in new session",
+const pencil = h("button", { class: "pencil", type: "button", "aria-label": "Edit message", title: "Edit message",
   onpointerdown: (event) => event.preventDefault(),
   onclick: () => { const item = state.chat && pickedPrompt(state.chat); if (item) startEdit(turnsBinding(), item.id); } }, glyphIcon(nerdIcons.tools.edit));
 function placePencil(session, chat) {
-  const item = session && chat && !state.edit && forkUnavailable() === "" ? pickedPrompt(chat) : undefined;
+  const item = session && chat && !state.edit && editUnavailable() === "" ? pickedPrompt(chat) : undefined;
   const bubble = item && turnEl(item.id)?.querySelector(".bubble");
   if (!bubble) pencil.remove();
   else if (pencil.parentElement !== bubble) bubble.append(pencil);
@@ -4688,7 +4713,7 @@ function cutShows() {
 function startEdit(bound, id) {
   const session = openRow();
   const item = turnsCurrent(bound) && bound.chat.items.find((entry) => entry.id === id);
-  const current = () => item && editablePrompt(item) && sourceCurrent(bound) && forkUnavailable() === ""
+  const current = () => item && editablePrompt(item) && sourceCurrent(bound) && editUnavailable() === ""
     && bound.chat.items.some((entry) => entry.id === id && entry.forkToken === item.forkToken);
   if (!session?.instanceId || !current()) { showStatus("Conversation changed · Choose the message again"); return; }
   const key = draftKey(session);
@@ -4879,6 +4904,64 @@ async function sendEdit(id, edit) {
   if (viewKey() === id) void loadDetail();
 }
 
+/** Send the edit once, in this session. A refusal is certain; anything else but "accepted" may have been sent. */
+async function sendHere(id, edit) {
+  const session = openRow();
+  const shown = state.edit;
+  if (session?.id !== id || editing(session) !== edit || edit.sending || edit.checking || edit.checkFailed || edit.attempt || state.pending.has(id) || state.stale
+    || editStale(session, edit) || editRefusal(editText(edit)) !== undefined) return;
+  const unavailable = hereUnavailable();
+  if (unavailable !== "") { if (unavailable) showStatus(hereReason(unavailable, true)); return; }
+  const { managedId, ...selection } = edit.binding;
+  const { key } = shown;
+  edit.attempt = { here: true };
+  edit.sending = true;
+  edit.error = undefined;
+  flushDrafts();
+  state.pending.add(id);
+  detailToken += 1;
+  announce("Sending your edit");
+  render();
+  const { kind, status, data } = await post(`/api/sessions/${managedId}/edit-here`, { ...selection, text: editText(edit) });
+  state.pending.delete(id);
+  edit.sending = false;
+  if (kind === "accepted" && data?.status === "accepted") {
+    const receipt = { kind: "accepted", text: ["Accepted", "Edit sent", clock()].join(" · ") };
+    state.receipts.set(id, receipt);
+    announce(`Receipt: ${receipt.text}`);
+    const reading = state.edit === shown;
+    if (state.edits.get(key) === edit) dropEdit(key);
+    render();
+    // The reply takes the edit's place under a keyboard; a phone's would cover the answer.
+    if (reading && desk.matches && viewKey() === id && !settings.open) document.querySelector(".dock textarea")?.focus({ preventScroll: true });
+  } else if (kind === "rejected" && status < 500 && data?.status === "refused" && typeof data.error === "string") {
+    edit.attempt = undefined;
+    if (data.stale) edit.stale = true;
+    // The conversation can have moved and come back: the next read says whether this message is on it.
+    else edit.rebind = true;
+    // A passing reason is said once; the note under the text follows it live.
+    if (HERE_ADVICE[data.error]) showStatus(`Not sent. ${hereReason(data.error, true)}`);
+    else { edit.error = data.error; announce(`Not sent. ${edit.error}`); }
+    render();
+  } else {
+    announce(HERE_LOST);
+    if (state.edit === shown) pauseEdit(false);
+    render();
+  }
+  flushDrafts();
+  if (viewKey() === id) void loadDetail();
+}
+/** After a refused send in place: the same message, on the branch the conversation is on now, is still the one being edited. */
+function rebindEdit() {
+  const session = state.detail?.data?.session;
+  const edit = session && state.edits.get(draftKey(session));
+  if (!edit?.rebind || edit.sending) return;
+  edit.rebind = undefined;
+  if (state.chat?.branchId === undefined || editItem(edit)?.forkToken !== edit.binding.forkToken) return;
+  edit.binding.branchId = state.chat.branchId;
+  flushDrafts();
+}
+
 /** Look up this exact attempt; it never sends or creates. Returns whether its session was found. */
 async function checkAttempt(edit) {
   if (edit.checking) return false;
@@ -4898,7 +4981,7 @@ async function checkAttempt(edit) {
   render(false);
   return found;
 }
-const attemptWords = ({ attempt: { outcome, lookup } }) => [ATTEMPT_WORDS[outcome], !(outcome && lookup === "found") && ATTEMPT_WORDS[lookup]].filter(Boolean).join(" ") || EDIT_LOST;
+const attemptWords = ({ attempt: { here, outcome, lookup } }) => here ? HERE_LOST : [ATTEMPT_WORDS[outcome], !(outcome && lookup === "found") && ATTEMPT_WORDS[lookup]].filter(Boolean).join(" ") || EDIT_LOST;
 /** Checked again first: the session may have been replaced or deleted since it was found. */
 async function openAttempt(edit) {
   const stays = readerStays(edit);
@@ -4910,7 +4993,7 @@ async function openAttempt(edit) {
 function editRows(session) {
   const key = draftKey(session);
   const own = editing(session) ? undefined : editOf(key);
-  const unavailable = forkUnavailable();
+  const unavailable = editUnavailable();
   const list = [...own ? [[key, own]] : [], ...oldEdits(session)].map(([at, edit]) => {
     const old = at !== key;
     const item = old ? undefined : editItem(edit);
@@ -4919,7 +5002,8 @@ function editRows(session) {
     const copy = editText(edit) ? [act("Copy edit", () => copyEdit(edit))] : [];
     const discard = act("Discard", () => discardEdit(at));
     if (old) return { at, text: "Edit from an earlier conversation", acts: [...copy, discard] };
-    if (edit.sending) return { at, text: "Creating a new session…", acts: [] };
+    if (edit.sending) return { at, text: edit.attempt?.here ? "Sending your edit…" : "Creating a new session…", acts: [] };
+    if (edit.attempt?.here) return { at, text: HERE_LOST, acts: [...copy, discard] };
     if (edit.attempt) return { at, text: [edit.error, attemptWords(edit)].filter(Boolean).join(". "), acts: [edit.attempt.forkPiSessionId ? act("Open fork", () => openAttempt(edit), edit.checking) : act("Check for my fork", () => checkAttempt(edit), edit.checking), ...copy, discard] };
     if (editStale(session, edit)) return { at, text: `${name} · ${EDIT_CHANGED}`, acts: [...copy, discard] };
     if (unavailable !== "") return { at, text: [name, unavailable].filter(Boolean).join(" · "), acts: [...copy, discard] };
@@ -4931,10 +5015,11 @@ function editRows(session) {
       acts.length > 0 && h("div", { class: "edit-row-acts" }, acts.map(({ label, run, disabled, cls }) => h("button", { class: `btn ${cls}`, type: "button", disabled, onclick: run }, label)))))))];
 }
 
-/** The edit in the reply box's place: its source, the text, what the new session leaves out, and one key. Enter only writes a line. */
+/** The edit in the reply box's place: its source, the text, what each way of sending does, and their keys. Enter only writes a line. */
 function editComposer(id, edit) {
   const { key } = state.edit;
-  const send = () => void sendEdit(id, edit);
+  // Never the other way instead: the two do different things.
+  const send = () => void (hereOffered() ? sendHere(id, edit) : sendEdit(id, edit));
   const box = h("textarea", { class: "field grow", rows: 1, autocomplete: "off", "data-edit": "1", "aria-label": "Edited message", value: editText(edit),
     oninput: () => { edit.text = box.value === edit.original ? undefined : box.value; edit.error = undefined; saveDrafts();
       // A box that grows with its text keeps the cut in view, but never pulls back a reader who scrolled away from it.
@@ -4955,18 +5040,23 @@ function editComposer(id, edit) {
   const notes = h("div", { class: "edit-notes", role: "status" });
   const copy = h("button", { class: "btn", type: "button", onclick: () => copyEdit(edit) }, "Copy edit");
   const discard = h("button", { class: "btn", type: "button", onclick: () => discardEdit(key) }, "Discard");
-  const go = h("button", { class: "send primary", type: "button", title: `Send in new session (${MOD}Enter)`, onclick: send }, "Send in new session");
+  const fork = h("button", { class: "send", type: "button", onclick: () => void sendEdit(id, edit) }, "Send in new session");
+  const here = h("button", { class: "send send-here", type: "button", title: `Send here (${MOD}Enter)`, onclick: () => void sendHere(id, edit) }, "Send here");
   /** Live facts only: the box keeps its node, text, caret and focus. */
   function update() {
     const session = openRow();
     if (!session) return;
-    const stale = editStale(session, edit);
-    const unavailable = forkUnavailable();
+    // While it is sent in place the conversation moves under it.
+    const stale = !(edit.sending && edit.attempt?.here) && editStale(session, edit);
+    const offered = hereOffered();
+    const [hereBlocked, forkBlocked, unavailable] = [hereUnavailable(), forkUnavailable(), editUnavailable()];
     const refusal = editRefusal(editText(edit));
     const later = state.chat?.items.at(-1)?.id !== edit.binding.entryId;
     const busy = openInteraction()?.messageDelivery === "busy";
     const fault = stale ? EDIT_CHANGED : edit.checkFailed ? "Could not verify this message. Pause and resume to check again." : unavailable || refusal || edit.error;
-    const note = edit.sending ? "Creating a new session…" : stale ? undefined
+    const note = edit.sending ? edit.attempt?.here ? "Sending your edit…" : "Creating a new session…" : stale ? undefined
+      : offered ? hereBlocked ? [hereReason(hereBlocked, true), forkBlocked === "" && "Both can change the same files."].filter(Boolean).join(" ")
+        : [later ? "Later messages move to the earlier version. Files stay as they are." : "Files stay as they are.", session.runningSubagents > 0 && "Running helpers will report here."].filter(Boolean).join(" ")
       : [later && "Later messages left out.", busy ? "Original still working. Both can change the same files." : "Both sessions can change the same files."].filter(Boolean).join(" ");
     const drawn = JSON.stringify([fault, note]);
     if (notes.hubKey !== drawn) {
@@ -4975,7 +5065,14 @@ function editComposer(id, edit) {
     }
     box.readOnly = Boolean(edit.sending);
     copy.hidden = discard.hidden = !stale && !unavailable && !edit.checkFailed;
-    go.disabled = Boolean(edit.sending || edit.checking || edit.checkFailed || stale || unavailable !== "" || refusal !== undefined || state.stale || state.pending.has(id));
+    const blocked = Boolean(edit.sending || edit.checking || edit.checkFailed || stale || refusal !== undefined || state.stale || state.pending.has(id));
+    here.hidden = !offered;
+    here.disabled = blocked || hereBlocked !== "";
+    fork.hidden = offered && forkBlocked !== "";
+    fork.disabled = blocked || forkBlocked !== "";
+    fork.title = offered ? "Send in new session" : `Send in new session (${MOD}Enter)`;
+    here.classList.toggle("primary", offered);
+    fork.classList.toggle("primary", !offered);
   }
   const el = h("div", { class: "compose edit-compose",
     // A dropped file must not replace the page, and an edit takes text only.
@@ -4984,9 +5081,77 @@ function editComposer(id, edit) {
   h("div", { class: "edit-head" },
     h("button", { class: "link-btn edit-source", type: "button", title: "Show the message", onclick: () => revealEdit(true) }, h("span", {}, `Replacing “${excerpt(edit.original)}”`)),
     h("button", { class: "btn", type: "button", onclick: () => pauseEdit() }, "Pause")),
-  h("span", { class: "reply-field" }, box), notes, h("div", { class: "edit-acts" }, discard, copy, go));
+  h("span", { class: "reply-field" }, box), notes, h("div", { class: "edit-acts" }, discard, copy, fork, here));
   el.hubEdit = update;
   return el;
+}
+
+// ---- the versions of an edited message ----
+
+/** Why the version on this side cannot be shown now: "" when it can. */
+function versionReason(item, side) {
+  if (state.edit) return "Finish your edit first";
+  if (!item.versions[side]) return "This version ends in an unanswered message. Open it with /tree in Pi.";
+  if (state.pending.has(viewKey()) || state.stale) return "Try again in a moment";
+  return hereReason(hereUnavailable() ?? "Not available in this session");
+}
+/** `‹ 2/2 ›` under a message sent in more than one version. A key keeps its node while it is off, so a press on it says why. */
+function versionSwitch(item) {
+  const { index, count } = item.versions;
+  const key = (side, label, face, end) => h("button", { class: "icon-btn", type: "button", "aria-label": `${label} version`, disabled: end, "data-side": side,
+    onpointerdown: (event) => event.preventDefault(),
+    onclick: () => { const reason = versionReason(item, side); if (reason) showStatus(reason); else void showVersion(item, side); } }, icon(face));
+  const el = h("div", { class: "versions", role: "group", "aria-label": "Versions of this message" }, key("previous", "Previous", "back", index === 1),
+    h("span", { class: "count", "aria-label": `Version ${index} of ${count}` }, `${index}/${count}`), key("next", "Next", "right", index === count));
+  el.hubItem = item;
+  return el;
+}
+function syncVersions(body) {
+  for (const el of body.querySelectorAll(".versions")) for (const button of el.querySelectorAll("button:not(:disabled)")) {
+    const reason = versionReason(el.hubItem, button.dataset.side);
+    if (reason) button.setAttribute("aria-disabled", "true"); else button.removeAttribute("aria-disabled");
+    button.title = reason;
+  }
+}
+/** Pages read to find a version's message: a long answer after it can put it far up. */
+const VERSION_PAGES = 10;
+/** Move the session to the version beside this one, and show it where this one is. */
+async function showVersion(item, side) {
+  const bound = turnsBinding();
+  const session = openRow();
+  if (!bound || !session || !sourceCurrent(bound)) { showStatus("Conversation changed · Try again"); return; }
+  const { chat } = bound;
+  const { id } = session;
+  const target = item.versions[side];
+  const top = turnEl(item.id).getBoundingClientRect().top;
+  const pressed = turnEl(item.id).contains(document.activeElement);
+  // Set before the request: a poll can read the other version before its answer comes.
+  chat.switching = true;
+  state.pending.add(id);
+  detailToken += 1;
+  render(false);
+  const { kind, data, status } = await post(`/api/sessions/${id}/show-version`, { piSessionId: bound.piSessionId, instanceId: bound.instanceId, branchId: bound.branchId, entryId: target });
+  state.pending.delete(id);
+  const here = () => state.chat === chat && viewKey() === id;
+  if (!here()) { chat.switching = false; render(false); return; }
+  if (kind === "rejected" && status < 500 && data?.status === "refused") showStatus(hereReason(data.error));
+  else if (kind !== "accepted" || data?.status !== "accepted") showStatus("Pi did not confirm the switch · Check the version shown");
+  await loadDetail();
+  chat.switching = false;
+  const shown = () => chat.items.find((entry) => entry.id === target);
+  for (let page = 0; here() && chat.branchId !== bound.branchId && !shown() && chat.before && page < VERSION_PAGES; page += 1) {
+    const { before } = chat;
+    await loadEarlier();
+    // A failed page says so itself, with Retry.
+    if (chat.before === before) break;
+  }
+  if (!here()) return;
+  if (chat.branchId === bound.branchId || !shown()) { render(false); return; }
+  Object.assign(chat, { pick: target, following: false, newMessages: false, hold: { id: target, y: window.scrollY, quiet: true } });
+  render(false);
+  keepLine(turnEl(target), top);
+  if (pressed) turnEl(target).querySelector(`.versions [data-side="${side}"]:not(:disabled), .versions button:not(:disabled)`)?.focus({ preventScroll: true });
+  announce(`Version ${shown().versions?.index} of ${shown().versions?.count}`);
 }
 
 // ---- model and thinking effort ----
@@ -5941,7 +6106,7 @@ const TEXT_STEPS = {
   fork: { label: "Fork into group", value: (shown) => shown.group, submit: "Fork" },
   "fork-compact": { label: "Fork and compact into group", value: (shown) => shown.group, submit: "Fork and compact" },
 };
-const STEP_HEADINGS = { forks: "Forks", turns: "Jump to turn", "fork-message": "Fork from message", later: "Later", archive: "Archive as", restart: "Restart", delete: "Delete", rename: "Rename", group: "Move group", fork: "Fork", "fork-compact": "Fork and compact" };
+const STEP_HEADINGS = { forks: "Forks", turns: "Jump to turn", "fork-message": "Edit or fork from message", later: "Later", archive: "Archive as", restart: "Restart", delete: "Delete", rename: "Rename", group: "Move group", fork: "Fork", "fork-compact": "Fork and compact" };
 /** Steps whose list owns single keys: each choice's key picks it. */
 const KEYED_STEPS = new Set(["archive", "later"]);
 const OUTCOMES = [["done", "Done", "d"], ["abandoned", "Abandoned", "x"], [undefined, "Archive only", "a"]];
@@ -6367,9 +6532,9 @@ function paletteItems(entry) {
   if (previewed && hit("Open conversation")) go.unshift({ group: "go", id: "go:conversation", label: "Open conversation", run: () => { const queue = queued(); closePalette(); openSession(previewed, undefined, queue); } });
   // The open conversation's prompts, as a local step: nothing is written or stamped.
   if (turnsBinding()) {
-    const unavailable = forkUnavailable();
+    const unavailable = editUnavailable();
     go.unshift(...[{ group: "go", id: "go:turns", label: "Jump to turn…", run: () => openTurns(entry) },
-      ...unavailable === undefined ? [] : [{ group: "go", id: "go:fork-message", label: "Fork from message…", reason: unavailable || undefined, run: () => openTurns(entry, "fork-message") }]].filter((item) => hit(item.label)));
+      ...unavailable === undefined ? [] : [{ group: "go", id: "go:fork-message", label: "Edit or fork from message…", reason: unavailable || undefined, run: () => openTurns(entry, "fork-message") }]].filter((item) => hit(item.label)));
   }
   const bound = turnsBinding();
   const original = bound && state.detail.data.card?.forkOf;
@@ -8083,7 +8248,7 @@ function helpSheet() {
   ] : [
     ["Find", [
       ["Search", "Sessions, your prompts and all actions"],
-      ["Pencil on your message", "Edit it in a new session"],
+      ["Pencil on your message", "Edit it here or in a new session"],
     ]],
     ["Session", [
       ["Title", "Session summary"],

@@ -19,6 +19,8 @@ This release will be 2.0.0.
 
 - Give a session a message from a script with `pi-hub send`: it waits for a new session to start and confirms that Pi took the message. `pi-hub explain` now ends with the agent's latest message.
 - Keep every session when an agent runs a tmux cleanup that would close the live server: Hub blocks the command and tells the agent to name its own test socket. Run `/reload` in open sessions to turn it on there.
+- Edit an earlier message in the web app and continue in the same session with **Send here**. `‹ 1/2 ›` under the message switches between its versions, and the workflow step follows. **Send in new session** is still there. Run `/reload` in open sessions first, and update Rules before Hub if you use it.
+- A session made by editing an earlier message asks its agent for a new name on the first turn, if the agent can name sessions (Rules adds this).
 - Inspect an orchestration from its preview in the terminal or on the web. It lists every ticket with its step, time and blocker; **View ticket map** follows individual tickets across the workflow steps.
 - Mark orchestrators: a session running a Rules orchestration shows `⊛` after its title on fleet rows, its card and board rows, and each ticket runner it launched shows `⊛` with its ticket id.
 - Reply with skills: `/` in Reply completes the agent's loaded skills and sends Pi's `/skill:<name>`, including Steer and Queue while busy. Workflow steps appear as chips with the next step picked, and `>` sends the next step's skill from the card.

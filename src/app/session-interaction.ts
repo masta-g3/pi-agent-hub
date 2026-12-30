@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ManagedSession, RuntimeSession } from "../core/types.js";
 import type { ConversationPage, ConversationRead, Picture, ToolDetail } from "../core/conversation.js";
-import { requestSessionInteraction, type ForkDelivery, type ForkPreparation, type ForkSelection, type AnswerInput, type InteractionIdentity, type InteractionRequest, type InteractionTarget, type MessageDelivery, type MessageSent, type QueuedChange, type QueuedChanged, type ReplyImage, type SessionInteractionState, type SessionModels, type StopResult, type TakenBack, type ThinkingLevelName } from "../core/session-interaction.js";
+import { FORK_VERSION_ERROR, requestSessionInteraction, type ForkDelivery, type ForkPreparation, type ForkSelection, type AnswerInput, type InteractionIdentity, type InteractionRequest, type InteractionTarget, type MessageDelivery, type MessageSent, type MoveResult, type QueuedChange, type QueuedChanged, type ReplyImage, type SessionInteractionState, type SessionModels, type StopResult, type TakenBack, type ThinkingLevelName } from "../core/session-interaction.js";
 export type { AnswerInput, InteractionTarget, PendingQuestion, SessionInteractionState } from "../core/session-interaction.js";
 
 export function interactionTarget(session: RuntimeSession): InteractionTarget | undefined {
@@ -29,6 +29,18 @@ export async function loadSessionTool(target: InteractionTarget, branchId: strin
 export async function checkForkSelection(target: InteractionTarget, { branchId, entryId, forkToken }: ForkSelection): Promise<void> {
   await requestSessionInteraction({ ...envelope(target), kind: "check-fork", branchId, entryId, forkToken });
 }
+/** Edit a prompt in place, or show another version of it. Only the bridge's own word, or a bridge that is not there, says that nothing was sent. */
+async function moveConversation(request: Extract<InteractionRequest, { kind: "edit-here" | "show-version" }>): Promise<MoveResult> {
+  try { return await requestSessionInteraction(request) as MoveResult; }
+  catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return reason === "Session interaction unavailable" || reason === FORK_VERSION_ERROR ? { delivery: "refused", reason } : { delivery: "unconfirmed" };
+  }
+}
+export const editPromptHere = (target: InteractionTarget, { branchId, entryId, forkToken }: ForkSelection, text: string): Promise<MoveResult> =>
+  moveConversation({ ...envelope(target), kind: "edit-here", branchId, entryId, forkToken, text });
+export const showPromptVersion = (target: InteractionTarget, branchId: string, entryId: string): Promise<MoveResult> =>
+  moveConversation({ ...envelope(target), kind: "show-version", branchId, entryId });
 export async function prepareHistoricalFork(target: InteractionTarget, { branchId, entryId, forkToken }: ForkSelection, submissionId: string, childId: string): Promise<ForkPreparation> {
   return await requestSessionInteraction({ ...envelope(target), kind: "prepare-fork", branchId, entryId, forkToken, submissionId, childId }) as ForkPreparation;
 }
@@ -46,7 +58,7 @@ export async function deliverHistoricalFork(child: ManagedSession, token: string
     try { await recheck(); } catch { return "saved-not-sent"; }
     const request = { managedId: child.id, ...bridge, version: 1 as const, id: child.forkOrigin.submissionId, kind: "deliver-fork" as const, token, text };
     const result = await requestSessionInteraction(request).catch(() => undefined);
-    return result && "delivery" in result ? result.delivery : "unconfirmed";
+    return result && "delivery" in result ? result.delivery as ForkDelivery : "unconfirmed";
   }
   return "saved-not-sent";
 }
@@ -54,8 +66,9 @@ export async function submitSessionAnswer(target: InteractionTarget, toolCallId:
   await requestSessionInteraction({ ...envelope(target), kind: "submit-answer", toolCallId, answers });
 }
 /** With images, the caption and images go as one `send-images` request, which an older bridge refuses whole. */
-export async function sendSessionMessage(target: InteractionTarget, text: string, delivery: MessageDelivery, images?: ReplyImage[]): Promise<MessageSent> {
-  return await requestSessionInteraction(images ? { ...envelope(target), kind: "send-images", text, images, delivery } : { ...envelope(target), kind: "send-message", text, delivery }) as MessageSent;
+export async function sendSessionMessage(target: InteractionTarget, text: string, delivery: MessageDelivery, images?: ReplyImage[], branchId?: string): Promise<MessageSent> {
+  const message = { ...envelope(target), text, delivery, ...(branchId === undefined ? {} : { branchId }) };
+  return await requestSessionInteraction(images ? { ...message, kind: "send-images", images } : { ...message, kind: "send-message" }) as MessageSent;
 }
 export async function stopSessionRun(target: InteractionTarget): Promise<StopResult> {
   return await requestSessionInteraction({ ...envelope(target), kind: "stop" }) as StopResult;

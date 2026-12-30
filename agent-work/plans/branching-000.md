@@ -1,6 +1,6 @@
 # Conversation branching
 
-Change an earlier prompt and try another direction in a separate Hub session. The original remains available. Both sessions use the current project files. This does not rewind files or create a Git branch.
+Change an earlier prompt and try another direction in a separate Hub session. The original remains available. On the web, [branching-006](../history/20261229_branching-006_edit_in_place.md) also continues in the same session; the rest of this page describes the separate session. Both sessions use the current project files. This does not rewind files or create a Git branch.
 
 ```text
 Original:  Compare storage options → Use SQLite → Add migrations
@@ -15,6 +15,7 @@ Original:  Compare storage options → Use SQLite → Add migrations
 | [branching-002](../history/20261223_branching-002_web_prompt_editing.md) | Web prompt picker, pencil and reply-box editing | 001 |
 | [branching-003](../history/20261223_branching-003_terminal_prompt_editing.md) | Terminal prompt picker and editing | 001 |
 | [branching-004](../history/20261223_branching-004_fork_navigation.md) | Navigate between the original and forks on both surfaces | 002, 003 |
+| [branching-006](../history/20261229_branching-006_edit_in_place.md) | Edit in place on the web, message versions and agent-named forks | 004 |
 
 Prove the engine first. Plan each later ticket against its verified behavior. Both surfaces offer the same outcome with controls native to each.
 

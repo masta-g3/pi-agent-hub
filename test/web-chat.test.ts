@@ -234,6 +234,8 @@ test("a stored edit is read back only for its own conversation, with nothing it 
   assert.deepEqual(read({ binding, text: "" }), { binding, text: "", stale: false });
   assert.deepEqual(read({ binding, attempt: { submissionId: "u", outcome: "accepted", lookup: "odd", forkId: "f" } }), { binding, text: undefined, stale: false, attempt: { submissionId: "u" } });
   for (const value of ["{", "null", { binding }, { binding, text: 4 }, { binding: { ...binding, entryId: "" }, text: "x" }, { binding, text: "x", attempt: {} }]) assert.equal(read(value), undefined, JSON.stringify(value));
+  // One sent in place made no session: there is nothing to look up.
+  assert.deepEqual(read({ binding, text: "x", attempt: { here: true, submissionId: "u", forkId: "f" } }), { binding, text: "x", stale: false, attempt: { here: true } });
   assert.equal(read({ binding, text: "x" }, "s:other"), undefined);
 });
 

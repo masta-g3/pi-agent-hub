@@ -17,7 +17,7 @@ import { SESSION_CHANGED, type HistoricalForkInput, type HistoricalForkResult, t
 import { isObject } from "../core/atomic-json.js";
 import { FolderError, type FolderListing } from "../core/folders.js";
 import { BRANCH_GONE, validForkText, validToolCall, type ConversationRead, type Exchange, type LastWords, type Picture, type ToolDetail } from "../core/conversation.js";
-import { claimRefused, heldRefused, DELIVERY_UNCONFIRMED, FORK_VERSION_ERROR, forkPromptChanged, INTERACTION_BYTE_CAP, isForkUuid, validForkSelection, type ForkSelection, IMAGE_FRAME_CAP, IMAGE_REPLY_TYPE, IMAGES_UNAVAILABLE, imageDimensions, imageReplyError, validPictureRef, parseInteractionRequest, returnedText, sameInteractionTarget, type AnswerInput, type InteractionIdentity, type InteractionTarget, type MessageDelivery, type MessageSent, type QueuedChange, type QueuedChanged, type ReplyImage, type SessionInteractionState, type SessionModels, type StopResult, type TakenBack, type ThinkingLevelName } from "../core/session-interaction.js";
+import { claimRefused, heldRefused, DELIVERY_UNCONFIRMED, FORK_VERSION_ERROR, forkPromptChanged, INTERACTION_BYTE_CAP, isForkUuid, validForkSelection, validVersion, type ForkSelection, IMAGE_FRAME_CAP, IMAGE_REPLY_TYPE, IMAGES_UNAVAILABLE, imageDimensions, imageReplyError, validPictureRef, parseInteractionRequest, returnedText, sameInteractionTarget, type AnswerInput, type InteractionIdentity, type InteractionTarget, type MessageDelivery, type MessageSent, type MoveResult, type QueuedChange, type QueuedChanged, type ReplyImage, type SessionInteractionState, type SessionModels, type StopResult, type TakenBack, type ThinkingLevelName } from "../core/session-interaction.js";
 import type { SessionFavorite } from "../core/session-favorites.js";
 import { nextSkill, workflowSkillSteps } from "../core/skill-reply.js";
 import type { SessionSection } from "../core/session-bucket.js";
@@ -109,7 +109,7 @@ export interface WebServerDeps {
   checkedOutBranch?(cwd: string): Promise<string | undefined>;
   submitAnswer(target: InteractionTarget, toolCallId: string, answers: AnswerInput[]): Promise<void>;
   /** With images, Pi gets the caption and every image as one message, or nothing. */
-  sendMessage(target: InteractionTarget, text: string, delivery: MessageDelivery, images?: ReplyImage[]): Promise<MessageSent | void>;
+  sendMessage(target: InteractionTarget, text: string, delivery: MessageDelivery, images?: ReplyImage[], branchId?: string): Promise<MessageSent | void>;
   /** The whole text of a waiting message Hub still holds, and a change of one; a late one fails with why. */
   readQueued?(target: InteractionTarget, message: string): Promise<string>;
   changeQueued?(target: InteractionTarget, message: string, change: QueuedChange): Promise<QueuedChanged>;
@@ -151,6 +151,11 @@ export interface WebServerDeps {
     create(input: HistoricalForkInput): Promise<HistoricalForkResult>;
     /** What the registry records of an attempt whose answer was lost. */
     find(sessionId: string, attempt: ForkAttempt): Promise<ForkLookup>;
+  };
+  /** Edit a message in the open conversation, or show another version of one. A result other than `refused` may have changed it. */
+  messageEdit?: {
+    send(target: InteractionTarget, selection: ForkSelection, text: string): Promise<MoveResult>;
+    show(target: InteractionTarget, branchId: string, entryId: string): Promise<MoveResult>;
   };
   rename?(sessionId: string, title: string, expected: { piSessionId?: string }): Promise<void>;
   moveGroup?(sessionId: string, group: string, expected: { piSessionId?: string }): Promise<RegistryChange | void>;
@@ -205,8 +210,9 @@ function conversationPage(page: ConversationRead, own = false) {
     ...live,
     ...(page.before === undefined ? {} : { before: page.before }),
     ...(page.notice ? { notice: noticeFields(page.notice) } : {}),
-    items: page.items.map(({ id, role, text, truncated, toolCallId, at, interim, tools, moreTools, forkToken, exchange, pictures, morePictures = 0, started, until }) => ({
+    items: page.items.map(({ id, role, text, truncated, toolCallId, at, interim, tools, moreTools, forkToken, versions, exchange, pictures, morePictures = 0, started, until }) => ({
       id, role, text, ...(truncated ? { truncated } : {}), ...(interim ? { interim } : {}), ...(toolCallId === undefined ? {} : { toolCallId }), ...(at === undefined ? {} : { at }), ...(started === undefined ? {} : { started }), ...(until === undefined ? {} : { until }), ...(own && forkToken ? { forkToken } : {}),
+      ...(own && versions ? { versions: { index: versions.index, count: versions.count, ...(versions.previous ? { previous: versions.previous } : {}), ...(versions.next ? { next: versions.next } : {}) } } : {}),
       ...(exchange ? { exchange: exchangeFields(exchange) } : {}),
       ...(own && pictures ? { pictures: pictures.map(({ index, bytes, type, width, height }) => ({ index, bytes, ...(type ? { type, width, height } : {}) })) } : {}),
       ...(own ? morePictures && { morePictures } : pictures && { morePictures: pictures.length + morePictures }),
@@ -518,7 +524,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     if (!origin) throw new HttpError(403, "Host not allowed");
     const url = new URL(req.url ?? "/", origin);
     const path = url.pathname;
-    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|site|diff|changes|next|shortcut|stop|take-back|resume|restart|fork|fork-from-message|fork-selection|fork-check|rename|group|delete|archive|backlog|restore|later|wake|model|models|picture|tool|queued|remove-agents))?$/u.exec(path);
+    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|site|diff|changes|next|shortcut|stop|take-back|resume|restart|fork|fork-from-message|fork-selection|edit-here|show-version|fork-check|rename|group|delete|archive|backlog|restore|later|wake|model|models|picture|tool|queued|remove-agents))?$/u.exec(path);
     const [, sessionId, action] = sessionRoute ?? [];
 
     // A subagent's own page, under its parent: its view, and the few reads and writes that name its exact bridge.
@@ -663,9 +669,13 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         if (!deps.messageFork) throw new HttpError(404, "Not found");
         return await messageFork(res, deps.messageFork, findSession(sessionId!), action, body);
       }
+      if (action === "edit-here" || action === "show-version") {
+        if (!deps.messageEdit) throw new HttpError(404, "Not found");
+        return await messageEdit(res, deps.messageEdit, findSession(sessionId!), action, body);
+      }
     } catch (error) {
-      // Only definite pre-engine refusals permit another create. messageFork handles failures after handoff.
-      if (action !== "fork-from-message" || !(error instanceof HttpError) || error.status >= 500) throw error;
+      // Only definite refusals before the engine or bridge permit another send. The handlers answer failures after handoff.
+      if (!["fork-from-message", "edit-here", "show-version"].includes(action ?? "") || !(error instanceof HttpError) || error.status >= 500) throw error;
       const reason = error.message === SESSION_CHANGED ? forkRefusal(SESSION_CHANGED)
         : { error: error.message, ...(error.message === "Session not found" ? { stale: true } : {}) };
       return json(res, error.status, { status: "refused", ...reason });
@@ -917,7 +927,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     if (req.headers.origin !== origin) throw new HttpError(403, "Origin not allowed");
     if (!/^application\/json\b/iu.test(req.headers["content-type"] ?? "")) throw new HttpError(403, "JSON body required");
     // JSON escaping can double an edit's text; its own limit is checked later.
-    const body = await readBody(req, action === "fork-from-message" || action === "queued" ? INTERACTION_BYTE_CAP : WEB_BODY_CAP);
+    const body = await readBody(req, action === "fork-from-message" || action === "edit-here" || action === "queued" ? INTERACTION_BYTE_CAP : WEB_BODY_CAP);
     // Images travel only as an image reply; anywhere else they are refused, never dropped.
     if (body.images !== undefined) throw new HttpError(400, `Images need ${IMAGE_REPLY_TYPE} on the reply route`);
     return body;
@@ -1007,9 +1017,9 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       } });
     }
     if (action !== "reply") throw new HttpError(404, "Not found");
-    const request = parseInteractionRequest({ ...envelope, kind: "send-message", text: body.text, delivery: body.delivery });
+    const request = parseInteractionRequest({ ...envelope, kind: "send-message", text: body.text, delivery: body.delivery, branchId: body.branchId });
     if (request?.kind !== "send-message") throw new HttpError(400, "Invalid reply");
-    return write(res, () => deps.sendMessage(target, request.text, request.delivery), { after: touch, accepted: sentMessage });
+    return write(res, () => deps.sendMessage(target, request.text, request.delivery, undefined, request.branchId), { after: touch, accepted: sentMessage });
   };
 
   /**
@@ -1028,7 +1038,8 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     const keys = ["piSessionId", "instanceId", "branchId", "entryId", "forkToken", ...(action === "fork-from-message" ? ["submissionId", "text"] : [])];
     if (!onlyKeys(body, keys) || typeof piSessionId !== "string" || typeof instanceId !== "string" || !validForkSelection(selection)) throw new HttpError(400, "Invalid selection");
     if (action === "fork-from-message" && (!isForkUuid(submissionId) || !validForkText(text))) throw new HttpError(400, "Invalid edit");
-    const refusal = messageForkRefusal(deps.sessions(), session);
+    // Checking the prompt also serves an edit in place, which a session that cannot be forked allows.
+    const refusal = action === "fork-from-message" && messageForkRefusal(deps.sessions(), session);
     if (refusal) throw new HttpError(409, refusal);
     const source = boundTarget(session, body);
     if (action === "fork-selection") {
@@ -1050,6 +1061,25 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     json(res, 200, { status: result.status, forkId: result.forkId, ...(found?.status === "found" && found.forkId === result.forkId ? { forkPiSessionId: found.forkPiSessionId } : {}) });
   };
 
+  /** Edit a message in place, or show another version. The bridge's own refusal is certain; anything else may have happened. */
+  const messageEdit = async (res: ServerResponse, edits: NonNullable<WebServerDeps["messageEdit"]>, session: RuntimeSession, action: "edit-here" | "show-version", body: Record<string, unknown>) => {
+    const { branchId, entryId, forkToken, text } = body;
+    const version = { branchId, entryId };
+    const editing = action === "edit-here";
+    if (!onlyKeys(body, ["piSessionId", "instanceId", "branchId", "entryId", ...(editing ? ["forkToken", "text"] : [])])
+      || !validVersion(version) || editing && !validForkSelection({ ...version, forkToken: forkToken as string })) throw new HttpError(400, "Invalid selection");
+    if (editing && !validForkText(text)) throw new HttpError(400, "Invalid edit");
+    const target = boundTarget(session, body);
+    const result = await (editing ? edits.send(target, { ...version, forkToken: forkToken as string }, text as string) : edits.show(target, version.branchId, version.entryId))
+      .catch((): MoveResult => ({ delivery: "unconfirmed" }));
+    if (result.delivery === "refused") {
+      const { reason } = result;
+      return json(res, 409, { status: "refused", ...(reason === SESSION_CHANGED || forkPromptChanged(reason) || /^Session interaction /u.test(reason) ? forkRefusal(reason) : { error: boundedText(reason, 240)! }) });
+    }
+    if (editing) try { await deps.touch(session.id); } catch { /* the next refresh shows the true state */ }
+    json(res, 200, { status: result.delivery });
+  };
+
   /** A caption and its images to the displayed parent, under the reply route's guards, in one bridge request. */
   const imageReply = async (req: IncomingMessage, res: ServerResponse, sessionId: string) => {
     if (imageUploads >= IMAGE_UPLOADS) throw new HttpError(429, "Another image reply is uploading; try again");
@@ -1059,7 +1089,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       const body = await readBody(req, IMAGE_FRAME_CAP, IMAGE_BODY_TIMEOUT_MS);
       const session = findSession(sessionId);
       const target = boundTarget(session, body);
-      const request = parseInteractionRequest({ ...target, version: 1, id: randomUUID(), kind: "send-images", text: body.text, images: body.images, delivery: body.delivery });
+      const request = parseInteractionRequest({ ...target, version: 1, id: randomUUID(), kind: "send-images", text: body.text, images: body.images, delivery: body.delivery, branchId: body.branchId });
       // The page shows why: each reason is fixed text and never echoes the caption or image data.
       if (request?.kind !== "send-images") throw new HttpError(400, imageReplyError(body.text, body.images) ?? "Invalid image reply");
       let state: SessionInteractionState;
@@ -1067,7 +1097,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       catch (error) { throw new HttpError(503, error instanceof Error ? error.message : "Session interaction unavailable"); }
       // A bridge from before images never offers them; one that does still checks the model at dispatch.
       if (!state.imageInput) throw new HttpError(409, IMAGES_UNAVAILABLE);
-      return await write(res, () => deps.sendMessage(target, request.text, request.delivery, request.images), { after: () => deps.touch(session.id), accepted: sentMessage });
+      return await write(res, () => deps.sendMessage(target, request.text, request.delivery, request.images, request.branchId), { after: () => deps.touch(session.id), accepted: sentMessage });
     } finally { imageUploads--; }
   };
 
@@ -1200,6 +1230,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       const steps = workflowSkillSteps(session.workflow, state.skills ?? []);
       // Read apart from the conversation, which can come back unchanged when only this did.
       const canCheckFork = withConversation && deps.messageFork;
+      const editHere = withConversation && deps.messageEdit && state.editHere;
       const forkRefused = canCheckFork && messageForkRefusal(deps.sessions(), session);
       return {
         session: row,
@@ -1213,6 +1244,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
           ...interactionFacts(state),
           ...(state.imageInput ? { canSendImages: true } : {}),
           ...(canCheckFork ? (forkRefused ? { messageForkUnavailable: forkRefused } : { messageFork: true }) : {}),
+          ...(editHere ? { editHere } : {}),
           ...(steps ? { steps } : {}),
           ...(advanceSkill(session, state) ? { nextSkill: advanceSkill(session, state) } : {}),
           ...(deps.runShortcut && deps.shortcuts?.length ? { shortcuts: deps.shortcuts.map((shortcut, index) => {
