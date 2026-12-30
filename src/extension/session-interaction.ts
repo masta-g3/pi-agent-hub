@@ -7,11 +7,12 @@ import type { heldMessages } from "./held-messages.js";
 import { queuedLabel, QUEUED_MAX, type QueuedMessages } from "../core/prompt.js";
 import { isErrno, isObject } from "../core/atomic-json.js";
 import { effectiveDashboardShortcuts } from "../core/config.js";
+import { branchMover, editorText, type PiTree } from "./branch-move.js";
 import { supportsHistoricalFork, forkPublisher, type ForkSdk, type Source } from "./historical-fork.js";
-import { conversationPicture, conversationText, conversationToken, firstTask, ITEM_BYTES, lastWords, liveText, questionCallArguments, readConversation, toolDetail, type ConversationRead, type ToolSoFar } from "../core/conversation.js";
+import { conversationPicture, conversationText, conversationToken, firstTask, ITEM_BYTES, lastWords, liveText, promptVersions, questionCallArguments, readConversation, toolDetail, type ConversationRead, type ToolSoFar } from "../core/conversation.js";
 import { conversationNotice } from "../core/turn.js";
 import type { TurnEnd } from "../core/types.js";
-import { captionError, HELD_IDLE, LAST_MESSAGE_CHARS, RETURNED_BYTES_MAX, RETURNED_CHANGED, RETURNED_MOVED, RETURNED_UNKNOWN, SKILL_DESCRIPTION_CHARS, SKILL_LIST_MAX, SKILL_NAME, OPTION_PREVIEW_BYTE_CAP, INTERACTION_BYTE_CAP, INTERACTION_TIMEOUT_MS, DELIVERY_UNCONFIRMED, IMAGE_FRAME_CAP, IMAGE_FRAME_PREFIX, IMAGES_UNAVAILABLE, interactionSocketPath, probeSocket, isWriteRequest, parseInteractionRequest, parsePendingQuestions, responseCap, sameInteractionTarget, sessionModels, thinkingLevels, type ForkDelivery, type InteractionRequest, type InteractionResponse, type InteractionResult, type InteractionTarget, type MessageDelivery, type ReplyImage, type PendingQuestion, type PiModelInfo, type SessionInteractionState, type SessionSkill, type ReturnedOffer, type StopResult, type ThinkingLevelName } from "../core/session-interaction.js";
+import { captionError, FORK_VERSION_ERROR, HELD_IDLE, LAST_MESSAGE_CHARS, RETURNED_BYTES_MAX, RETURNED_CHANGED, RETURNED_MOVED, RETURNED_UNKNOWN, SKILL_DESCRIPTION_CHARS, SKILL_LIST_MAX, SKILL_NAME, OPTION_PREVIEW_BYTE_CAP, INTERACTION_BYTE_CAP, INTERACTION_TIMEOUT_MS, DELIVERY_UNCONFIRMED, IMAGE_FRAME_CAP, IMAGE_FRAME_PREFIX, IMAGES_UNAVAILABLE, interactionSocketPath, probeSocket, isWriteRequest, parseInteractionRequest, parsePendingQuestions, responseCap, sameInteractionTarget, sessionModels, thinkingLevels, type ForkDelivery, type InteractionRequest, type InteractionResponse, type InteractionResult, type InteractionTarget, type MessageDelivery, type ReplyImage, type PendingQuestion, type PiModelInfo, type SessionInteractionState, type SessionSkill, type ReturnedOffer, type StopResult, type ThinkingLevelName } from "../core/session-interaction.js";
 
 function boundedPreview(source: string, bytes: number): string | undefined {
   if (bytes < 2) return;
@@ -57,6 +58,12 @@ export interface InteractionAdapter {
   events: { on(name: string, fn: (data: unknown) => void): () => void; emit(name: string, data: unknown): void };
   getPiSessionId(): string | undefined;
   getBranch(): readonly unknown[];
+  /** Every entry of the conversation, all branches, in the order written. */
+  getEntries?(): readonly unknown[];
+  /** Runs `run` in a Pi command, the only place Pi moves between branches. It may start late or never. */
+  inTree?(run: (tree: PiTree) => Promise<void>): void;
+  /** Writes an entry without content at the end of the live branch (`BRANCH_MARK`). */
+  markBranch?(): void;
   isIdle(): boolean;
   hasPendingMessages(): boolean;
   getEditorText(): string;
@@ -193,6 +200,7 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
   const receipts = new Map<string, { fingerprint: string; promise: Promise<InteractionResponse>; complete: boolean }>();
   const check = () => { if (!active || adapter.getPiSessionId() !== target.piSessionId) throw new Error("Session interaction unavailable"); };
   const publisher = forkPublisher(adapter, () => { check(); return branchId; });
+  const mover = branchMover(adapter, { check, branchId: () => branchId, select: publisher.select, questionOpen: () => Boolean(adapter.uiPromptOpen() || questionnaires.size || unsupported.size) });
   function submitAnswer(toolCallId: string, answers: Extract<InteractionRequest, { kind: "submit-answer" }>["answers"]): Promise<Record<string, unknown> | undefined> {
     check();
     return new Promise((resolve, reject) => {
@@ -244,7 +252,7 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
     return { token, ...(text === undefined ? {} : { movable: true as const }), ...(images ? { images } : {}) };
   }
   /** A caption as Pi's editor would show it. */
-  const noteImages = (text: string, count: number) => { busyImages = [...busyImages, { text: text.replace(/\r\n?/gu, "\n").replace(/\t/gu, "    "), count }].slice(-IMAGE_CAPTIONS_KEPT); };
+  const noteImages = (text: string, count: number) => { busyImages = [...busyImages, { text: editorText(text), count }].slice(-IMAGE_CAPTIONS_KEPT); };
   /** The agent works and Hub can still hold the message: its id. */
   const hold = (text: string, delivery: MessageDelivery, images: readonly ReplyImage[]) =>
     adapter.isIdle() ? undefined : adapter.held?.add({ text, delivery: delivery === "followUp" ? "followUp" : "steer", images });
@@ -254,6 +262,9 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
     checkRequest();
     if (adapter.subagent && !SUBAGENT_KINDS.has(request.kind)) throw new Error("Not available for a subagent");
     if (request.kind === "identify") return { piSessionId: target.piSessionId, instanceId: target.instanceId };
+    const moves = request.kind === "edit-here" || request.kind === "show-version";
+    if (!moves && mover.moving() && isWriteRequest(request)) throw new Error("Hub is moving this conversation; try again in a moment");
+    if ((request.kind === "send-message" || request.kind === "send-images") && request.branchId !== undefined && request.branchId !== branchId) throw new Error("This conversation shows another version now; check it, then send again");
     if (request.kind === "models") {
       const { current, thinking, models } = adapter.listModels();
       return sessionModels(current, thinking, models);
@@ -278,6 +289,11 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       return { accepted: true };
     }
     const forks = !adapter.subagent && supportsHistoricalFork(adapter.forkVersion ?? "");
+    const movable = forks && adapter.inTree && adapter.getEntries && adapter.markBranch;
+    if (request.kind === "edit-here" || request.kind === "show-version") {
+      if (!movable) throw new Error(FORK_VERSION_ERROR);
+      return await mover.move(request);
+    }
     if (request.kind === "check-fork") { publisher.select(request); return { accepted: true }; }
     if (request.kind === "deliver-fork") {
       if (!forks) return { delivery: "unsupported" };
@@ -292,7 +308,7 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       if (request.branchId !== undefined && request.branchId !== branchId) throw new Error("Conversation branch changed");
       const branch = [...adapter.getBranch()];
       checkRequest();
-      const page = readConversation(branch, { forks, notice: adapter.subagent ? undefined : conversationNotice(adapter.turnEnd?.()), branchId: generation, before: request.before, limit: request.limit, ...(request.tools ? { tools: true, cwd: adapter.cwd, toolMs: adapter.toolMs, toolSoFar: adapter.toolSoFar } : {}), ...(request.live ? { live: true } : {}) });
+      const page = readConversation(branch, { forks, ...(movable ? { versions: promptVersions(adapter.getEntries!(), branch) } : {}), notice: adapter.subagent ? undefined : conversationNotice(adapter.turnEnd?.()), branchId: generation, before: request.before, limit: request.limit, ...(request.tools ? { tools: true, cwd: adapter.cwd, toolMs: adapter.toolMs, toolSoFar: adapter.toolSoFar } : {}), ...(request.live ? { live: true } : {}) });
       // The reader already holds this newest page: answer without the items, so nothing large is serialised.
       const result: ConversationRead = request.since === conversationToken(page) ? { branchId: page.branchId, revision: page.revision, unchanged: true } : page;
       const live = request.live && request.before === undefined ? liveText(branch, adapter.writing?.()) : undefined;
@@ -317,7 +333,7 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
     }
     if (request.kind === "state") {
       const pending = structuredClone(pendingQuestions());
-      const state: SessionInteractionState = { answerChannel: "rpiv-events", questionProtocol, pending, questionUnavailableReason: unavailableReason(), shortcutDisabledReason: disabled(pending), messageDelivery: adapter.isIdle() ? "idle" : "busy", ...(imageInput() ? { imageInput: true as const } : {}), ...(!adapter.subagent && adapter.eventAt?.() !== undefined ? { eventAt: adapter.eventAt!() } : {}), ...(request.live && adapter.thinking?.() ? { thinking: true as const } : {}), ...(returnedOffer() ? { returned: returnedOffer() } : {}), ...(adapter.subagent ? { takesWrites: true as const } : {}) };
+      const state: SessionInteractionState = { answerChannel: "rpiv-events", questionProtocol, pending, questionUnavailableReason: unavailableReason(), shortcutDisabledReason: disabled(pending), messageDelivery: adapter.isIdle() ? "idle" : "busy", ...(imageInput() ? { imageInput: true as const } : {}), ...(!adapter.subagent && adapter.eventAt?.() !== undefined ? { eventAt: adapter.eventAt!() } : {}), ...(request.live && adapter.thinking?.() ? { thinking: true as const } : {}), ...(returnedOffer() ? { returned: returnedOffer() } : {}), ...(adapter.subagent ? { takesWrites: true as const } : {}), ...(movable ? { editHere: mover.refusal() ? { unavailable: mover.refusal() } : {} } : {}) };
       // Include the full response envelope, including the caller's ID, in the preview budget.
       let budget = INTERACTION_BYTE_CAP - Buffer.byteLength(JSON.stringify({ version: 1, id: request.id, ...target, ok: true, result: state })) - 1;
       const branch = adapter.getBranch();

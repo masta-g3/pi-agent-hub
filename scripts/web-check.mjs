@@ -168,6 +168,7 @@ web = createWebServer({
       ...(world.queued.has(target.managedId) ? { queued: structuredClone(world.queued.get(target.managedId)) } : {}),
       ...(world.held?.has(target.managedId) ? { queued: { messages: [...world.typed ?? [], ...world.held.get(target.managedId).list().map(({ id, text, delivery, images }) => ({ id, text: queuedLabel(text), delivery, ...(images.length ? { images: images.length } : {}) }))] } } : {}),
       ...(world.thinking.has(target.managedId) ? { thinking: true } : {}),
+      ...(world.here ? { editHere: world.here.unavailable ? { unavailable: world.here.unavailable } : {} } : {}),
       ...(world.running.has(target.managedId) ? { call: world.running.get(target.managedId) } : {}),
       ...(world.prompts.has(target.managedId) ? { lastPrompt: world.prompts.get(target.managedId) } : {}) };
   },
@@ -178,7 +179,7 @@ web = createWebServer({
       if (world.readDelayMs) await new Promise((resolve) => setTimeout(resolve, world.readDelayMs));
       if (options.before && world.failEarlier) throw world.failEarlier;
       if (options.branchId !== undefined && options.branchId !== (world.branchId ?? "branch")) throw new Error("Conversation branch changed");
-      const read = readConversation(world.branches.get(target.managedId) ?? [], { branchId: world.branchId ?? "branch", before: options.before, limit: 20, forks: Boolean(world.forks), live: true, notice: conversationNotice(world.sessions.find((row) => row.id === target.managedId)?.turnEnd), ...(world.oldBridge ? {} : { tools: true, cwd: "/repo", toolSoFar: (id) => world.toolsSoFar.get(id) }) });
+      const read = readConversation(world.branches.get(target.managedId) ?? [], { branchId: world.branchId ?? "branch", before: options.before, limit: 20, forks: Boolean(world.forks), versions: world.here?.versions(), live: true, notice: conversationNotice(world.sessions.find((row) => row.id === target.managedId)?.turnEnd), ...(world.oldBridge ? {} : { tools: true, cwd: "/repo", toolSoFar: (id) => world.toolsSoFar.get(id) }) });
       if (world.oldTools) for (const item of read.items) if (item.tools) item.tools = item.tools.map(({ tool, detail }) => ({ tool, detail }));
       const page = options.before ? read : { ...read, items: [...read.items, ...world.extraItems] };
       // As the bridge does: the newest page the reader already holds comes back without items.
@@ -211,7 +212,9 @@ web = createWebServer({
     // What the session does next, before the answer's response: its heartbeat, another question.
     world.onAnswer?.(target.managedId, toolCallId);
   },
-  async sendMessage(target, text, delivery, images) {
+  async sendMessage(target, text, delivery, images, branchId) {
+    if (branchId !== undefined) (world.sentOn ??= []).push(branchId);
+    if (branchId !== undefined && branchId !== (world.branchId ?? "branch")) throw new Error("This conversation shows another version now; check it, then send again");
     world.calls.push(`send:${target.managedId}:${delivery}:${text}${images ? `:${images.length} images` : ""}`);
     if (images) world.images.push({ id: target.managedId, images });
     if (world.hold === null) await held();
@@ -293,6 +296,15 @@ web = createWebServer({
     const forkId = `fork${world.next += 1}`;
     change(() => { world.sessions = [...world.sessions, session(forkId, { title: `Fork · ${source.title}`, group: input.group ?? source.group })]; });
     return { id: forkId, ...(world.forkNote ? { note: world.forkNote } : {}) };
+  },
+  // Edit an earlier message in place, only for a check that sets `world.here` (see `editableHere()`).
+  get messageEdit() {
+    const here = world.here;
+    const out = async (call, act) => { world.calls.push(call); if (world.hold === null) await held(); return act(); };
+    return here && {
+      send: (target, selection, text) => out(`edit-here:${target.managedId}`, () => { here.edits.push({ target, selection, text }); return here.send(selection, text); }),
+      show: (target, branchId, entryId) => out(`show-version:${target.managedId}:${entryId}`, () => here.show(branchId, entryId)),
+    };
   },
   // Edit an earlier message in a new session, only for a check that sets `world.forks` (see `editable()`).
   get messageFork() {
@@ -16139,7 +16151,7 @@ function storage() {
   say("src", "assistant", "Tests added.");
   return pick;
 }
-const pencil = (page) => page.getByRole("button", { name: "Edit in new session" });
+const pencil = (page) => page.getByRole("button", { name: "Edit message" });
 const editBox = (page) => page.getByLabel("Edited message");
 const sendEdit = (page) => page.getByRole("button", { name: "Send in new session" });
 const bubble = (page, text) => page.locator(".turn.is-user .turn-body", { hasText: text });
@@ -16270,7 +16282,7 @@ check("Fork from message: the picker searches prompts, tells equal ones apart, l
   await open(page, "/#/s/src");
   await pencil(page).waitFor();
   await allActions(page).click();
-  await palItem(page, "Fork from message…").click();
+  await palItem(page, "Edit or fork from message…").click();
   const options = palette(page).getByRole("option");
   assert.equal(await options.filter({ hasText: "Latest" }).count(), 0);
   assert.equal(await options.filter({ hasText: "About the file" }).count(), 0);
@@ -16301,7 +16313,7 @@ check("Fork from message: unavailable sources, previews and subagents offer no e
   assert.equal(await pencil(page).count(), 0);
   await allActions(page).click();
   await palField(page).fill("fork from");
-  await palItem(page, /^Fork from message….*not saved this conversation/u).waitFor();
+  await palItem(page, /^Edit or fork from message….*not saved this conversation/u).waitFor();
   await page.keyboard.press("Escape");
   world.sessions = world.sessions.map((row) => ({ ...row, sessionFile: "/tmp/src.jsonl" }));
   await pencil(page).waitFor();
@@ -16318,7 +16330,7 @@ check("Fork from message: unavailable sources, previews and subagents offer no e
   await allActions(page).click();
   await palField(page).fill("fork");
   await palItem(page, /^Filter sessions by/u).waitFor();
-  assert.equal(await palette(page).getByText("Fork from message").count(), 0);
+  assert.equal(await palette(page).getByText("fork from message").count(), 0);
 });
 
 check("Fork from message: the cut, the source and the shared-file warning show, and live turns never move the edit", async (page) => {
@@ -16381,7 +16393,7 @@ check("Fork from message: Pause and Esc return the reply, its images and place; 
   await page.waitForTimeout(100);
   const y = await page.evaluate(() => scrollY);
   await allActions(page).click();
-  await palItem(page, "Fork from message…").click();
+  await palItem(page, "Edit or fork from message…").click();
   await palette(page).getByRole("option", { name: /Use SQLite/u }).click();
   await editBox(page).waitFor();
   assert.deepEqual(await storedEdits(page), []);
@@ -16542,7 +16554,7 @@ for (const [name, viewport, touch] of [["phone", VIEWPORT, true], ["desktop", { 
     assert.equal(await editBox(p).inputValue(), "Use DuckDB\n\n  @file ");
     await editBox(p).dispatchEvent("keydown", { key: "Enter", ctrlKey: true, isComposing: true });
     await editBox(p).dispatchEvent("keydown", { key: "Enter", ctrlKey: true, repeat: true });
-    for (const [text, why] of [["/compact", "Commands cannot be sent in a new session"], ['<skill name="x">', "Skills cannot be sent in a new session"], ["é".repeat(32_769), "Longer than 64 KiB"], ["  \n", ""]]) {
+    for (const [text, why] of [["/compact", "Commands cannot be sent as an edit"], ['<skill name="x">', "Skills cannot be sent as an edit"], ["é".repeat(32_769), "Longer than 64 KiB"], ["  \n", ""]]) {
       await editBox(p).fill(text);
       assert.equal(await sendEdit(p).isDisabled(), true, text.slice(0, 20));
       if (why) await p.locator(".dock .edit-note", { hasText: why }).waitFor();
@@ -16938,6 +16950,376 @@ check("Fork from message: at 200% text the edit stays reachable, and Tab reaches
     assert.ok(box.x >= 0 && box.x + box.width <= VIEWPORT.width && box.y >= 0 && box.y + box.height <= VIEWPORT.height, JSON.stringify(box));
   }
   if (process.env.SHOTS) { await page.waitForTimeout(300); await page.screenshot({ path: join(process.env.SHOTS, "edit-390-200pct.png") }); }
+});
+
+// ---- Edit in place: Send here, and the versions of a message ----
+
+/** `editable()`, whose bridge also edits in place. It keeps each version's branch, as Pi's tree does. */
+function editableHere(overrides) {
+  editable(overrides);
+  const here = { unavailable: undefined, edits: [], kept: [], lost: new Set() };
+  here.versions = () => new Map(here.kept.flatMap(({ entry }, index, all) => {
+    const beside = (at) => all[at] && !here.lost.has(all[at].entry) ? all[at].entry : undefined;
+    return [[entry, { index: index + 1, count: all.length, ...(beside(index - 1) ? { previous: beside(index - 1) } : {}), ...(beside(index + 1) ? { next: beside(index + 1) } : {}) }]];
+  }));
+  here.move = (selection, text) => {
+    const old = world.branches.get("src");
+    if (!here.kept.length) here.kept.push({ entry: selection.entryId, branch: old, id: world.branchId ?? "branch" });
+    world.branches.set("src", old.slice(0, old.findIndex((entry) => entry.id === selection.entryId)));
+    const entry = say("src", "user", text);
+    world.branchId = `branch-${entry.id}`;
+    here.kept.push({ entry: entry.id, branch: world.branches.get("src"), id: world.branchId });
+    say("src", "assistant", `Answer to ${text}`);
+    web.publish();
+    return { delivery: "accepted" };
+  };
+  here.send = here.move;
+  here.show = (branchId, entryId) => {
+    const version = here.kept.find(({ entry }) => entry === entryId);
+    if (branchId !== world.branchId || !version) return { delivery: "refused", reason: "The selected prompt changed" };
+    world.branches.set("src", version.branch);
+    world.branchId = version.id;
+    web.publish();
+    return { delivery: "accepted" };
+  };
+  world.here = here;
+  return here;
+}
+const sendHere = (page) => page.getByRole("button", { name: "Send here" });
+const versionOf = (page) => page.locator(".versions .count");
+const versionKey = (page, name) => page.getByRole("button", { name: `${name} version` });
+const editNote = (page, text) => page.locator(".dock .edit-note", { hasText: text });
+const setHere = (reason) => change(() => { world.here.unavailable = reason; world.sessions = world.sessions.map((row) => row.id === "src" ? { ...row, status: reason ? "running" : "idle" } : row); });
+async function editHere(page, text = "Use SQLite", edit = "Use DuckDB") {
+  await editPrompt(page, text);
+  await editBox(page).fill(edit);
+  await assertSoon(async () => assert.equal(await sendHere(page).isEnabled(), true));
+}
+
+for (const [name, viewport] of [["phone", VIEWPORT], ["desktop", { width: 1440, height: 900 }]]) {
+  check(`Edit in place (${name}): Send here is the main key, sends once in the same session and shows the version`, async () => {
+    const context = await browser.newContext({ viewport, hasTouch: name === "phone" });
+    const p = await context.newPage();
+    p.setDefaultTimeout(8_000);
+    const here = editableHere();
+    const pick = storage();
+    const sent = posts(p, "/edit-here");
+    await open(p, "/#/s/src");
+    await reply(p).fill("kept reply");
+    await editHere(p);
+    await p.locator(".cut", { hasText: "Kept up to here" }).waitFor();
+    await p.getByText("Replaced by your edit").waitFor();
+    await editNote(p, "Later messages move to the earlier version. Files stay as they are.").waitFor();
+    assert.deepEqual(await p.locator(".dock :is(.send, .btn).primary").allTextContents(), ["Send here"]);
+    const [first, second] = [await sendHere(p).boundingBox(), await sendEdit(p).boundingBox()];
+    if (name === "phone") {
+      assert.ok(first.y + first.height <= second.y && Math.abs(first.width - second.width) < 1 && first.width > 300, JSON.stringify([first, second]));
+      assert.ok(first.height >= 44 && second.height >= 44);
+    } else assert.ok(second.x + second.width <= first.x && Math.abs(first.y - second.y) < 1, JSON.stringify([first, second]));
+    world.hold = null;
+    if (name === "phone") await press(p, sendHere(p)); else await editBox(p).press("Control+Enter");
+    await assertSoon(async () => assert.equal(typeof world.hold, "function"));
+    assert.equal(await sendHere(p).isDisabled() && await sendEdit(p).isDisabled(), true);
+    assert.equal(await editBox(p).evaluate((el) => el.readOnly), true);
+    await editBox(p).press("Control+Enter");
+    world.hold();
+    await bubble(p, "Use DuckDB").waitFor();
+    await p.getByText("Answer to Use DuckDB", { exact: true }).waitFor();
+    assert.equal(await bubble(p, "Use SQLite").count(), 0);
+    assert.equal(await p.getByText("Tests added.").count(), 0);
+    assert.match(p.url(), /#\/s\/src$/u);
+    assert.equal(await versionOf(p).textContent(), "2/2");
+    assert.equal(await editBox(p).count(), 0);
+    assert.equal(await reply(p).inputValue(), "kept reply");
+    assert.equal(sent.length, 1);
+    assert.deepEqual(here.edits, [{ target: { managedId: "src", piSessionId: "pi-src", instanceId: "inst-src" }, selection: { branchId: "branch", entryId: pick.id, forkToken: sent[0].forkToken }, text: "Use DuckDB" }]);
+    assert.deepEqual(await storedEdits(p), []);
+    assert.deepEqual(world.calls.filter((call) => /^(send|fork-from|ack|stop):/u.test(call)), []);
+    await context.close();
+  });
+}
+
+check("Edit in place: while the agent works Send here waits with its reason, a new session stays, and it comes back by itself", async (page) => {
+  const here = editableHere();
+  storage();
+  const sent = posts(page, "/edit-here");
+  await open(page, "/#/s/src");
+  await editHere(page);
+  for (const [reason, words] of [["Agent is working", "Agent is working. Stop it, or send in a new session."], ["Agent is compacting", "Agent is compacting. Wait for it, or send in a new session."],
+    ["The agent has an open question", "The agent has an open question. Answer it, or send in a new session."], ["Messages are waiting in Pi", "Messages are waiting in Pi. Let them run, or send in a new session."]]) {
+    setHere(reason);
+    await editNote(page, words).waitFor();
+    assert.equal(await sendHere(page).isDisabled(), true, reason);
+    assert.equal(await sendEdit(page).isEnabled(), true, reason);
+    assert.equal(await page.locator(".dock .edit-note.fault").count(), 0, "waiting is no fault");
+    await editBox(page).press("Control+Enter");
+    await page.locator(".page-status", { hasText: words }).waitFor();
+  }
+  assert.equal(await editBox(page).inputValue(), "Use DuckDB");
+  setHere(undefined);
+  await editNote(page, "Later messages move to the earlier version.").waitFor();
+  assert.equal(await sendHere(page).isEnabled(), true);
+  assert.equal(await editBox(page).inputValue(), "Use DuckDB");
+  assert.deepEqual([sent, here.edits], [[], []]);
+  assert.equal(world.calls.some((call) => call.startsWith("fork-from")), false, "the key never falls through to a new session");
+  setHere("Agent is working");
+  await editNote(page, "Agent is working.").waitFor();
+  await sendEdit(page).click();
+  await page.waitForURL(/#\/s\/edit/u);
+});
+
+check("Edit in place: a refusal keeps the text, a moved and restored conversation too, and a lost answer is never sent again", async (page) => {
+  const here = editableHere();
+  storage();
+  const sent = posts(page, "/edit-here");
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await open(page, "/#/s/src");
+  await editHere(page);
+  here.send = () => ({ delivery: "refused", reason: "Agent is working" });
+  await sendHere(page).click();
+  await page.locator(".page-status", { hasText: "Not sent. Agent is working." }).waitFor();
+  await assertSoon(async () => assert.equal(await sendHere(page).isEnabled(), true));
+  assert.equal(await editBox(page).inputValue(), "Use DuckDB");
+  assert.equal(JSON.parse((await storedEdits(page))[0]).attempt, undefined);
+  // Pi moved and came back: another branch identity, the same message.
+  here.send = () => { world.branchId = "restored"; web.publish(); return { delivery: "refused", reason: "Pi did not take the edit" }; };
+  await sendHere(page).click();
+  await page.locator(".dock .edit-note.fault", { hasText: "Pi did not take the edit" }).waitFor();
+  await assertSoon(async () => assert.equal(await sendHere(page).isEnabled(), true));
+  assert.equal(JSON.parse((await storedEdits(page))[0]).binding.branchId, "restored");
+  // It came back without the message: only for copying.
+  const branch = world.branches.get("src");
+  here.send = () => { world.branchId = "elsewhere"; world.branches.set("src", branch.slice(0, 2)); web.publish(); return { delivery: "refused", reason: "Another message started first. Your edit was not sent." }; };
+  await sendHere(page).click();
+  await editNote(page, "This edit can only be copied").waitFor();
+  assert.equal(await sendHere(page).isDisabled() && await sendEdit(page).isDisabled(), true);
+  assert.equal(await editBox(page).inputValue(), "Use DuckDB");
+  await page.locator(".dock").getByRole("button", { name: "Discard" }).click();
+  world.branches.set("src", branch);
+  world.branchId = "again";
+  await bubble(page, "Use SQLite").waitFor();
+  await editHere(page);
+  sent.length = 0;
+  here.send = () => ({ delivery: "unconfirmed" });
+  await sendHere(page).click();
+  const unsure = "Your edit may have been sent. Check the conversation before sending it again.";
+  await editRow(page).getByText(unsure).waitFor();
+  await page.reload();
+  await editRow(page).getByText(unsure).waitFor();
+  assert.equal(await editRow(page).getByRole("button", { name: /fork/iu }).count(), 0, "no session was made");
+  await editRow(page).getByRole("button", { name: "Copy edit" }).click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "Use DuckDB");
+  assert.equal(sent.length, 1);
+  await editRow(page).getByRole("button", { name: "Discard" }).click();
+  assert.deepEqual(await storedEdits(page), []);
+  assert.equal(world.calls.some((call) => call.startsWith("fork-check")), false);
+});
+
+for (const how of ["dropped", "malformed", "5xx", "reload"]) check(`Edit in place: an answer lost on the way (${how}) says so and is not repeated`, async (page) => {
+  const here = editableHere();
+  storage();
+  await open(page, "/#/s/src");
+  await page.route("**/edit-here", async (route) => {
+    await route.fetch().catch(() => {});
+    if (how === "dropped") await route.abort();
+    else if (how === "5xx") await route.fulfill({ status: 503, json: { status: "refused", error: "Unknown" } });
+    else if (how === "malformed") await route.fulfill({ status: 200, json: {} });
+  });
+  await editHere(page);
+  await sendHere(page).click();
+  if (how === "reload") { await assertSoon(async () => assert.equal(here.edits.length, 1)); await page.reload(); }
+  await editRow(page).getByText("Your edit may have been sent.").waitFor();
+  // The conversation itself shows that it was.
+  await bubble(page, "Use DuckDB").waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(here.edits.length, 1);
+  await page.unroute("**/edit-here");
+});
+
+check("Edit in place: a worktree session offers only Send here, an older bridge only a new session", async (page) => {
+  editableHere({ worktree: { path: "/w", branch: "b", repo: "/r" }, worktreePath: "/w", worktreeBranch: "b" });
+  storage();
+  await open(page, "/#/s/src");
+  await editHere(page);
+  assert.equal(await sendEdit(page).count(), 0);
+  setHere("Agent is working");
+  await editNote(page, "Agent is working. Stop it first.").waitFor();
+  assert.doesNotMatch(await page.locator(".edit-notes").textContent(), /new session/u);
+  setHere(undefined);
+  await assertSoon(async () => assert.equal(await sendHere(page).isEnabled(), true));
+  await sendHere(page).click();
+  await bubble(page, "Use DuckDB").waitFor();
+  editable();
+  storage();
+  await open(page, "/#/s/src");
+  await editPrompt(page, "Use SQLite");
+  await assertSoon(async () => assert.equal(await sendEdit(page).isEnabled(), true));
+  assert.equal(await sendHere(page).count(), 0);
+  assert.deepEqual(await page.locator(".dock :is(.send, .btn).primary:visible").allTextContents(), ["Send in new session"]);
+});
+
+check("Edit in place: running helpers and an edit of the last message are said as they are", async (page) => {
+  editableHere();
+  storage();
+  world.branches.get("src").pop();
+  change(() => { world.sessions = [...world.sessions, session("kid", { kind: "subagent", parentId: "src", agentName: "helper", status: "running" })]; });
+  await open(page, "/#/s/src");
+  await editHere(page, "Add tests", "Add more tests");
+  await assertSoon(async () => assert.equal(await page.locator(".edit-notes").textContent(), "Files stay as they are. Running helpers will report here."));
+});
+
+check("Edit in place: the version keys move the session both ways, keep the message in place, and wait while the agent works", async (page) => {
+  const here = editableHere();
+  fill("src", 12);
+  const pick = storage();
+  fill("src", 6);
+  await open(page, "/#/s/src");
+  await editHere(page);
+  await sendHere(page).click();
+  await bubble(page, "Use DuckDB").waitFor();
+  const [, edited] = here.kept.map(({ entry }) => entry);
+  assert.equal(await versionKey(page, "Next").isDisabled(), true);
+  for (const name of ["Previous", "Next"]) { const box = await versionKey(page, name).boundingBox(); assert.ok(box.width >= 44 && box.height >= 44, JSON.stringify(box)); }
+  const top = async (text) => (await bubble(page, text).boundingBox()).y;
+  const was = await top("Use DuckDB");
+  await press(page, versionKey(page, "Previous"));
+  await bubble(page, "Use SQLite").waitFor();
+  await page.getByText("Tests added.").waitFor();
+  await assertSoon(async () => assert.ok(Math.abs(await top("Use SQLite") - was) <= 2, `${await top("Use SQLite")} was ${was}`));
+  assert.equal(await versionOf(page).textContent(), "1/2");
+  assert.equal(await versionKey(page, "Previous").isDisabled(), true);
+  // A key press keeps the keyboard on the switch.
+  await versionKey(page, "Next").focus();
+  await page.keyboard.press("Enter");
+  await bubble(page, "Use DuckDB").waitFor();
+  await assertSoon(async () => assert.equal(await page.evaluate(() => document.activeElement.closest(".versions") !== null), true));
+  assert.deepEqual(world.calls.filter((call) => call.startsWith("show-version")), [`show-version:src:${pick.id}`, `show-version:src:${edited}`]);
+  // Off while the agent works, also when it starts under the finger.
+  const count = () => world.calls.filter((call) => call.startsWith("show-version")).length;
+  setHere("Agent is working");
+  await assertSoon(async () => assert.equal(await versionKey(page, "Previous").getAttribute("aria-disabled"), "true"));
+  await press(page, versionKey(page, "Previous"));
+  await page.locator(".page-status", { hasText: "Agent is working. Stop it first." }).waitFor();
+  assert.equal(count(), 2);
+  setHere(undefined);
+  await assertSoon(async () => assert.equal(await versionKey(page, "Previous").getAttribute("aria-disabled"), null));
+  // An edit that is open finishes first.
+  await editPrompt(page, "Use DuckDB");
+  await press(page, versionKey(page, "Previous"));
+  await page.locator(".page-status", { hasText: "Finish your edit first" }).waitFor();
+  await page.locator(".dock").getByRole("button", { name: "Pause" }).click();
+  // Left through Pi's own tree on an unanswered message.
+  here.lost.add(pick.id);
+  say("src", "assistant", "One more");
+  web.publish();
+  await assertSoon(async () => assert.equal(await versionKey(page, "Previous").getAttribute("aria-disabled"), "true"));
+  await press(page, versionKey(page, "Previous"));
+  await page.locator(".page-status", { hasText: "This version ends in an unanswered message. Open it with /tree in Pi." }).waitFor();
+  assert.equal(count(), 2);
+});
+
+check("Edit in place: a reply goes only to the version on screen, and keeps its text when another page moved it", async (page) => {
+  const here = editableHere();
+  storage();
+  await open(page, "/#/s/src");
+  await editHere(page);
+  await sendHere(page).click();
+  await bubble(page, "Use DuckDB").waitFor();
+  // Another page moves it; this one has not read that yet.
+  await reply(page).fill("Go on");
+  await page.route("**/reply", (route) => { here.show(world.branchId, here.kept[0].entry); return route.continue(); });
+  await page.locator(".dock").getByRole("button", { name: "Send", exact: true }).click();
+  await page.locator(".dock .receipt", { hasText: "another version" }).waitFor();
+  await bubble(page, "Use SQLite").waitFor();
+  assert.equal(await reply(page).inputValue(), "Go on");
+  assert.deepEqual(sends(), []);
+  await page.unroute("**/reply");
+  await page.locator(".dock").getByRole("button", { name: "Send", exact: true }).click();
+  await assertSoon(async () => assert.equal(sends().length, 1));
+  assert.deepEqual(world.sentOn, [here.kept[1].id, "branch"]);
+});
+
+check("Edit in place: a version on an earlier page is brought in, and a switch that fails says so", async (page) => {
+  const here = editableHere();
+  storage();
+  fill("src", 60);
+  await open(page, "/#/s/src");
+  const turnPage = page.getByRole("button", { name: "Earlier messages" });
+  while (!await bubble(page, "Use SQLite").count()) await turnPage.click().then(() => page.waitForTimeout(150));
+  await editHere(page);
+  await sendHere(page).click();
+  await bubble(page, "Use DuckDB").waitFor();
+  const show = here.show;
+  here.show = () => ({ delivery: "refused", reason: "Another extension stopped the move" });
+  await versionKey(page, "Previous").click();
+  await page.locator(".page-status", { hasText: "Another extension stopped the move" }).waitFor();
+  assert.equal(await versionOf(page).textContent(), "2/2");
+  here.show = () => ({ delivery: "unconfirmed" });
+  await versionKey(page, "Previous").click();
+  await page.locator(".page-status", { hasText: "Pi did not confirm the switch" }).waitFor();
+  here.show = show;
+  await versionKey(page, "Previous").click();
+  await bubble(page, "Use SQLite").waitFor();
+  assert.equal(await versionOf(page).textContent(), "1/2");
+  assert.equal(await bubble(page, "Use SQLite").evaluate((el) => { const box = el.getBoundingClientRect(); return box.top >= 0 && box.bottom <= innerHeight; }), true);
+});
+
+check("Edit in place: the edit and the version switch fit phone, tablet and desktop, in light and dark", async () => {
+  for (const [name, viewport] of [["340", { width: 340, height: 640 }], ["390", VIEWPORT], ["760", { width: 760, height: 900 }], ["1440", { width: 1440, height: 900 }]]) for (const colorScheme of ["light", "dark"]) {
+    const context = await browser.newContext({ viewport, hasTouch: viewport.width < 1000, colorScheme });
+    const p = await context.newPage();
+    p.setDefaultTimeout(8_000);
+    editableHere();
+    fill("src", 6);
+    storage();
+    await open(p, "/#/s/src");
+    await editHere(p);
+    const shot = async (what) => { if (!process.env.SHOTS) return; mkdirSync(process.env.SHOTS, { recursive: true }); await p.waitForTimeout(300); await p.screenshot({ path: join(process.env.SHOTS, `here-${what}-${name}-${colorScheme}.png`) }); };
+    const fits = async () => {
+      assert.equal(await p.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, name);
+      const band = await p.locator(".chat-band").boundingBox();
+      const dock = await p.locator(".dock").boundingBox();
+      assert.ok(dock.y >= band.y + band.height, name);
+      for (const button of await p.locator(".dock .edit-compose button:visible").all()) { const box = await button.boundingBox(); assert.ok(box.height >= 44 && box.y + box.height <= viewport.height, `${name}: ${JSON.stringify(box)}`); }
+      const cut = await p.locator(".cut").boundingBox();
+      assert.ok(cut.y >= band.y + band.height && cut.y + cut.height <= dock.y, `${name}: the dock covers the cut`);
+    };
+    await fits();
+    await shot("idle");
+    setHere("Agent is working");
+    await editNote(p, "Agent is working.").waitFor();
+    await fits();
+    await shot("working");
+    setHere(undefined);
+    await assertSoon(async () => assert.equal(await sendHere(p).isEnabled(), true));
+    await sendHere(p).click();
+    await versionOf(p).waitFor();
+    assert.equal(await p.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, name);
+    await shot("sent");
+    await context.close();
+  }
+});
+
+check("Edit in place: a long edit over a phone's keyboard keeps both keys, the note and the cut on screen", async () => {
+  for (const [viewport, kb] of [[VIEWPORT, 336], [{ width: 375, height: 667 }, 260]]) {
+    const context = await browser.newContext({ viewport, hasTouch: true });
+    const page = await context.newPage();
+    page.setDefaultTimeout(8_000);
+    editableHere();
+    fill("src", 6);
+    storage();
+    await open(page, "/#/s/src");
+    await editHere(page, "Use SQLite", Array.from({ length: 14 }, (_, index) => `line ${index}`).join("\n"));
+    await page.evaluate((height) => { const vv = window.visualViewport; Object.defineProperty(vv, "height", { configurable: true, get: () => innerHeight - height }); vv.dispatchEvent(new Event("resize")); }, kb);
+    const band = await page.locator(".chat-band").boundingBox();
+    for (const part of [page.locator(".cut"), page.locator(".edit-note"), sendHere(page), sendEdit(page)]) {
+      const box = await part.boundingBox();
+      assert.ok(box.y >= band.y + band.height && box.y + box.height <= viewport.height - kb, `${viewport.width}: ${JSON.stringify([band, box])}`);
+    }
+    const [cut, dock] = [await page.locator(".cut").boundingBox(), await page.locator(".dock").boundingBox()];
+    assert.ok(cut.y + cut.height <= dock.y, JSON.stringify([cut, dock]));
+    await context.close();
+  }
 });
 
 // ---- Fork links: between an original and the sessions made from its messages ----
@@ -17676,7 +18058,7 @@ check("clear actions: Command+Enter never sends a reply draft that is not on scr
     await openChat(wide, "src");
     await reply(wide).fill("kept reply");
     await blurReply(wide);
-    await wide.getByRole("button", { name: "Edit in new session" }).click();
+    await wide.getByRole("button", { name: "Edit message" }).click();
     await editBox(wide).waitFor();
     await editBox(wide).evaluate((box) => box.blur());
     const before = world.calls.length;

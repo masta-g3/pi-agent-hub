@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { createWebServer, expectedOrigin, type WebServerDeps } from "../src/web/server.js";
 import { buildDashboardCommands } from "../src/tui/dashboard-commands.js";
 import type { ConversationItem, LiveText } from "../src/core/conversation.js";
-import { DELIVERY_UNCONFIRMED, IMAGE_REPLY_TYPE, type ReturnedMessages, type SessionInteractionState } from "../src/core/session-interaction.js";
+import { DELIVERY_UNCONFIRMED, IMAGE_REPLY_TYPE, type MoveResult, type ReturnedMessages, type SessionInteractionState } from "../src/core/session-interaction.js";
 import type { ManagedSession, RuntimeSession } from "../src/core/types.js";
 import type { RegistryChange, RemovedHelpers, SessionUndo } from "../src/core/session-undo.js";
 import type { UsageData } from "../src/core/usage.js";
@@ -50,6 +50,7 @@ interface Harness {
   forkResult?: { id: string; note?: string };
   /** The message fork engine's answers; absent, the server has no such dependency. */
   messageFork?: WebServerDeps["messageFork"];
+  messageEdit?: WebServerDeps["messageEdit"];
   /** The items every conversation read returns, instead of the defaults. */
   items?: ConversationItem[];
   undone: (SessionUndo | RemovedHelpers)[];
@@ -88,8 +89,8 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
       h.calls.push(`answer:${target.instanceId}:${toolCallId}:${JSON.stringify(answers)}`);
       if (h.fail) throw h.fail;
     },
-    async sendMessage(target, text, delivery) {
-      h.calls.push(`send:${target.instanceId}:${delivery}:${text}`);
+    async sendMessage(target, text, delivery, _images, branchId) {
+      h.calls.push(`send:${target.instanceId}:${delivery}:${text}${branchId ? `:on ${branchId}` : ""}`);
       if (h.fail) throw h.fail;
       return { accepted: true, ...(h.held ? { message: h.held } : {}) };
     },
@@ -118,6 +119,7 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
     async restart(id, mode, expected) { h.calls.push(`restart:${id}:${mode}:${expected.piSessionId}`); if (h.fail) throw h.fail; },
     async fork(id, input, expected) { h.calls.push(`fork:${id}:${JSON.stringify(input)}:${expected.piSessionId}`); if (h.fail) throw h.fail; return h.forkResult ?? { id: "forked" }; },
     get messageFork() { return h.messageFork; },
+    get messageEdit() { return h.messageEdit; },
     get checkedOutBranch() { return h.checkedOutBranch; },
     async rename(id, title, expected) { h.calls.push(`rename:${id}:${title}:${expected.piSessionId}`); if (h.fail) throw h.fail; },
     async moveGroup(id, group, expected) { h.calls.push(`group:${id}:${group}:${expected.piSessionId}`); if (h.fail) throw h.fail; return h.change; },
@@ -968,12 +970,12 @@ test("a child without a bridge shows its card and says the conversation is not a
 
 test("no write route and no parent read accepts a child id", async () => {
   await withServer(async (h) => {
-    for (const action of ["answer", "reply", "read", "next", "shortcut", "stop", "resume", "restart", "fork", "fork-from-message", "fork-selection", "fork-check", "rename", "group", "delete", "archive", "backlog", "restore", "model"]) {
+    for (const action of ["answer", "reply", "read", "next", "shortcut", "stop", "resume", "restart", "fork", "fork-from-message", "fork-selection", "fork-check", "edit-here", "show-version", "rename", "group", "delete", "archive", "backlog", "restore", "model"]) {
       assert.equal((await h.post(`/api/sessions/kid/${action}`, { piSessionId: "pi-kid", instanceId: "inst-kid", text: "x", delivery: "send", mode: "resume", title: "Kid", group: "g" })).status, 404, action);
     }
     assert.equal((await fetch(`${h.base}/api/sessions/kid`)).status, 404);
     assert.equal((await fetch(`${h.base}/api/sessions/kid/models?piSessionId=pi-kid&instanceId=inst-kid`)).status, 404);
-    for (const action of ["", "/read", "/open", "/next", "/shortcut", "/resume", "/restart", "/fork", "/fork-from-message", "/fork-selection", "/fork-check", "/rename", "/group", "/delete", "/archive", "/backlog", "/restore", "/later", "/wake", "/diff", "/changes", "/models", "/conversation", "/tool"]) {
+    for (const action of ["", "/read", "/open", "/next", "/shortcut", "/resume", "/restart", "/fork", "/fork-from-message", "/fork-selection", "/fork-check", "/edit-here", "/show-version", "/rename", "/group", "/delete", "/archive", "/backlog", "/restore", "/later", "/wake", "/diff", "/changes", "/models", "/conversation", "/tool"]) {
       assert.equal((await h.post(`/api/sessions/ask/agents/kid${action}`, { ...KID, text: "x", delivery: "send", mode: "resume", title: "Kid", group: "g" })).status, 404, `child ${action}`);
     }
     for (const read of ["picture", "site"]) assert.equal((await fetch(`${h.base}/api/sessions/ask/agents/kid/${read}?piSessionId=pi-kid&instanceId=inst-kid`)).status, 404);
@@ -2031,8 +2033,92 @@ test("a kept selection is checked against the live bridge, without its text", as
     assert.equal((await check({ ...TARGET, ...PICK }))[0], 503);
     assert.equal((await check({ ...TARGET, ...PICK, instanceId: "old" }))[0], 409);
     assert.equal((await check({ ...TARGET, ...PICK, text: "x" }))[0], 400);
-    h.sessions = [asking()];
-    assert.equal((await check({ ...TARGET, ...PICK }))[0], 409);
+    // An edit in place needs no copy, so what only stops a fork does not stop the check.
+    forkEngine(h);
+    h.sessions = [saved({ worktreeOwnedByHub: true, worktreePath: "/tmp/wt" })];
+    assert.deepEqual(await check({ ...TARGET, ...PICK }), [200, { status: "current" }]);
+  }, [saved()]);
+});
+
+const HERE = { ...TARGET, ...PICK, text: "Use DuckDB" };
+const VERSION = { ...TARGET, branchId: "b", entryId: "m0" };
+function moves(h: Harness, answer: () => Promise<MoveResult> = async () => ({ delivery: "accepted" })) {
+  h.messageEdit = {
+    async send(target, selection, text) { h.calls.push(`here:${target.instanceId}:${JSON.stringify(selection)}:${text}`); return answer(); },
+    async show(target, branchId, entryId) { h.calls.push(`show:${target.instanceId}:${branchId}:${entryId}`); return answer(); },
+  };
+}
+
+test("a full parent read says whether a message can be edited here and shows its versions, also in a worktree; no other read does", async () => {
+  await withServer(async (h) => {
+    forkEngine(h);
+    moves(h);
+    h.items = [{ id: "m1", role: "user", text: "Use DuckDB", forkToken: PROMPT_TOKEN, versions: { index: 2, count: 3, previous: "m0" } }];
+    const read = async (path: string) => await (await fetch(`${h.base}/api/sessions/${path}`)).json() as any;
+    assert.equal("editHere" in (await read("ask")).interaction, false, "a bridge from before it");
+    h.state = { ...STATE, editHere: {} };
+    let detail = await read("ask");
+    assert.deepEqual([detail.interaction.editHere, detail.conversation.items[0].versions], [{}, { index: 2, count: 3, previous: "m0" }]);
+    h.state = { ...STATE, editHere: { unavailable: "Agent is working." } };
+    detail = await read("ask");
+    assert.equal(detail.interaction.editHere.unavailable, "Agent is working.");
+    assert.equal("editHere" in (await read("ask?conversation=0")).interaction, false);
+    assert.equal("versions" in (await read("ask/agents/kid")).conversation.items[0], false);
+    h.sessions = [saved({ worktreeOwnedByHub: true, worktreePath: "/tmp/wt" })];
+    detail = await read("ask");
+    assert.equal(detail.interaction.messageFork, undefined);
+    assert.ok(detail.interaction.editHere);
+    assert.equal((await h.post("/api/sessions/ask/edit-here", HERE)).status, 200);
+  }, [saved(), CHILD]);
+});
+
+test("a reply names the version it was written under", async () => {
+  await withServer(async (h) => {
+    const send = (more: object) => h.post("/api/sessions/ask/reply", { piSessionId: "pi-1", instanceId: "inst-1", text: "Go on", delivery: "send", ...more });
+    assert.equal((await send({ branchId: "b" })).status, 200);
+    assert.ok(h.calls.includes("send:inst-1:send:Go on:on b"), h.calls.join());
+    assert.equal((await send({ branchId: "" })).status, 400);
+  }, [saved()]);
+});
+
+test("an edit here and a version reach the bridge once, and their outcome is answered as it is", async () => {
+  await withServer(async (h) => {
+    const send = async (action: string, body: unknown) => { const response = await h.post(`/api/sessions/ask/${action}`, body); return [response.status, await response.json()]; };
+    moves(h);
+    const text = '  Use "DuckDB"\n@file \n';
+    assert.deepEqual(await send("edit-here", { ...HERE, text }), [200, { status: "accepted" }]);
+    assert.deepEqual(h.calls, [`here:inst-1:${JSON.stringify(PICK)}:${text}`, "touch:ask"]);
+    h.calls.length = 0;
+    assert.deepEqual(await send("show-version", VERSION), [200, { status: "accepted" }]);
+    assert.deepEqual(h.calls, ["show:inst-1:b:m0"], "looking at a version is no message");
+    for (const [reason, error, stale] of [
+      ["Agent is working", "Agent is working", undefined],
+      ["The selected prompt changed", "Conversation changed; choose the message again", true],
+      ["Session interaction unavailable", "Pi did not answer; reload Pi in this session and try again", undefined],
+    ] as const) {
+      moves(h, async () => ({ delivery: "refused", reason }));
+      for (const [action, body] of [["edit-here", HERE], ["show-version", VERSION]] as const) assert.deepEqual(await send(action, body), [409, { status: "refused", error, ...(stale ? { stale } : {}) }]);
+    }
+    moves(h, async () => ({ delivery: "unconfirmed" }));
+    assert.deepEqual(await send("edit-here", HERE), [200, { status: "unconfirmed" }]);
+    moves(h, async () => { throw new Error("socket closed"); });
+    assert.deepEqual(await send("edit-here", HERE), [200, { status: "unconfirmed" }]);
+  }, [saved()]);
+});
+
+test("a malformed or stale edit here never reaches the bridge", async () => {
+  await withServer(async (h) => {
+    moves(h);
+    const post = (action: string, body: unknown) => h.post(`/api/sessions/ask/${action}`, body);
+    for (const change of [{ forkToken: "short" }, { entryId: "../x" }, { branchId: 4 }, { text: " " }, { text: "/compact" }, { submissionId: SUBMISSION }]) assert.equal((await post("edit-here", { ...HERE, ...change })).status, 400, JSON.stringify(change));
+    for (const change of [{ entryId: "" }, { branchId: undefined }, { text: "x" }]) assert.equal((await post("show-version", { ...VERSION, ...change })).status, 400, JSON.stringify(change));
+    for (const [action, body] of [["edit-here", HERE], ["show-version", VERSION]] as const) {
+      const response = await post(action, { ...body, instanceId: "inst-2" });
+      assert.deepEqual([response.status, await response.json()], [409, { status: "refused", error: "Conversation changed; choose the message again", stale: true }]);
+    }
+    h.messageEdit = undefined;
+    assert.equal((await post("edit-here", HERE)).status, 404, "never the reply route");
+    assert.deepEqual(h.calls, []);
   }, [saved()]);
 });
 

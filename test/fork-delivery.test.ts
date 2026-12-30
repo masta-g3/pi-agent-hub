@@ -82,3 +82,22 @@ test("a transformed, competing or interrupted send never confirms another entry"
     assert.equal(await f.send(), "saved-not-sent");
   }
 });
+
+test("a fork's first turn is claimed once, only for its own edited message", async () => {
+  const f = launch();
+  assert.equal(f.delivery.claimFirstTurn(), false, "nothing was sent yet");
+  const result = f.send();
+  assert.equal(f.delivery.claimFirstTurn(), false, "the turn has not started");
+  f.emit("before_agent_start", { messageType: "user", prompt: text });
+  assert.equal(f.delivery.claimFirstTurn(), true);
+  assert.equal(f.delivery.claimFirstTurn(), false);
+  f.entries.push(user());
+  assert.equal(await result, "accepted");
+  f.emit("before_agent_start", { messageType: "user", prompt: text });
+  assert.equal(f.delivery.claimFirstTurn(), false, "a later turn");
+
+  const other = launch("transformed");
+  void other.send();
+  other.emit("before_agent_start", { messageType: "user", prompt: "transformed" });
+  assert.equal(other.delivery.claimFirstTurn(), false);
+});

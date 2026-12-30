@@ -129,7 +129,7 @@ export function initialForkDelivery(pi: ExtensionAPI, marker: string | undefined
   const [token, count, hash] = marker?.split(":") ?? [];
   const length = Number(count);
   let available = isForkUuid(token) && Number.isSafeInteger(length) && length >= 0 && marker === `${token}:${count}:${hash}`;
-  let observing = false, inputSeen = false, started = false;
+  let observing = false, inputSeen = false, started = false, firstTurn = false;
   let expected: string | undefined;
   const invalidate = () => { available = observing = false; };
   const guard = () => observing ? { cancel: true } : undefined;
@@ -150,9 +150,11 @@ export function initialForkDelivery(pi: ExtensionAPI, marker: string | undefined
     // response may compact normally, even before the socket receives its reply.
     preflight = false;
     if (!inputSeen || started || event.messageType !== "user" || event.prompt !== expected) invalidate();
-    else started = true;
+    else started = firstTurn = true;
   });
   return {
+    /** True once, in the turn this fork's own edited message starts. */
+    claimFirstTurn() { const first = firstTurn; firstTurn = false; return first; },
     cancelCompaction: (reason: string) => reason === "manual" ? observing : preflight,
     bind(reason: string, branch: () => SessionEntry[]) {
       if (reason !== "startup") invalidate();

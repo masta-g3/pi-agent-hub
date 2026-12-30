@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import piAgentHubExtension from "../src/extension/index.js";
-import { FORK_COMPACT_ENV, KIND_ENV, PRIMARY_CWD_ENV, SESSION_ID_ENV, STATE_ENV, WORKTREE_GUIDANCE_ENV } from "../src/core/names.js";
+import piAgentHubExtension, { DASHBOARD_NOTE, FORK_NAME_NOTE } from "../src/extension/index.js";
+import { forkBoundary } from "../src/extension/historical-fork.js";
+import { FORK_COMPACT_ENV, FORK_DELIVERY_ENV, KIND_ENV, PRIMARY_CWD_ENV, SESSION_ID_ENV, STATE_ENV, WORKTREE_GUIDANCE_ENV } from "../src/core/names.js";
 import { WORKTREE_GUIDANCE_MAX_LENGTH } from "../src/core/worktree-context.js";
 import { heartbeatPath, helperCompactionPath } from "../src/core/paths.js";
 import { HEARTBEAT_INTERVAL_MS, HEARTBEAT_STALE_MS } from "../src/core/status.js";
@@ -715,6 +716,42 @@ The user supervises this session from the pi-hub dashboard and usually does not 
     for (const [key, value] of previous) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
+    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+  }
+});
+
+for (const tools of [["read", "set_session_name"], ["read"]]) test(`an edited fork is asked to name itself on its first turn ${tools.length > 1 ? "only" : "only with a naming tool"}`, async () => {
+  delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-fork-name-"));
+  const token = "7d6f2f0e-6a51-4c4b-9d1f-0a7a3f5b9c21";
+  const branch: unknown[] = [];
+  const restore = overrideEnv({ [SESSION_ID_ENV]: "fork-name", [STATE_ENV]: root, [KIND_ENV]: undefined, PI_TMUX_SUBAGENTS_JOB_ID: undefined, [FORK_DELIVERY_ENV]: `${token}:${forkBoundary([])}` });
+  const handlers = new Map<string, ((event: unknown, ctx: unknown) => unknown)[]>();
+  const sent: unknown[] = [];
+  let adapter!: InteractionAdapter;
+  const ctx = { cwd: root, hasUI: false, isIdle: () => true, hasPendingMessages: () => false, ui: { getEditorText: () => "", setEditorText() {} },
+    sessionManager: { getSessionId: () => "fork", getBranch: () => branch } };
+  // As Pi does: every handler in order, each prompt built on the one before.
+  const emit = async (name: string, event: Record<string, unknown> = {}) => {
+    for (const handler of handlers.get(name) ?? []) event = { ...event, ...(await handler(event, ctx) as object | undefined) };
+    return event;
+  };
+  const pi = { on(name: string, handler: (event: unknown, ctx: unknown) => unknown) { handlers.set(name, [...handlers.get(name) ?? [], handler]); }, registerTool() {}, events: { on: () => () => {}, emit() {} },
+    getCommands: () => [], getActiveTools: () => tools, sendUserMessage(text: string) { sent.push(text); void emit("input", { source: "extension", text }); } };
+  try {
+    piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0], { registerMcp: async () => async () => {},
+      startInteraction: async (value) => { adapter = value; return { target: { managedId: "fork-name", piSessionId: "fork", instanceId: "i" }, lifecycleChanged() {}, branchChanged() {}, close: async () => {} }; } });
+    await emit("session_start", { reason: "startup" });
+    const result = adapter.deliverFork!(token, "Use DuckDB");
+    const turn = { messageType: "user", prompt: "Use DuckDB", systemPrompt: "base" };
+    assert.equal((await emit("before_agent_start", turn)).systemPrompt, ["base", DASHBOARD_NOTE, ...(tools.length > 1 ? [FORK_NAME_NOTE] : [])].join("\n\n"));
+    branch.push({ type: "message", id: "edit", message: { role: "user", content: [{ type: "text", text: "Use DuckDB" }] } });
+    assert.equal(await result, "accepted");
+    assert.deepEqual(sent, ["Use DuckDB"]);
+    assert.equal((await emit("before_agent_start", turn)).systemPrompt, ["base", DASHBOARD_NOTE].join("\n\n"), "a later turn");
+  } finally {
+    await emit("session_shutdown");
+    restore();
     delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
   }
 });

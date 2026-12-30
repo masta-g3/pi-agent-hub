@@ -703,6 +703,9 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .picture.lost { width: auto !important; min-width: 44px; padding: 0 var(--s3); }
 span.picture.lost { display: inline-flex; align-items: center; height: var(--tap); }
 .picture-count { color: var(--muted); font-size: var(--t-xs); }
+/* The versions of an edited message: outside its bubble, as the fork mark is. */
+.versions { display: flex; align-items: center; margin: calc(-1 * var(--s1)) 0 calc(-1 * var(--s2)); color: var(--muted); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
+.versions button[aria-disabled] { opacity: 0.45; }
 /* The full tap height, from the bubble's edge into the gap before the next turn. */
 .fork-mark { margin: calc(-1 * var(--s1)) 0 calc(-1 * var(--s2)); font-size: var(--t-xs); }
 .turn.local.sending .turn-body { opacity: 0.6; }
@@ -882,15 +885,21 @@ div.call-head { min-height: 28px; }
 .transcript { padding-bottom: calc(var(--s5) + var(--s2)); }
 /* A failure in a closed turn's line: the one part in the fault tone. */
 .turn-sum .fault { color: var(--error); }
-/* An edit for a new session takes the reply box's place; only its text shrinks when the screen does. */
+/* An edit of an earlier message takes the reply box's place; only its text shrinks when the screen does. */
 .edit-head, .edit-acts { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
 .edit-acts { flex-wrap: wrap; justify-content: flex-end; }
+@media (max-width: 759px) {
+  .edit-acts:has(.send-here:not([hidden])) .send { flex: 1 0 100%; text-align: center; }
+  .edit-acts .send-here { order: -1; }
+}
 .edit-source { flex: 1; min-width: 0; text-align: left; }
 .edit-source > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .edit-notes { display: flex; flex-direction: column; gap: var(--s1); }
 .edit-note { margin: 0; padding: 0 var(--s2); color: var(--muted); font-size: var(--t-sm); overflow-wrap: anywhere; }
 .edit-note.fault { color: var(--error); }
 .dock .edit-compose textarea { min-height: var(--tap); max-height: min(var(--composer-max), calc(100dvh - var(--kb, 0px) - 320px)); }
+/* A second key under the first takes its row from the text. */
+@media (max-width: 759px) { .dock .edit-compose:has(.send-here:not([hidden])) textarea { max-height: min(var(--composer-max), calc(100dvh - var(--kb, 0px) - 390px)); } }
 .edit-rows { display: flex; flex-direction: column; gap: var(--s1); }
 .edit-row { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--s2); padding: 0 var(--s2); font-size: var(--t-sm); }
 .edit-row-text { flex: 1 1 24ch; min-width: 0; margin: 0; color: var(--muted); overflow-wrap: anywhere; }
