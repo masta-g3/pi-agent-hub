@@ -11,7 +11,7 @@ import hashlib, os, sys
 from fontTools import subset
 from fontTools.ttLib import TTFont
 
-VERSION = "v1"
+VERSION = "v2"
 # Nerd Fonts 3.5.0, JetBrainsMono, the "Mono" variant: every icon is one cell wide.
 SOURCES = {
     "400": ("JetBrainsMonoNerdFontMono-Regular.ttf", "474634cb9b0697a3a10b3da589e896794e1128b0c7c9b49678ec2e03194ce45a"),

@@ -14,6 +14,7 @@ import { helperCompactionPath, sessionsStateDir } from "../core/paths.js";
 import { rm } from "node:fs/promises";
 import { actionDetail, actionTool, callText, CONVERSATION_TOOLS, readableCommand } from "../core/tool-action.js";
 import { SESSION_MOVES, type SessionMove } from "../core/session-bucket.js";
+import { showWidgetTool } from "./show-widget.js";
 import { loadThemeCommand } from "../core/theme-command.js";
 import { loadNameCommand, NAME_COMMAND_TIMEOUT_MS } from "../core/name-command.js";
 import { colorFromAnsi } from "../core/theme-color.js";
@@ -337,9 +338,9 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     if (typeof command === "string" && closesLiveTmux(command, process.env.TMUX)) return { block: true, reason: TMUX_GUARD_REASON };
   });
 
-  // Only a parent files itself: a subagent follows its parent, and an unmanaged Pi has no row.
-  const ownId = process.env[SESSION_ID_ENV];
-  if (ownId && process.env[KIND_ENV] !== "subagent" && !process.env.PI_TMUX_SUBAGENTS_JOB_ID) pi.registerTool({
+  // Only a parent files itself and draws: a subagent follows its parent, and an unmanaged Pi has no row.
+  const ownId = process.env[KIND_ENV] !== "subagent" && !process.env.PI_TMUX_SUBAGENTS_JOB_ID ? process.env[SESSION_ID_ENV] : undefined;
+  if (ownId) pi.registerTool({
     name: "move_session",
     label: "Move Session",
     description: "File this session in the user's pi-hub dashboard: archive it as done or abandoned, move it to the backlog, or restore it to active. It changes only this session's row; Pi keeps running and the conversation is kept. Only when the user asks, never because the work looks finished; when other work was asked for first and fails, leave the session active and say what failed.",
@@ -360,6 +361,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
       return { content: [{ type: "text", text }], details: { to } };
     },
   });
+  if (ownId) pi.registerTool(showWidgetTool(ownId));
 
   pi.registerCommand?.(RELOAD_COMMAND, {
     description: "Reload Pi (sent by Hub for /reload)",

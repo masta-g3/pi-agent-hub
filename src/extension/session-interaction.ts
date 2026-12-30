@@ -9,7 +9,7 @@ import { isErrno, isObject } from "../core/atomic-json.js";
 import { effectiveDashboardShortcuts } from "../core/config.js";
 import { branchMover, editorText, type PiTree } from "./branch-move.js";
 import { supportsHistoricalFork, forkPublisher, type ForkSdk, type Source } from "./historical-fork.js";
-import { conversationPicture, conversationText, conversationToken, firstTask, ITEM_BYTES, lastWords, liveText, promptVersions, questionCallArguments, readConversation, toolDetail, type ConversationRead, type ToolSoFar } from "../core/conversation.js";
+import { conversationPicture, conversationText, conversationToken, firstTask, ITEM_BYTES, lastWords, liveText, promptVersions, questionCallArguments, readConversation, drawnMarkup, toolDetail, type ConversationRead, type ToolSoFar } from "../core/conversation.js";
 import { conversationNotice } from "../core/turn.js";
 import type { TurnEnd } from "../core/types.js";
 import { captionError, FORK_VERSION_ERROR, HELD_IDLE, LAST_MESSAGE_CHARS, RETURNED_BYTES_MAX, RETURNED_CHANGED, RETURNED_MOVED, RETURNED_UNKNOWN, SKILL_DESCRIPTION_CHARS, SKILL_LIST_MAX, SKILL_NAME, OPTION_PREVIEW_BYTE_CAP, INTERACTION_BYTE_CAP, INTERACTION_TIMEOUT_MS, DELIVERY_UNCONFIRMED, IMAGE_FRAME_CAP, IMAGE_FRAME_PREFIX, IMAGES_UNAVAILABLE, interactionSocketPath, probeSocket, isWriteRequest, parseInteractionRequest, parsePendingQuestions, responseCap, sameInteractionTarget, sessionModels, thinkingLevels, type ForkDelivery, type InteractionRequest, type InteractionResponse, type InteractionResult, type InteractionTarget, type MessageDelivery, type ReplyImage, type PendingQuestion, type PiModelInfo, type SessionInteractionState, type SessionSkill, type ReturnedOffer, type StopResult, type ThinkingLevelName } from "../core/session-interaction.js";
@@ -331,6 +331,13 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       if (!detail) throw new Error("Tool call unavailable");
       return detail;
     }
+    if (request.kind === "widget") {
+      if (request.branchId !== branchId) throw new Error("Conversation branch changed");
+      const markup = drawnMarkup(adapter.getBranch(), request.call);
+      checkRequest();
+      if (markup === undefined) throw new Error("Drawing unavailable");
+      return { markup };
+    }
     if (request.kind === "state") {
       const pending = structuredClone(pendingQuestions());
       const state: SessionInteractionState = { answerChannel: "rpiv-events", questionProtocol, pending, questionUnavailableReason: unavailableReason(), shortcutDisabledReason: disabled(pending), messageDelivery: adapter.isIdle() ? "idle" : "busy", ...(imageInput() ? { imageInput: true as const } : {}), ...(!adapter.subagent && adapter.eventAt?.() !== undefined ? { eventAt: adapter.eventAt!() } : {}), ...(request.live && adapter.thinking?.() ? { thinking: true as const } : {}), ...(returnedOffer() ? { returned: returnedOffer() } : {}), ...(adapter.subagent ? { takesWrites: true as const } : {}), ...(movable ? { editHere: mover.refusal() ? { unavailable: mover.refusal() } : {} } : {}) };
@@ -376,11 +383,12 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       };
       // The questionnaire comes first, then your prompt's short line; the latest message takes what the frame has left.
       // A subagent's prompt is its parent's task, which goes on its own.
-      const { lastPrompt, lastPromptAt, lastMessage, lastMessageAt, writing, turn, previousMessage } = lastWords(branch, generation, LAST_MESSAGE_CHARS, request.live ? liveText(branch, adapter.writing?.()) : undefined);
+      const { lastPrompt, lastPromptAt, lastMessage, lastMessageAt, writing, turn, previousMessage, drawings } = lastWords(branch, generation, LAST_MESSAGE_CHARS, request.live ? liveText(branch, adapter.writing?.()) : undefined);
       if (!adapter.subagent && add("lastPrompt", lastPrompt)) add("lastPromptAt", lastPromptAt);
       const queued = !adapter.queued ? undefined : queuedMessages(adapter.queued(), budget - QUEUED_FIELD_BYTES);
       if (queued) add("queued", queued);
       if (!adapter.subagent) add("call", adapter.runningCall?.());
+      if (!adapter.subagent) add("drawings", drawings);
       if (adapter.subagent) add("task", firstTask(branch));
       /** The text cut to what is left beside `name` and the marks around it. */
       const fitted = (text: string, name: string) => boundedPreview(text, budget - Buffer.byteLength(name));

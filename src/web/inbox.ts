@@ -7,7 +7,7 @@ import { listedParent } from "../core/session-tree.js";
 import { artifactText } from "../core/session-context.js";
 import { plainTerminalText } from "../core/terminal-text.js";
 import type { HelperEnd, HelperEnding, RuntimeSession, SessionAction, SessionAttentionKind, SessionSpend, SessionCompaction, SessionClosure, SessionStatus, WorkflowLensCount, WorkflowLensState } from "../core/types.js";
-import { evidenceAction, foldedWord, foldsAway, handoffEvidence, declaredRun, helperLead, helperSplit, isCompacting, leadNamesRun, longCall, orchestrates, outcomeHeadline, remainingWords, rowDoing, rowLead, runCount, sameName, waitedFor, waitingForHelpers, waitingWord, waitWords, type HandoffEvidence, type HelperWait, type RowLead, type RowLeadFacts } from "../core/row-lead.js";
+import { evidenceAction, foldedWord, foldsAway, handoffEvidence, declaredRun, helperLead, helperSplit, isCompacting, isDocument, leadNamesRun, longCall, orchestrates, outcomeHeadline, remainingWords, rowDoing, rowLead, runCount, sameName, waitedFor, waitingForHelpers, waitingWord, waitWords, type HandoffEvidence, type HelperWait, type RowLead, type RowLeadFacts } from "../core/row-lead.js";
 import { activityLabel, fitRun, fitStepper, runParts, workflowStepper, type StepperPart } from "../core/stepper.js";
 import { searchableValues } from "../core/dashboard-filter.js";
 // The page draws the Nerd Font set from its bundled font, whatever glyph mode the dashboard runs in.
@@ -76,7 +76,8 @@ export interface InboxSession {
   steps?: { short: string; label?: string; state: "done" | "active" | "pending" }[];
   attention?: InboxAttention;
   /** Explicit evidence on the current visible ready handoff. */
-  evidence?: HandoffEvidence & { action: string };
+  /** `document`: a file to read, drawn as Markdown. */
+  evidence?: HandoffEvidence & { action: string; document?: true };
   /** Mark read has something to do: the dashboard's own rule, so the chat chip and the palette agree. */
   unread: boolean;
   /**
@@ -819,7 +820,7 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
       ...optional("reply", attention.reply, TEXT_CHARS),
       ...(artifact ? { artifact } : {}),
     } } : {}),
-    ...(evidence ? { evidence: { ...evidence, action: evidenceAction(evidence, attention!.artifact!) } } : {}),
+    ...(evidence ? { evidence: { ...evidence, action: evidenceAction(evidence, attention!.artifact!), ...(evidence.kind === "file" && isDocument(attention!.artifact!) ? { document: true as const } : {}) } } : {}),
     unread: isUnread(row),
     ...(snooze ? { snooze: { requestId: snooze.requestId, revision: snooze.revision, until: snooze.until, ...(row.deferred ? { deferred: true as const } : {}) } } : {}),
     ...rowStatus(row, descendants, attention, now, copy, wait, onBoard),

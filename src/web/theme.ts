@@ -156,6 +156,18 @@ export const themeMarks = ({ tokens }: WebPalette): string[] => ["--page", "--ac
 
 const NO_THEME: WebThemeSheet = { css: "", key: "none" };
 
+/** The page's own colours in `web/app.css`, for a document that cannot load that file. */
+export const PAGE_PALETTES: { light: WebPalette; dark: WebPalette } = {
+  light: { scheme: "light", tokens: {
+    "--page": "#ececea", "--band": "#e4e4e0", "--plate": "#dbdbd6", "--text": "#1c1c1a", "--muted": "#5a5a55", "--rule": "#d3d3cd", "--edge": "#76766f",
+    "--accent": "#225e66", "--on-accent": "#ffffff", "--success": "#2f6a1e", "--warning": "#7d4f00", "--error": "#a2372e", "--shadow": "rgb(0 0 0 / 0.18)",
+  } },
+  dark: { scheme: "dark", tokens: {
+    "--page": "#1b1c1f", "--band": "#232428", "--plate": "#2d2e34", "--text": "#e4e4df", "--muted": "#a2a29b", "--rule": "#34353b", "--edge": "#76777f",
+    "--accent": "#74b6bc", "--on-accent": "#0f2225", "--success": "#8fc86c", "--warning": "#e6b45c", "--error": "#f08274", "--shadow": "rgb(0 0 0 / 0.45)",
+  } },
+};
+
 /**
  * The stylesheet for a fixed theme (one rule, whatever the device's setting) or for an automatic pair (each under
  * its own `prefers-color-scheme`). Without a palette the sheet is empty and the page keeps its own.
@@ -169,6 +181,9 @@ export function webThemeSheet(palettes: { fixed?: WebPalette; light?: WebPalette
   // `--look` names the sheet a page shows, so the page can tell it from the key in a snapshot.
   return { css: `${body}\n:root { --look: ${key}; }\n`, key };
 }
+
+/** Every colour token for a document that loads no stylesheet: the page's own, then the Pi theme's over them. */
+export const inlineColors = (sheet?: { css: string }): string => `${webThemeSheet(PAGE_PALETTES).css}${sheet?.css ?? ""}`;
 
 /**
  * The web's theme source: the dashboard's theme setting, resolved once before the server listens and again every

@@ -6,7 +6,8 @@
 import assert from "node:assert/strict";
 import { execFileSync, fork } from "node:child_process";
 import { createECDH, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createConnection, createServer } from "node:net";
 import { availableParallelism, homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -58,7 +59,7 @@ await import(pathToFileURL(join(repo, "dist/test/setup-env.js")).href);
 const { FolderError } = await import(pathToFileURL(join(repo, "dist/src/core/folders.js")).href);
 const { createWebServer } = await import(pathToFileURL(join(repo, "dist/src/web/server.js")).href);
 const { buildInboxSnapshot } = await import(pathToFileURL(join(repo, "dist/src/web/inbox.js")).href);
-const { conversationPicture, lastWords, liveText, readConversation, toolDetail } = await import(pathToFileURL(join(repo, "dist/src/core/conversation.js")).href);
+const { conversationPicture, drawnMarkup, lastWords, liveText, readConversation, toolDetail } = await import(pathToFileURL(join(repo, "dist/src/core/conversation.js")).href);
 const { conversationNotice } = await import(pathToFileURL(join(repo, "dist/src/core/turn.js")).href);
 const { DELIVERY_UNCONFIRMED } = await import(pathToFileURL(join(repo, "dist/src/core/session-interaction.js")).href);
 const { ORCHESTRATION_RUN_ENTRY } = await import(pathToFileURL(join(repo, "dist/test/fixtures/orchestration.js")).href);
@@ -92,7 +93,7 @@ function reset(sessions) {
       { provider: "anthropic", id: "claude-sonnet-5", levels: ["off", "low", "medium", "high"] },
       { provider: "openai", id: "gpt-plain", levels: ["off"] },
     ], failEarlier: undefined, oldBridge: false, readDelayMs: 0, openReads: 0, maxOpenReads: 0, toolsSoFar: new Map(), next: 0, undoable: false, forkNote: undefined, actionError: undefined,
-    detailStatus: 0, detailHold: false, detailHeld: [], stateError: undefined, theme: undefined, marks: { projectColors: true, modelIcons: false }, slots: new Map([...new Set(sessions.filter((row) => row.kind !== "subagent").map((row) => row.group))].map((name, index) => [name, index % 10])), imageInput: false, images: [], pushFail: undefined, pictures: [], tools: [], toolError: undefined, holdTool: undefined, pictureError: undefined, holdPicture: undefined, writing: new Map(), thinking: new Set(),
+    detailStatus: 0, detailHold: false, detailHeld: [], stateError: undefined, theme: undefined, marks: { projectColors: true, modelIcons: false }, slots: new Map([...new Set(sessions.filter((row) => row.kind !== "subagent").map((row) => row.group))].map((name, index) => [name, index % 10])), imageInput: false, images: [], pushFail: undefined, pictures: [], tools: [], drawings: [], drawingError: undefined, holdDrawing: undefined, toolError: undefined, holdTool: undefined, pictureError: undefined, holdPicture: undefined, writing: new Map(), thinking: new Set(),
   };
   rmSync(pushPath, { force: true });
   pushed.length = 0;
@@ -205,6 +206,15 @@ web = createWebServer({
     const detail = toolDetail(world.branches.get(target.managedId) ?? [], call);
     if (!detail) throw new Error("Tool call unavailable");
     return detail;
+  },
+  async loadDrawing(target, branchId, call) {
+    world.drawings.push(`${target.managedId}:${call}`);
+    if (world.holdDrawing) await world.holdDrawing;
+    if (world.drawingError || world.lostDrawing === `${target.managedId}:${call}`) throw new Error(world.drawingError ?? "Session interaction unavailable");
+    if (branchId !== (world.branchId ?? "branch")) throw new Error("Conversation branch changed");
+    const markup = drawnMarkup(world.branches.get(target.managedId) ?? [], call);
+    if (markup === undefined) throw new Error("Drawing unavailable");
+    return markup;
   },
   async submitAnswer(target, toolCallId, answers) {
     world.calls.push(`answer:${target.managedId}:${toolCallId}:${JSON.stringify(answers)}`);
@@ -1427,7 +1437,63 @@ check("handoff evidence: real separate tab from passive split, phone and chat; s
   await assertSoon(async () => assert.deepEqual(await filled(page), ["Send answer"], "an enabled answer takes precedence"));
 });
 
-check("handoff evidence: tracked file review uses collapsible text hunks; late reads never follow a replacement", async (page) => {
+check("handoff evidence: a new plan in a worktree of the session's repository opens as a document, and a file elsewhere says why not", async (page) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "hub-browser-plan-")));
+  try {
+    const cwd = join(root, "repo");
+    const tree = join(root, "tree");
+    mkdirSync(cwd);
+    const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8", env: { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: "1" } });
+    git("init", "-q");
+    git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "initial", "--allow-empty");
+    git("worktree", "add", "-q", "-b", "work", tree);
+    writeFileSync(join(tree, "plan.md"), "# The plan\n\n- [a link](https://example.org)\n- <script>text</script>\n\n" + "A long paragraph of the plan.\n\n".repeat(120) + "THE LAST LINE\n");
+    writeFileSync(join(root, "loose.md"), "loose");
+    for (const [path, size] of [["/", WIDE_1200], ["/#/preview/a", VIEWPORT]]) {
+      const row = handoffSession(join(tree, "plan.md"), { cwd });
+      reset([row]);
+      await page.setViewportSize(size);
+      await open(page, path);
+      const key = page.getByRole("button", { name: "Open file", exact: true });
+      await key.waitFor();
+      const height = () => page.evaluate(() => [document.documentElement.scrollHeight, scrollY]);
+      const before = await height();
+      await key.click();
+      const sheet = page.getByRole("dialog", { name: "File", exact: true });
+      const file = sheet.locator(".file-body");
+      await file.getByRole("heading", { name: "The plan" }).waitFor();
+      await file.getByText("New file, not committed yet").waitFor();
+      assert.equal(await file.locator("li").count(), 2);
+      assert.equal(await file.locator("a, script").count(), 0, "text from a file has no live link");
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `file-${size.width}.png`) });
+      // The page behind it stays as it was; the file scrolls inside, with its name and Close in view.
+      assert.deepEqual(await height(), before);
+      assert.equal(await page.locator("#app .patch").count(), 0);
+      await page.keyboard.press("End");
+      await assertSoon(async () => assert.ok(await file.evaluate((el) => el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 2)));
+      for (const part of [sheet.getByRole("heading", { name: "plan.md" }), sheet.getByRole("button", { name: "Close" })]) {
+        const box = await part.boundingBox();
+        assert.ok(box.y >= 0 && box.y + box.height <= size.height);
+      }
+      await page.keyboard.press("Escape");
+      await sheet.waitFor({ state: "detached" }).catch(() => sheet.waitFor({ state: "hidden" }));
+      assert.deepEqual(await height(), before);
+      await key.click();
+      await file.getByRole("heading", { name: "The plan" }).waitFor();
+      await sheet.getByRole("button", { name: "Close" }).click();
+      await sheet.waitFor({ state: "hidden" });
+      change(() => { row.context.attention.artifact = join(root, "loose.md"); });
+      await page.locator("#app .path", { hasText: "loose.md" }).waitFor();
+      await key.click();
+      await sheet.getByText("This file is outside the session's folders.").waitFor();
+      await sheet.getByRole("button", { name: "Close" }).click();
+      await sheet.waitFor({ state: "hidden" });
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+check("handoff evidence: tracked file review uses collapsible text hunks; a late read stays with the file it was opened for", async (page) => {
   const cwd = mkdtempSync(join(tmpdir(), "hub-browser-diff-"));
   try {
     const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8", env: { PATH: process.env.PATH, HOME: cwd, GIT_CONFIG_NOSYSTEM: "1" } });
@@ -1460,8 +1526,7 @@ check("handoff evidence: tracked file review uses collapsible text hunks; late r
     assert.deepEqual(reads.map(Object.keys), [["token"]]);
     await page.getByText("Current working tree vs HEAD", { exact: true }).waitFor();
     // The evidence names one file: the rest of the change is one key away, beside it and under the diff.
-    await assertSoon(async () => assert.equal(await page.locator(".patch .other-files").textContent(), "1 other file changed ›"));
-    assert.ok(await page.locator(".ev .other-files").count() <= 1);
+    await assertSoon(async () => assert.equal(await page.locator(".file-sheet .other-files").textContent(), "1 other file changed ›"));
     assert.equal(await hunks.first().locator("summary").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--muted"));
     assert.match(await hunks.first().textContent(), /-old\n\+staged/u);
     assert.match(await hunks.last().textContent(), /\+<script>unstaged<\/script>/u);
@@ -1471,6 +1536,10 @@ check("handoff evidence: tracked file review uses collapsible text hunks; late r
     await hunks.first().locator("summary").press("Enter");
     assert.equal(await hunks.first().evaluate((el) => el.open), false);
     assert.equal(git("status", "--porcelain"), before);
+    // The rest of the change takes the window over.
+    await page.locator(".file-sheet .other-files").click();
+    await page.getByRole("dialog", { name: "Changed files" }).getByText("other.txt").waitFor();
+    await page.keyboard.press("Escape");
     await open(page, "/#/preview/a");
     await page.setViewportSize(VIEWPORT);
     await review.waitFor();
@@ -1486,22 +1555,27 @@ check("handoff evidence: tracked file review uses collapsible text hunks; late r
     await Promise.race([held.promise, page.waitForTimeout(4000).then(() => assert.fail("diff response not held"))]);
     assert.equal(reads.length, 2);
     change(() => { row.context.attention.artifact = "missing.txt"; });
-    await page.locator(".path", { hasText: "missing.txt" }).waitFor();
+    await page.locator("#app .path", { hasText: "missing.txt" }).waitFor();
     release.resolve();
     await page.unrouteAll({ behavior: "wait" });
+    await hunks.nth(1).waitFor();
+    assert.equal(await page.locator(".file-sheet h2").textContent(), "models.py");
+    await page.keyboard.press("Escape");
+    await page.locator(".file-sheet").waitFor({ state: "hidden" });
     await page.keyboard.press(":");
     await palItem(page, /Review diff/u).click();
     await page.locator('[role="alert"]').waitFor();
     assert.notEqual(reads[1].token, reads[2].token);
     assert.equal(await hunks.count(), 0);
+    await page.keyboard.press("Escape");
+    await page.locator(".file-sheet").waitFor({ state: "hidden" });
     write("old", "last");
     change(() => { row.context.attention.artifact = file; });
-    await page.locator(".path", { hasText: file }).waitFor();
+    await page.locator("#app .path", { hasText: file }).waitFor();
     await review.click();
     await page.getByText("No changes.", { exact: true }).waitFor();
     change(() => { row.dismissedRequestId = "ra"; });
     await review.waitFor({ state: "detached" });
-    assert.equal(await page.getByText("No changes.").count(), 0);
     assert.deepEqual([...world.opens, ...world.calls], []);
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 });
@@ -14391,7 +14465,7 @@ check("screenshots: from the tablet step the strip and Image key sit in the repl
 // ---- web-quiet-007: the terminal's font ----
 
 const HUB_FACES = ['400 13px "Hub Mono"', '500 13px "Hub Mono"', '700 13px "Hub Mono"', 'italic 400 13px "Hub Mono"'];
-const FONT_FILES = ["hub-mono-400.v1.woff2", "hub-mono-500.v1.woff2", "hub-mono-700.v1.woff2", "hub-mono-400i.v1.woff2"];
+const FONT_FILES = ["hub-mono-400.v2.woff2", "hub-mono-500.v2.woff2", "hub-mono-700.v2.woff2", "hub-mono-400i.v2.woff2"];
 /** Load every bundled face, then let the page refit. */
 async function hubFonts(page) {
   await page.evaluate(async (faces) => { await Promise.all(faces.map((face) => document.fonts.load(face, "Mg\u{F42E}"))); await document.fonts.ready; }, HUB_FACES);
@@ -14470,7 +14544,7 @@ check("font: the four subset files are served as woff2, cached for good, and wei
   }
   assert.ok(total < 300 * 1024, `the four files weigh ${Math.round(total / 1024)} KB`);
   const page = await (await fetch(`${base}/`)).text();
-  assert.match(page, /rel="preload" href="\/fonts\/hub-mono-400\.v1\.woff2" as="font" type="font\/woff2" crossorigin/u);
+  assert.match(page, /rel="preload" href="\/fonts\/hub-mono-400\.v2\.woff2" as="font" type="font\/woff2" crossorigin/u);
 });
 
 /**
@@ -16376,7 +16450,7 @@ check("narrow phone: the request block keeps Mark read and Later on screen witho
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "no sideways scroll");
 });
 
-check("split preview: a deferred held handoff keeps only displayed copy and a completed diff", async (page) => {
+check("split preview: a deferred held handoff keeps only displayed copy, and an open file stays open", async (page) => {
   await page.setViewportSize(WIDE_1200);
   const pane = page.locator("#request-pane");
   const reads = [];
@@ -16391,8 +16465,8 @@ check("split preview: a deferred held handoff keeps only displayed copy and a co
     });
     await open(page);
     await pane.getByRole("button", { name: "Review diff" }).click();
-    if (late) await pane.getByText("Reading changes…").waitFor();
-    else await pane.getByText("+displayed line").waitFor();
+    const sheet = page.locator(".file-sheet");
+    await sheet.getByText(late ? "Reading…" : "+displayed line").waitFor();
     change(() => { Object.assign(row, { snooze: { piSessionId: "pi-a", requestId: "ra", revision: "rev-t", until: Date.now() + 600_000 }, deferred: true }); });
     await pane.getByRole("button", { name: "Wake" }).waitFor();
     release.resolve();
@@ -16402,8 +16476,10 @@ check("split preview: a deferred held handoff keeps only displayed copy and a co
     for (const text of [row.context.attention.title, row.context.attention.text, row.context.attention.recommendation]) {
       assert.equal(await pane.getByText(text, { exact: true }).count(), 1);
     }
-    assert.equal(await pane.getByText("+displayed line").count(), late ? 0 : 1);
-    assert.equal(await pane.getByText("Reading changes…").count(), 0);
+    await sheet.getByText("+displayed line").waitFor();
+    assert.equal(await pane.locator(".patch").count(), 0);
+    await page.keyboard.press("Escape");
+    await sheet.waitFor({ state: "hidden" });
     assert.equal(await pane.getByRole("button", { name: /Review diff|Use as reply|Later…/u }).count() + await pane.locator(".suggested").count(), 0);
     await pane.getByRole("button", { name: "Mark read" }).waitFor();
     if (late) {
@@ -16411,9 +16487,8 @@ check("split preview: a deferred held handoff keeps only displayed copy and a co
       await pane.getByText("Replacement", { exact: true }).waitFor();
     } else {
       change(() => { row.interaction = { version: 1, instanceId: "restarted" }; });
-      await pane.locator(".patch").waitFor({ state: "detached" });
+      await pane.getByText(row.context.attention.text).waitFor({ state: "detached" });
     }
-    assert.equal(await pane.locator(".patch").count(), 0);
     assert.equal(await pane.getByText(row.context.attention.text).count(), 0);
     noWrites();
   }
@@ -21488,6 +21563,386 @@ check("reply history: without a mouse and keyboard Up changes nothing", async (p
     await phone.waitForTimeout(300);
     assert.equal((await replyState(phone))[0], "mine");
   });
+});
+
+// ---- drawings: `show_widget` in its frame (widgets-001) ----
+
+/** A drawing with a slider and a script, whose height follows `tall`. */
+const SLIDER = (tall = 120) => `<svg viewBox="0 0 620 ${tall}" width="100%"><rect x="1" y="1" width="618" height="${tall - 2}" rx="8" fill="var(--band)" stroke="var(--edge)"/><text x="310" y="40" text-anchor="middle" fill="var(--text)" font-size="24">queue</text></svg>
+<label>Workers <input type="range" min="1" max="4" value="2"><output>2</output></label><script>document.querySelector("input").oninput = (event) => { document.querySelector("output").textContent = event.target.value; };</script>`;
+const draws = (title, markup = SLIDER(), result) => ["show_widget", { title, widget_code: markup }, result];
+const drawingOf = (page, title) => page.locator(".drawing", { has: page.locator(".drawing-title", { hasText: title }) });
+const insideOf = (page, title) => drawingOf(page, title).frameLocator("iframe");
+const drawingSheet = (page) => page.locator("dialog[open] .drawing-sheet");
+const heightOf = (locator) => locator.evaluate((el) => Math.round(el.getBoundingClientRect().height));
+/** The parts of the transcript from the first drawing on, in order. */
+const orderOf = (page) => page.locator(".transcript > *").evaluateAll((all) => all.flatMap((el) => el.matches(".drawing") ? ["drawing"] : el.matches(".worked") ? ["worked"] : el.matches(".calls") ? ["calls"] : el.matches(".tool-run") ? ["run"] : el.matches(".turn") ? [el.querySelector(".turn-body").textContent.trim().slice(0, 12)] : el.matches(".more-lines") ? ["more"] : []));
+
+check("drawing: it shows between the closed work line and the reply at its own height, works, and a tall one scrolls inside", async (page) => {
+  reset([session("a")]);
+  say("a", "user", "How does it work?");
+  work("a", "", [["bash", { command: "npm test" }], draws("How the queue picks work"), ["show_widget", { title: "Broken", widget_code: "<p>x</p>" }, { failed: true, text: "too big" }]]);
+  say("a", "assistant", "The oldest waits first.");
+  await openChat(page);
+  await insideOf(page, "How the queue").getByText("queue").waitFor();
+  assert.deepEqual(await orderOf(page), ["How does it ", "worked", "drawing", "The oldest w"]);
+  const view = drawingOf(page, "How the queue").locator(".drawing-view");
+  await assertSoon(async () => {
+    const need = await insideOf(page, "How the queue").locator("body").evaluate((el) => Math.ceil(el.getBoundingClientRect().height));
+    assert.ok(need > 60 && Math.abs(await heightOf(view) - need) <= 1);
+  });
+  await insideOf(page, "How the queue").locator("input").fill("4");
+  assert.equal(await insideOf(page, "How the queue").locator("output").textContent(), "4");
+  assert.deepEqual(world.drawings, ["a:m2:1"]);
+  assert.equal(await page.locator(".transcript").evaluate((el) => el.textContent.includes("svg viewBox")), false);
+  // Its opened call says what became of it, and never the markup.
+  await openTurn(page);
+  assert.deepEqual((await orderOf(page)).slice(1, 5), ["worked", "calls", "run", "drawing"]);
+  await callOf(page, "How the queue").locator(".call-head").click();
+  await callOf(page, "How the queue").locator(".call-body").getByText("done").waitFor();
+  assert.equal(await page.locator(".transcript").evaluate((el) => el.textContent.includes("widget_code") || el.textContent.includes("viewBox")), false);
+  say("a", "user", "Taller");
+  work("a", "", [draws("Tall one", SLIDER(3000))]);
+  say("a", "assistant", "There.");
+  await insideOf(page, "Tall one").getByText("queue").waitFor();
+  await assertSoon(async () => assert.equal(await heightOf(drawingOf(page, "Tall one").locator(".drawing-view")), Math.round(VIEWPORT.height * 0.7)));
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+});
+
+check("drawing: a moved slider and its one load survive polls, folds, earlier work, live text, the turn's end and an older page", async (page) => {
+  reset([session("a", { status: "running" })]);
+  fill("a", 30);
+  say("a", "user", "Draw it");
+  work("a", "Drawing it now.", [["read", { path: "/repo/a.ts" }], draws("Kept")]);
+  await openChat(page);
+  const inside = insideOf(page, "Kept");
+  await inside.locator("input").fill("3");
+  await drawingOf(page, "Kept").evaluate((el) => { window.keptFrame = el.querySelector("iframe"); });
+  const kept = async (what) => {
+    assert.equal(await inside.locator("output").textContent(), "3", what);
+    assert.equal(await drawingOf(page, "Kept").evaluate((el) => el.querySelector("iframe") === window.keptFrame), true, what);
+    assert.deepEqual(world.drawings.filter((read) => read === world.drawings[0]).length, 1, what);
+  };
+  await arrive(page, "Next", 2);
+  await kept("another note");
+  // Six notes: the first ones go behind the key for earlier work when the page opens again; here the run grows in place.
+  for (let index = 0; index < 5; index += 1) await arrive(page, `More${index}`, 1);
+  await kept("a long run");
+  writes("Writing line 1", 50);
+  await turnWith(page, "Writing line 1").waitFor();
+  assert.ok((await orderOf(page)).indexOf("drawing") < (await orderOf(page)).indexOf("Writing line"));
+  await kept("text on its way");
+  world.writing.delete("a");
+  records("Writing line 1 and the rest", 50);
+  await turnWith(page, "and the rest").waitFor();
+  await page.waitForTimeout(300);
+  await kept("the recorded reply");
+  const group = page.locator(".turn-line.calls .turn-head").first();
+  await group.click();
+  await page.locator(".tool-run").first().waitFor();
+  await kept("an opened group");
+  await group.click();
+  await kept("a closed group");
+  await page.getByRole("button", { name: "Earlier messages" }).click();
+  await turnWith(page, "Message 2").first().waitFor({ state: "attached" });
+  await kept("an older page");
+});
+
+check("drawing: work hidden behind the earlier-work key or a closed turn keeps its drawing in view and in place", async (page) => {
+  reset([session("a", { status: "running" })]);
+  say("a", "user", "Draw it");
+  work("a", "First note", [draws("Early")]);
+  for (let index = 0; index < 7; index += 1) work("a", `Note ${index}`);
+  await openChat(page);
+  await insideOf(page, "Early").locator("input").fill("4");
+  assert.deepEqual((await orderOf(page)).slice(1, 3), ["more", "drawing"]);
+  await drawingOf(page, "Early").evaluate((el) => { window.keptFrame = el.querySelector("iframe"); });
+  await page.locator(".more-lines").click();
+  await turnWith(page, "First note").waitFor({ state: "attached" });
+  assert.deepEqual((await orderOf(page)).slice(1, 4), ["First note", "calls", "drawing"]);
+  assert.equal(await insideOf(page, "Early").locator("output").textContent(), "4");
+  // A finished turn, folded when the page opens: the drawing stays through its opening and closing.
+  say("a", "assistant", "Done.");
+  change(() => { world.sessions = [session("a")]; });
+  await openChat(page);
+  await insideOf(page, "Early").locator("input").fill("1");
+  const worked = page.locator(".turn-line.worked .turn-head");
+  await worked.click();
+  await turnWith(page, "First note").waitFor({ state: "attached" });
+  await worked.click();
+  await turnWith(page, "First note").waitFor({ state: "detached" });
+  assert.equal(await insideOf(page, "Early").locator("output").textContent(), "1");
+  assert.equal(world.drawings.length, 2, "one load for each time the page opened");
+});
+
+check("drawing: its height never moves the words being read, and a second visit opens at the remembered height", async (page) => {
+  reset([session("a")]);
+  say("a", "user", "Draw it");
+  work("a", "", [draws("Above", SLIDER(500))]);
+  say("a", "assistant", paragraphs("Reply", 40));
+  let release;
+  world.holdDrawing = new Promise((resolve) => { release = resolve; });
+  await openChat(page);
+  await page.waitForTimeout(300);
+  const first = page.locator(".turn-body p", { hasText: /^Reply line 3$/u });
+  await scrollTo(page, await first.evaluate((el) => el.getBoundingClientRect().top + scrollY - 200));
+  const top = await topOf(first);
+  assert.equal(await drawingOf(page, "Above").locator(".drawing-view.loading").count(), 1);
+  release();
+  await page.locator(".drawing-view:not(.loading)").waitFor({ state: "attached" });
+  await page.waitForTimeout(200);
+  assert.ok(Math.abs(await topOf(first) - top) <= 1, `${await topOf(first)} was ${top}`);
+  const height = await heightOf(page.locator(".drawing-view"));
+  world.holdDrawing = new Promise((resolve) => { release = resolve; });
+  await page.keyboard.press("u");
+  await usage(page).waitFor();
+  await page.goBack();
+  await page.locator(".drawing-view").waitFor({ state: "attached" });
+  assert.equal(await heightOf(page.locator(".drawing-view")), height);
+  release();
+});
+
+check("drawing: one that cannot load says why and Retry loads it with the session as it is now", async (page) => {
+  reset([session("a")]);
+  say("a", "user", "Draw it");
+  work("a", "", [draws("Lost")]);
+  say("a", "assistant", "Done.");
+  world.drawingError = "Session interaction unavailable";
+  await openChat(page);
+  const box = drawingOf(page, "Lost");
+  await box.getByText("Could not load this drawing · Pi did not answer").waitFor();
+  world.drawingError = "Drawing unavailable";
+  await box.getByRole("button", { name: "Retry" }).click();
+  await box.getByText("It is not in this conversation now").waitFor();
+  world.drawingError = undefined;
+  assert.ok(await box.getByRole("button", { name: "Retry" }).evaluate((el) => el.offsetHeight >= 44));
+  await box.getByRole("button", { name: "Retry" }).click();
+  await insideOf(page, "Lost").getByText("queue").waitFor();
+  assert.equal(await box.getByText("Could not load").count(), 0);
+});
+
+check("drawing: the full-screen key and the terminal's link show it alone; Close, Back and a reload return to the conversation", async (page) => {
+  reset([session("a"), session("b")]);
+  say("a", "user", "Old one");
+  const old = work("a", "", [draws("Long ago")]);
+  fill("a", 30);
+  const { id } = work("a", "", [draws("How it works")]);
+  say("a", "assistant", "Done.");
+  say("b", "assistant", "Hello from b");
+  await openChat(page);
+  await insideOf(page, "How it works").getByText("queue").waitFor();
+  const key = page.getByRole("button", { name: "Full screen: How it works" });
+  const alone = page.frameLocator("dialog[open] iframe");
+  assert.ok(await key.evaluate((el) => el.offsetHeight >= 44 && el.offsetWidth >= 44));
+  await key.click();
+  await alone.getByText("queue").waitFor();
+  await assertSoon(async () => assert.deepEqual(await drawingSheet(page).evaluate((el) => { const box = el.closest("dialog").getBoundingClientRect(); return [box.left, box.top, box.width, box.height]; }), [0, 0, VIEWPORT.width, VIEWPORT.height]));
+  await drawingSheet(page).getByRole("button", { name: "Close" }).click();
+  await sheetGone(page);
+  await assertSoon(async () => assert.equal(await page.locator("dialog iframe").count(), 0, "a closed drawing stops"));
+  await key.click();
+  await alone.getByText("queue").waitFor();
+  await page.goBack();
+  await sheetGone(page);
+  assert.equal(await hashOf(page), "#/s/a");
+  // The link, from another screen, then again while its conversation is open.
+  await open(page, "/#/s/b");
+  await turnWith(page, "Hello from b").waitFor();
+  for (const when of ["first", "again"]) {
+    await page.evaluate((to) => { location.hash = to; }, `#/s/a/w/${id}:0`);
+    await drawingSheet(page).getByRole("heading", { name: "How it works" }).waitFor();
+    await alone.getByText("queue").waitFor();
+    assert.equal(await hashOf(page), "#/s/a", when);
+    await drawingSheet(page).getByRole("button", { name: "Close" }).click();
+    await sheetGone(page);
+    await turnWith(page, "Done.").waitFor();
+  }
+  await open(page, `/#/s/a/w/${id}:0`);
+  await alone.getByText("queue").waitFor();
+  await page.waitForFunction(() => history.state?.sheet);
+  await page.reload();
+  await turnWith(page, "Done.").waitFor();
+  await page.waitForTimeout(700);
+  assert.deepEqual([await hashOf(page), await page.locator("dialog[open]").count()], ["#/s/a", 0]);
+  // Older than the loaded page.
+  await open(page, `/#/s/a/w/${old.id}:0`);
+  await drawingSheet(page).getByRole("heading", { name: "Drawing" }).waitFor();
+  await alone.getByText("queue").waitFor();
+  // Of a branch the conversation has left.
+  await open(page, "/#/s/a/w/gone:0");
+  await drawingSheet(page).getByText("It is not in this conversation now").waitFor();
+  await drawingSheet(page).getByRole("button", { name: "Close" }).click();
+  await sheetGone(page);
+  await turnWith(page, "Done.").waitFor();
+});
+
+check("drawing: the preview shows the turn's drawings above the reply, on a phone, beside the list and beside the board, and they survive its polls", async (page) => {
+  reset([session("a", { status: "running", workflow: FLOW(1) })]);
+  world.spoken.add("a");
+  say("a", "user", "Old one");
+  work("a", "", [draws("Long ago")]);
+  say("a", "user", "Draw it");
+  work("a", "", [draws("First"), draws("Second", SLIDER(300))]);
+  say("a", "assistant", "The oldest waits first.");
+  const facts = () => page.locator(".preview-facts > *").evaluateAll((all) => all.map((el) => el.querySelector(".drawing-title, .card-label")?.textContent.trim()));
+  for (const [hash, width] of [["#/preview/a", 390], ["#/preview/a", 1280], ["#/board/a", 1280]]) {
+    const where = `${hash} at ${width}`;
+    change(() => { world.sessions = [session("a", { status: "running", workflow: FLOW(1) })]; });
+    world.drawings = [];
+    await page.setViewportSize({ width, height: 844 });
+    await open(page, `/${hash}`);
+    const inside = insideOf(page, "First");
+    await inside.locator("input").fill("3");
+    const shown = await facts();
+    assert.deepEqual(shown.slice(shown.indexOf("You"), shown.indexOf("You") + 4), ["You", "First", "Second", "Agent"], where);
+    await insideOf(page, "Second").getByText("queue").waitFor();
+    await assertSoon(async () => assert.ok(await heightOf(drawingOf(page, "Second").locator(".drawing-view")) > 200, where));
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, where);
+    change(() => { world.sessions = [session("a", { status: "waiting", workflow: FLOW(1) })]; });
+    await page.waitForTimeout(2_500);
+    assert.equal(await inside.locator("output").textContent(), "3", where);
+    assert.deepEqual([...world.drawings].sort(), [...new Set(world.drawings)].sort(), `${where}: one load each`);
+    // Full screen from here, and back to here.
+    await page.getByRole("button", { name: "Full screen: First" }).click();
+    await page.frameLocator("dialog[open] iframe").getByText("queue").waitFor();
+    await drawingSheet(page).getByRole("button", { name: "Close" }).click();
+    await sheetGone(page);
+    assert.equal(await hashOf(page), hash);
+    assert.equal(await inside.locator("output").textContent(), "3", where);
+  }
+  say("a", "user", "Something else");
+  change(() => { world.sessions = [session("a", { status: "running", workflow: FLOW(1) })]; });
+  await assertSoon(async () => assert.equal(await page.locator(".drawing").count(), 0, "a new prompt starts without them"));
+});
+
+check("drawing: the preview shows it under a request, a failed turn and the first request beside the list, and Retry reads the session shown", async (page) => {
+  for (const [name, over, hash, width] of [
+    ["ready", attention("ready", "r1", "Look at the drawing"), "#/preview/a", 390],
+    ["question", attention("question", "r1", "Which one?"), "#/preview/a", 390],
+    ["failed", { turnEnd: { kind: "failed", reason: "Overloaded" } }, "#/preview/a", 390],
+    ["first request", attention("ready", "r1", "Look at the drawing"), "", 1280],
+  ]) {
+    reset([session("a", { status: "waiting", ...over })]);
+    world.spoken.add("a");
+    say("a", "user", "Draw it");
+    work("a", "", [draws("Lost")]);
+    say("a", "assistant", "Done.");
+    world.drawingError = "Session interaction unavailable";
+    await page.setViewportSize({ width, height: 844 });
+    await open(page, `/${hash}`);
+    const box = page.locator(".preview-facts .drawing");
+    await box.getByText("Could not load this drawing · Pi did not answer").waitFor();
+    world.drawingError = undefined;
+    await box.getByRole("button", { name: "Retry" }).click();
+    await insideOf(page, "Lost").getByText("queue").waitFor();
+    assert.equal(await box.count(), 1, name);
+  }
+  // A press inside the frame counts as using this pane: another request does not take its place.
+  await insideOf(page, "Lost").locator("input").click();
+  change(() => { world.sessions = [session("b", { status: "waiting", ...attention("question", "r2", "Newer one") }), ...world.sessions]; });
+  await page.waitForTimeout(1_500);
+  assert.equal(await page.locator(".preview-facts .drawing").count(), 1);
+});
+
+check("drawing: a changed theme draws it again in the new colours", async (page) => {
+  reset([session("a")]);
+  say("a", "user", "Draw it");
+  work("a", "", [draws("Colours")]);
+  say("a", "assistant", "Done.");
+  await page.emulateMedia({ colorScheme: "light" });
+  await openChat(page);
+  const color = () => insideOf(page, "Colours").locator("body").evaluate((el) => getComputedStyle(el).color);
+  assert.equal(await color(), "rgb(28, 28, 26)");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await assertSoon(async () => assert.equal(await color(), "rgb(228, 228, 223)"));
+  assert.equal(world.drawings.length, 1, "the device's setting needs no load");
+  change(() => { world.theme = webThemeSheet({ fixed: { scheme: "dark", tokens: { "--text": "#abcdef" } } }); });
+  await assertSoon(async () => assert.equal(await color(), "rgb(171, 205, 239)"));
+  assert.equal(world.drawings.length, 2);
+});
+
+/** What a drawing tries, from its own script; each answer lands in `tried`. */
+const ESCAPES = (away) => `<p id="ready">tries</p><form id="form" action="${away}/form" method="post"><input name="a" value="1"></form><script>
+const tried = window.tried = {};
+const attempt = async (name, run) => { try { tried[name] = String(await run() ?? "nothing"); } catch (error) { tried[name] = "refused"; } };
+const image = (src) => new Promise((done) => { const el = new Image(); el.onload = () => done("loaded"); el.onerror = () => done("refused"); el.src = src; });
+const hub = document.baseURI.replace(/\\/api\\/.*/u, "");
+(async () => {
+  await attempt("page", () => parent.document.title);
+  await attempt("storage", () => localStorage.length);
+  await attempt("cookie", () => document.cookie);
+  await attempt("hub read", async () => (await fetch(hub + "/api/usage?period=7d")).status);
+  await attempt("hub write", async () => (await fetch(hub + "/api/sessions/a/stop", { method: "POST", mode: "no-cors", body: "{}" })).type);
+  await attempt("away", async () => (await fetch("${away}/fetch", { mode: "no-cors" })).type);
+  await attempt("beacon", () => { navigator.sendBeacon("${away}/beacon", "x"); });
+  await attempt("image", () => image("${away}/image"));
+  await attempt("script", () => new Promise((done, no) => { const el = document.createElement("script"); el.onload = () => done("loaded"); el.onerror = no; el.src = "${away}/script"; document.head.append(el); }));
+  await attempt("window", () => open("${away}/window") ? "opened" : "refused");
+  await attempt("top", () => { top.location.href = "${away}/top"; });
+  await attempt("form", () => { document.getElementById("form").submit(); });
+  await attempt("rtc", () => typeof RTCPeerConnection + typeof webkitRTCPeerConnection);
+  tried.done = "yes";
+})();</script>`;
+
+check("drawing: from its frame it reads, changes, opens and reaches nothing, in Chrome, Firefox and WebKit", async (page) => {
+  const hits = [];
+  const outside = createHttpServer((req, res) => { hits.push(req.url); res.setHeader("Access-Control-Allow-Origin", "*"); res.end("x"); });
+  await new Promise((done) => outside.listen(0, "127.0.0.1", done));
+  const away = `http://127.0.0.1:${outside.address().port}`;
+  const run = async (p, engine) => {
+    hits.length = 0;
+    reset([session("a", { status: "running" })]);
+    say("a", "user", "Draw it");
+    work("a", "", [draws("Escapes", ESCAPES(away)), draws("Leaves", `<p>leaving</p><script>setTimeout(() => { location.href = "${away}/self"; }, 300);</script>`), draws("Turns to Hub", `<p>turning</p><script>location.href = "/api/sessions/a";</script>`)]);
+    say("a", "assistant", "Done.");
+    const popups = [];
+    p.on("popup", (popup) => popups.push(popup.url()));
+    await openChat(p);
+    const inside = p.frames().find((frame) => frame.url().includes("m2%3A0")) ?? await (await drawingOf(p, "Escapes").locator("iframe").elementHandle()).contentFrame();
+    await inside.waitForFunction(() => window.tried?.done, undefined, { timeout: 8_000 });
+    const tried = await inside.evaluate(() => window.tried);
+    await p.waitForTimeout(700);
+    const refused = Object.fromEntries(["page", "storage", "cookie", "hub read", "hub write", "away", "image", "script", "window"].map((name) => [name, tried[name]]));
+    assert.deepEqual(refused, Object.fromEntries(Object.keys(refused).map((name) => [name, "refused"])), engine);
+    assert.equal(tried.rtc, "undefinedundefined", engine);
+    // Requests: a browser may still open an empty connection for a navigation it then refuses.
+    assert.deepEqual(hits, [], `${engine}: no request left`);
+    assert.deepEqual(popups, [], engine);
+    assert.equal(await hashOf(p), "#/s/a", engine);
+    assert.deepEqual(world.calls.filter((call) => call.startsWith("stop")), [], engine);
+    assert.equal(p.frames().some((frame) => frame.url().startsWith(away)), false, engine);
+    // Opened as a page of its own, which would let it leave, it is refused.
+    const src = await drawingOf(p, "Escapes").locator("iframe").getAttribute("src");
+    const direct = await p.context().newPage();
+    const answer = await direct.goto(`${base}${src}`);
+    assert.deepEqual([answer.status(), await direct.locator("body").innerText()], [403, "A drawing shows only inside its conversation"], engine);
+    await direct.close();
+  };
+  try {
+    await run(page, "Chrome");
+    const engines = await import(pathToFileURL(join(process.env.PLAYWRIGHT_PATH, "index.mjs")).href);
+    for (const [name, engine] of [["Firefox", engines.firefox], ["WebKit", engines.webkit]]) {
+      if (!existsSync(engine.executablePath())) { console.error(`WARNING: a drawing's limits were not checked in ${name}: not installed`); continue; }
+      const other = await engine.launch();
+      try { const context = await other.newContext({ viewport: VIEWPORT }); const p = await context.newPage(); p.setDefaultTimeout(8_000); await run(p, name); console.log(`  drawing limits checked in ${name} ${other.version()}`); }
+      finally { await other.close(); }
+    }
+  } finally { outside.close(); outside.closeAllConnections(); }
+});
+
+if (process.env.SHOTS) check("drawing: screenshots", async (page) => {
+  reset([session("a", { title: "Queue" })]);
+  world.spoken.add("a");
+  say("a", "user", "How does the queue decide what runs next?");
+  work("a", "", [["bash", { command: "npm test" }], draws("How the queue picks work"), draws("Lost", "<p>x</p>")], Date.now() - 60_000);
+  world.lostDrawing = "a:m2:2";
+  say("a", "assistant", "The picker takes the oldest waiting item whenever a worker is free. With more workers, more items leave the queue at once.");
+  for (const colorScheme of ["light", "dark"]) for (const [name, viewport] of [["desktop", { width: 1280, height: 900 }], ["390", { width: 390, height: 844 }], ["320", { width: 320, height: 640 }]]) {
+    const ready = (p) => insideOf(p, "How the queue").getByText("queue").waitFor();
+    await shoot(page, { viewport, colorScheme }, "/#/s/a", ready, `drawing-${name}-${colorScheme}.png`);
+    await shoot(page, { viewport, colorScheme }, "/#/s/a/w/m2:1", (p) => p.frameLocator("dialog[open] iframe").getByText("queue").waitFor(), `drawing-full-${name}-${colorScheme}.png`);
+    await shoot(page, { viewport, colorScheme }, "/#/preview/a", ready, `drawing-preview-${name}-${colorScheme}.png`);
+  }
 });
 
 // ---- run ----

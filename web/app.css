@@ -1,8 +1,8 @@
 /* Every color, size, shape and duration on the page comes from this block. Look: "Quiet instrument". */
-@font-face { font-family: "Hub Mono"; src: url("/fonts/hub-mono-400.v1.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
-@font-face { font-family: "Hub Mono"; src: url("/fonts/hub-mono-500.v1.woff2") format("woff2"); font-weight: 500 600; font-style: normal; font-display: swap; }
-@font-face { font-family: "Hub Mono"; src: url("/fonts/hub-mono-700.v1.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; }
-@font-face { font-family: "Hub Mono"; src: url("/fonts/hub-mono-400i.v1.woff2") format("woff2"); font-weight: 400; font-style: italic; font-display: swap; }
+@font-face { font-family: "Hub Mono"; src: url("/fonts/hub-mono-400.v2.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "Hub Mono"; src: url("/fonts/hub-mono-500.v2.woff2") format("woff2"); font-weight: 500 600; font-style: normal; font-display: swap; }
+@font-face { font-family: "Hub Mono"; src: url("/fonts/hub-mono-700.v2.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; }
+@font-face { font-family: "Hub Mono"; src: url("/fonts/hub-mono-400i.v2.woff2") format("woff2"); font-weight: 400; font-style: italic; font-display: swap; }
 :root {
   color-scheme: light dark;
   /* Light: three surface steps (page, band, plate), petrol for controls. */
@@ -787,6 +787,17 @@ span.picture.lost { display: inline-flex; align-items: center; height: var(--tap
 .turn-chev { flex: none; display: inline-flex; }
 .turn-line > .turn-head { flex: 1; }
 .turn-all { flex: none; padding-right: 0; font-size: var(--t-sm); font-weight: 500; }
+/* A drawing: its border and title always show, so what it draws is never taken for the page. */
+.drawing { margin: 0; min-width: 0; border: var(--hairline) solid var(--rule); border-radius: var(--r-plate); overflow: hidden; }
+.drawing figcaption, .drawing-head { display: flex; align-items: center; min-height: var(--tap); padding-left: var(--s3); border-bottom: var(--hairline) solid var(--rule); }
+.drawing-title { flex: 1; min-width: 0; font-size: var(--t-md); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drawing .icon-btn { color: var(--accent); }
+.drawing-view { position: relative; max-height: 70dvh; }
+.drawing-view.loading::before { content: "Loading\2026"; position: absolute; padding: var(--s3); color: var(--muted); font-size: var(--t-sm); }
+.drawing-view .call-note { margin: 0; padding: var(--s2) var(--s3); }
+.drawing-view .link-btn { padding-inline: 0; text-align: left; }
+.drawing-sheet .call-note { justify-content: center; font-size: var(--t-sm); }
+.drawing-frame { position: relative; display: block; width: 100%; height: 100%; border: 0; }
 /* An opened turn is a timeline: notes as text, and under each its calls on one thin line, in columns. */
 .note-at { color: var(--muted); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
 .tool-run {
@@ -1514,7 +1525,18 @@ body.on-child .key-foot kbd:has(.next-cap) { display: none; }
 .diff-add { color: var(--diff-add); }
 .diff-del { color: var(--diff-del); }
 .patch summary { display: list-item; padding-block: var(--s2); color: var(--muted); font-weight: 400; }
-.other-files { align-self: flex-start; padding-inline: 0; font-size: var(--t-sm); font-weight: 500; }
+/* The file a handoff names: its body scrolls, its name and keys stay. */
+dialog[open]:has(> .file-sheet) { display: flex; flex-direction: column; overflow: hidden; }
+.file-sheet { min-height: 0; }
+.file-sheet > * { flex: none; }
+.file-sheet h2 { overflow-wrap: anywhere; }
+.file-place { display: flex; align-items: center; gap: var(--s2); }
+.file-place > .path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-sheet > .file-body { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.file-body > [role="status"]:first-child:not(:last-child) { padding-bottom: var(--s3); }
+.file-body:focus-visible { outline-offset: -2px; }
+.file-sheet .other-files { margin-right: auto; padding-inline: 0; }
+@media (min-width: 700px) { dialog[open]:has(> .file-sheet) { width: min(100% - var(--s5) * 2, 920px); } }
 /* On a phone the way in is a row of its own: the whole column, its chevron at the end. */
 .preview-open { display: flex; }
 .preview-open .conversation-key { --face-gap: 2px; flex: 1; display: flex; align-items: center; justify-content: space-between; font-size: var(--t-md); }
@@ -1792,6 +1814,18 @@ body.on-child .key-foot kbd:has(.next-cap) { display: none; }
 .shot-note.fault { color: var(--error); }
 .image-key[hidden] { display: none; }
 .shot-sheet canvas { display: block; max-width: 100%; max-height: 60dvh; width: auto; height: auto; margin: 0 auto; object-fit: contain; background: var(--code); border-radius: var(--r-key); }
+/* A drawing alone, over the whole screen: as tall as it says, in the middle, and scrolling inside when it is taller. */
+dialog[open]:has(> .drawing-sheet) {
+  display: flex; flex-direction: column; width: 100%; height: 100dvh; max-height: none; margin: 0; border-radius: 0; overflow: hidden;
+  padding: var(--safe-t) var(--safe-r) var(--safe-b) var(--safe-l);
+}
+dialog:has(> .drawing-sheet) > .grabber { display: none; }
+.drawing-sheet { flex: 1; min-height: 0; gap: 0; }
+.drawing-head { flex: none; padding-left: var(--s4); }
+.drawing-head .icon-btn { outline-offset: -2px; }
+.drawing-head h2 { flex: 1; min-width: 0; font-size: var(--t-lg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drawing-room { flex: 1; min-height: 0; display: flex; }
+.drawing-room .drawing-view { width: min(100%, var(--column-usage)); max-height: 100%; margin: auto; }
 /* A sent picture opens large: a desktop gives it the window, not the dialog's reading width. */
 @media (min-width: 700px) { dialog[open]:has(> .picture-sheet) { width: min(100% - var(--s5) * 2, 1200px); } }
 .picture-sheet canvas { max-height: 72dvh; }

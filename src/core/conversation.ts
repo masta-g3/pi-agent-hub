@@ -1,6 +1,7 @@
+import { drawingError, drawingLink, drawingMarkup } from "./drawing.js";
 import { createHash } from "node:crypto";
 import { isObject } from "./atomic-json.js";
-import { actionDetail, actionTool, CONVERSATION_TOOLS } from "./tool-action.js";
+import { actionDetail, actionTool, CONVERSATION_TOOLS, isDrawing } from "./tool-action.js";
 import { conversationText, cutText } from "./terminal-text.js";
 import type { ConversationNotice } from "./turn.js";
 import { helperTask, promptHeadline } from "./prompt.js";
@@ -95,6 +96,8 @@ export interface ToolLine {
   /** Lines an edit added and removed, from the diff Pi stored with its result. */
   added?: number;
   removed?: number;
+  /** The call drew something the web conversation shows, read on its own by `call`; the line's detail is its title. */
+  widget?: true;
 }
 
 /** What is known of a call without a recorded result. */
@@ -105,9 +108,9 @@ export const TOOL_LINES_MAX = 30;
 
 /**
  * One call as a reader opened it: what it was given and what came back. Both surfaces draw the sections as they are.
- * A result's pictures are only named by their size.
+ * A result's pictures are only named by their size. `link` is where the web app shows a drawing, as its call recorded it.
  */
-export interface ToolDetail { path?: string; sections: ToolSection[]; pictures?: { bytes: number }[]; pending?: true }
+export interface ToolDetail { path?: string; sections: ToolSection[]; pictures?: { bytes: number }[]; pending?: true; link?: string }
 export interface ToolSection {
   label: string;
   /** Lines of the whole text, before a cut. */
@@ -403,7 +406,11 @@ export interface LastWords {
   turn?: TurnMessages;
   /** Only when you wrote last: the agent's message from before that. */
   previousMessage?: { text: string; at?: number };
+  drawings?: LastDrawings;
 }
+/** The newest drawings since your latest prompt, oldest first, by the calls the `widget` read takes. */
+export interface LastDrawings { branchId: string; calls: { call: string; title?: string }[] }
+export const LAST_DRAWINGS_MAX = 3;
 
 /**
  * The agent message a card shows, and whether it is from before your latest one: the live one, else the bridge's earlier
@@ -441,6 +448,22 @@ const saidTexts = (entry: unknown): ConversationItem[] => {
   return message ? assistantParts(message.id, message.content, message.at).flatMap(({ said }) => said ? [said] : []) : [];
 };
 
+/** The newest drawings after `from` that the conversation shows. */
+function lastDrawings(branch: readonly unknown[], from: number): LastDrawings["calls"] {
+  const calls: LastDrawings["calls"] = [];
+  for (let index = branch.length - 1; index > from && calls.length < LAST_DRAWINGS_MAX; index -= 1) {
+    const message = saidBy(branch[index], "assistant");
+    for (let part = (message?.content.length ?? 0) - 1; part >= 0 && calls.length < LAST_DRAWINGS_MAX; part -= 1) {
+      const block = message!.content[part];
+      const call = `${message!.id}:${part}`;
+      if (!isWorkCall(block) || !isDrawing(block.name) || !validToolCall(call) || drawnMarkup(branch, call) === undefined) continue;
+      const title = actionDetail(block.name, block.arguments, undefined);
+      calls.unshift({ call, ...(title ? { title } : {}) });
+    }
+  }
+  return calls;
+}
+
 /**
  * The last words of the supplied branch, read from its end; no search and no file access. An agent message is a text item
  * of `readConversation()`, so the count and ids match the conversation, and one still being written (`live`) is the
@@ -462,11 +485,13 @@ export function lastWords(branch: readonly unknown[], branchId: string, maxChars
   let previous: ConversationItem | undefined;
   if (!latest) for (let index = from - 1; index >= 0 && !previous; index -= 1) previous = saidTexts(branch[index]).at(-1);
   const shown = ({ text }: { text: string }) => cutText(text.trim(), maxChars);
+  const drawings = lastDrawings(branch, from);
   return {
     ...(lastPrompt ? { lastPrompt, ...(mine.at === undefined ? {} : { lastPromptAt: mine.at }) } : {}),
     ...(latest ? { lastMessage: shown(latest), ...(latest.at === undefined ? {} : { lastMessageAt: latest.at }), ...(live ? { writing: true as const } : {}),
       ...(mine ? { turn: { branchId, user: mine.id, messages: said.length + (live ? 1 : 0), ...(live ? {} : { latest: recorded!.id }) } } : {}) } : {}),
     ...(previous ? { previousMessage: { text: shown(previous), ...(previous.at === undefined ? {} : { at: previous.at }) } } : {}),
+    ...(drawings.length ? { drawings: { branchId, calls: drawings } } : {}),
   };
 }
 
@@ -562,8 +587,8 @@ function readSection(source: string, args: RecordValue): ToolSection {
   return toolSection(`${last > first ? `Lines ${first}–${last}` : `Line ${first}`}${total ? ` of ${total}` : ""}`, text);
 }
 
-/** One work call of the supplied branch in full, by the place its tool line names. Never the agent's thoughts. */
-export function toolDetail(branch: readonly unknown[], call: string): ToolDetail | undefined {
+/** A call by its place on the branch, with its recorded result. */
+function placedCall(branch: readonly unknown[], call: string): { block: WorkCall["block"]; result?: RecordValue } | undefined {
   const split = call.lastIndexOf(":");
   const at = branch.findIndex((value) => isObject(value) && value.type === "message" && value.id === call.slice(0, split));
   const message = at < 0 ? undefined : (branch[at] as RecordValue).message;
@@ -573,6 +598,20 @@ export function toolDetail(branch: readonly unknown[], call: string): ToolDetail
   // The first result after the call: an id that a provider repeats names a later call's result too.
   const entry = branch.slice(at + 1).find((value) => isObject(value) && isObject(value.message) && value.message.role === "toolResult" && value.message.toolCallId === block.id);
   const result = isObject(entry) && isObject(entry.message) ? entry.message : undefined;
+  return { block, ...(result ? { result } : {}) };
+}
+
+/** The exact HTML or SVG of a drawing the conversation marks with `widget`. */
+export function drawnMarkup(branch: readonly unknown[], call: string): string | undefined {
+  const placed = placedCall(branch, call);
+  return placed?.result && placed.result.isError !== true ? drawingMarkup(placed.block) : undefined;
+}
+
+/** One work call of the supplied branch in full, by the place its tool line names. Never the agent's thoughts. */
+export function toolDetail(branch: readonly unknown[], call: string): ToolDetail | undefined {
+  const placed = placedCall(branch, call);
+  if (!placed) return;
+  const { block, result } = placed;
   const failed = result?.isError === true;
   const args = isObject(block.arguments) ? block.arguments : {};
   const content = Array.isArray(result?.content) ? result.content : [];
@@ -598,10 +637,13 @@ export function toolDetail(branch: readonly unknown[], call: string): ToolDetail
     add(failed ? "Text to write" : "Written", args.content);
     if (failed) add("Error", said);
   } else {
-    add("Arguments", argumentText(args));
-    add(failed ? "Error" : "Result", said);
+    // A drawing's arguments are its markup: the web shows what it draws.
+    const draws = isDrawing(block.name);
+    if (!draws) add("Arguments", argumentText(args));
+    add(failed ? "Error" : "Result", failed && draws ? drawingError(said) : said);
   }
-  return { ...(file && path ? { path: conversationText(path).slice(0, TOOL_PATH_CHARS) } : {}), sections,
+  const link = isDrawing(block.name) && !failed ? drawingLink(result?.details) : undefined;
+  return { ...(file && path ? { path: conversationText(path).slice(0, TOOL_PATH_CHARS) } : {}), sections, ...(link ? { link } : {}),
     ...(pictures.length ? { pictures: pictures.slice(0, TOOL_LINES_MAX) } : {}), ...(result ? {} : { pending: true as const }) };
 }
 
@@ -666,7 +708,7 @@ export function readConversation(
   const pending = new Map<string, Question[]>();
   const push = (value: ConversationItem | undefined) => { if (value) items.push(value); };
   /** Calls without a result yet, by Pi's call id; `at` only for the one call of its message. */
-  const waiting = new Map<unknown, { line: ToolLine; item: ConversationItem; at?: number }>();
+  const waiting = new Map<unknown, { line: ToolLine; item: ConversationItem; draws: boolean; at?: number }>();
   /** Tool calls attach to the agent's note they follow; a run with no note before it gets one empty note of its own. */
   const pushTools = (entryId: string, id: string, calls: readonly WorkCall[], at: number | undefined, alone: boolean) => {
     for (const { block, index } of calls) {
@@ -682,7 +724,7 @@ export function readConversation(
       const line: ToolLine = { tool, ...(detail ? { detail } : {}), ...(validToolCall(call) ? { call } : {}), pending: true };
       (target.tools ??= []).push(line);
       delete target.until;
-      waiting.set(block.id, { line, item: target, ...(alone && at !== undefined ? { at } : {}) });
+      waiting.set(block.id, { line, item: target, draws: line.call !== undefined && drawingMarkup(block) !== undefined, ...(alone && at !== undefined ? { at } : {}) });
     }
   };
   /**
@@ -697,6 +739,7 @@ export function readConversation(
     delete line.pending;
     if (at !== undefined && !owner.tools!.some((tool) => tool.pending)) owner.until = at;
     if (result.isError === true) line.failed = true;
+    else if (known.draws) line.widget = true;
     const ms = options.toolMs?.(result.toolCallId as string) ?? (at !== undefined && known.at !== undefined ? at - known.at : undefined);
     if (ms !== undefined && ms >= 0) line.ms = ms;
     const diff = result.toolName === "edit" && !line.failed ? storedDiff(result.details) : undefined;

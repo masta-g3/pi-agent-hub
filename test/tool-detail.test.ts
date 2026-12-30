@@ -445,6 +445,30 @@ test("the dashboard reads a call only on Enter, from the conversation it shows",
   view.disposeInteraction();
 });
 
+test("an opened drawing shows its link first, whole at every width, and only a web address", () => {
+  const link = "https://machine.tail1234.ts.net/#/s/0e451d71-315f-4974-9e56-d5c2857656df/w/a1b2c3d4:0";
+  const open = (details: unknown) => {
+    const branch = [entry("u", { role: "user", content: "Draw" }), says("a", [call("c", "show_widget", { title: "How it works", widget_code: "<p>MARKUP</p>" })]), result("c", "show_widget", "Shown to the user.", { details })];
+    const reader = new ConversationReader();
+    reader.accept(readConversation(branch, { branchId: "b", tools: true }));
+    reader.render(60, 30); reader.step(1); reader.toggle(); reader.render(60, 30); reader.step(1); reader.toggle(); reader.render(60, 30); reader.step(1); reader.toggle();
+    reader.showCall(reader.unread()[0]!, { detail: toolDetail(branch, "a:0")! });
+    return (width: number) => reader.render(width, 40);
+  };
+  const plain = (rows: string[]) => rows.map((row) => stripAnsi(row).replace(/\u001b\]8;;.*?(?:\u001b\\|\u0007)/gu, "").trimEnd());
+  for (const width of [30, 60, 120]) {
+    const rows = open({ link })(width);
+    assert.ok(rows.every((row) => visibleWidth(row) <= width));
+    assert.ok(plain(rows).join("").replace(/[\s│▎]/gu, "").includes(link), `width ${width}`);
+    assert.ok(rows.filter((row) => row.includes("]8;;http")).every((row) => row.includes(`]8;;${link}`)));
+    assert.doesNotMatch(rows.join("\n"), /MARKUP/u);
+  }
+  const wide = plain(open({ link })(120));
+  assert.match(wide.join("\n"), /drawing +How it works/u);
+  assert.ok(wide.findIndex((row) => row.includes(link)) < wide.findIndex((row) => row.includes("Shown to the user.")));
+  for (const details of [undefined, { link: "javascript:alert(1)" }]) assert.doesNotMatch(open(details)(120).join("\n"), /\]8;;|alert/u);
+});
+
 test("the dashboard reads a call again when it ended while its answer was on the way", async () => {
   const branch = WORK();
   const ended = branch.pop()!;

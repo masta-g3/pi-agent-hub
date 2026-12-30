@@ -1,9 +1,10 @@
+import { DRAWING_BYTES, drawingLink } from "./drawing.js";
 import { validNotice } from "./turn.js";
 import { createConnection } from "node:net";
 import { isAbsolute, join } from "node:path";
 import { isObject, nonnegativeFinite } from "./atomic-json.js";
 import { sessionsStateDir } from "./paths.js";
-import { CONVERSATION_ROLES, ITEM_BYTES, conversationToken, validForkText, validToolCall, PICTURE_BYTES_MAX, TOOL_LINES_MAX, TOOL_PATH_CHARS, TOOL_SECTIONS_MAX, TOOL_TEXT_BYTES, type ConversationRead, type LastWords, type Picture, type ToolDetail } from "./conversation.js";
+import { CONVERSATION_ROLES, ITEM_BYTES, LAST_DRAWINGS_MAX, conversationToken, validForkText, validToolCall, PICTURE_BYTES_MAX, TOOL_LINES_MAX, TOOL_PATH_CHARS, TOOL_SECTIONS_MAX, TOOL_TEXT_BYTES, type ConversationRead, type LastWords, type Picture, type ToolDetail } from "./conversation.js";
 import { ACTION_DETAIL_MAX, ACTION_TOOL_MAX, CALL_TEXT_CHARS } from "./tool-action.js";
 import { HELPER_TASK_CHARS, PROMPT_LABEL_CHARS, QUEUED_MAX, type QueuedMessages } from "./prompt.js";
 import { CAPTION_BYTES_MAX, IMAGE_BYTES_MAX, IMAGE_COUNT_MAX, IMAGE_MIME_TYPES, IMAGE_PIXELS_MAX, IMAGE_TOTAL_BYTES_MAX, IMAGE_REPLY_TYPE, imageDimensions, type ImageMimeType } from "./image-header.js";
@@ -189,6 +190,8 @@ export type InteractionRequest = InteractionTarget & { version: 1; id: string } 
   | { kind: "picture"; entryId: string; index: number }
   /** One tool call of the branch the reader shows, with its output, by the place its tool line names. */
   | { kind: "tool"; branchId: string; call: string }
+  /** The exact HTML or SVG of one drawing on that branch: what its call was given, never a tool's output. */
+  | { kind: "widget"; branchId: string; call: string }
   | ({ kind: "check-fork" } & ForkSelection)
   | ({ kind: "prepare-fork"; submissionId: string; childId: string } & ForkSelection)
   | { kind: "publish-fork"; handle: string }
@@ -253,7 +256,7 @@ export interface TakenBack { accepted: true; text: string }
 export interface StopResult { accepted: true; returned?: ReturnedMessages }
 export const RETURNED_BYTES_MAX = 64 * 1024;
 export interface InteractionIdentity { piSessionId: string; instanceId: string }
-export type InteractionResult = { delivery: ForkDelivery } | MoveResult | ForkPreparation | SessionInteractionState | ConversationRead | Picture | ToolDetail | SessionModels | InteractionIdentity | StopResult | TakenBack | QueuedChanged | MessageSent | { text: string } | { accepted: true };
+export type InteractionResult = { delivery: ForkDelivery } | MoveResult | ForkPreparation | SessionInteractionState | ConversationRead | Picture | ToolDetail | { markup: string } | SessionModels | InteractionIdentity | StopResult | TakenBack | QueuedChanged | MessageSent | { text: string } | { accepted: true };
 export type InteractionResponse = Partial<InteractionTarget> & { managedId: string; version: 1; id: string } & ({ ok: true; result: InteractionResult } | { ok: false; error: string });
 const identifier = (value: unknown): value is string => typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 /**
@@ -276,11 +279,13 @@ export function interactionSocketPath(managedId: string, env: NodeJS.ProcessEnv 
 }
 /** Requests that change the session: sent once, and a lost response is reported as unconfirmed. */
 export const isWriteRequest = (request: InteractionRequest): boolean => !READ_KINDS.has(request.kind);
-const READ_KINDS = new Set<InteractionRequest["kind"]>(["read-queued", "state", "read", "picture", "tool", "models", "identify", "check-fork"]);
+const READ_KINDS = new Set<InteractionRequest["kind"]>(["read-queued", "state", "read", "picture", "tool", "widget", "models", "identify", "check-fork"]);
 /** JSON can double a text of quotes or line breaks: an opened call's two texts and their envelope still fit. */
 const TOOL_FRAME_CAP = 2 * TOOL_SECTIONS_MAX * TOOL_TEXT_BYTES + 16 * 1024;
-/** The largest answer to a request: only a picture's and an opened tool call's may pass the ordinary cap. */
-export const responseCap = (request: InteractionRequest): number => request.kind === "picture" ? IMAGE_FRAME_CAP : request.kind === "tool" ? TOOL_FRAME_CAP
+/** JSON writes a control character in six bytes. */
+const WIDGET_FRAME_CAP = 6 * DRAWING_BYTES + 16 * 1024;
+/** The largest answer to a request: only a picture's, an opened tool call's and a drawing's may pass the ordinary cap. */
+export const responseCap = (request: InteractionRequest): number => request.kind === "picture" ? IMAGE_FRAME_CAP : request.kind === "tool" ? TOOL_FRAME_CAP : request.kind === "widget" ? WIDGET_FRAME_CAP
   // Such a text came in a frame of its own.
   : request.kind === "read-queued" || request.kind === "change-queued" ? INTERACTION_BYTE_CAP + 1024 : INTERACTION_BYTE_CAP;
 export const validPictureRef = (entryId: unknown, index: unknown): boolean => identifier(entryId) && Number.isInteger(index) && Number(index) >= 0;
@@ -297,7 +302,7 @@ export function parseInteractionRequest(value: unknown): InteractionRequest | un
   const text = (v: unknown) => typeof v === "string";
   if (value.kind === "state" && optionalTrue(value.live) || value.kind === "stop" || value.kind === "models"
     || value.kind === "picture" && validPictureRef(value.entryId, value.index)
-    || value.kind === "tool" && identifier(value.branchId) && validToolCall(value.call)
+    || (value.kind === "tool" || value.kind === "widget") && identifier(value.branchId) && validToolCall(value.call)
     || value.kind === "check-fork" && validForkSelection(value)
     || value.kind === "prepare-fork" && validForkSelection(value) && isForkUuid(value.submissionId) && isForkUuid(value.childId)
     || value.kind === "read-queued" && isForkUuid(value.message)
@@ -383,7 +388,7 @@ function isSessionSkill(value: unknown): value is SessionSkill {
 function isToolLine(value: unknown): boolean {
   return isObject(value) && typeof value.tool === "string" && Boolean(value.tool) && [...value.tool].length <= ACTION_TOOL_MAX
     && (value.detail === undefined || typeof value.detail === "string" && [...value.detail].length <= ACTION_DETAIL_MAX)
-    && (value.call === undefined || validToolCall(value.call)) && optionalTrue(value.pending) && optionalTrue(value.failed)
+    && (value.call === undefined || validToolCall(value.call)) && optionalTrue(value.pending) && optionalTrue(value.failed) && optionalTrue(value.widget)
     && [value.at, value.ms, value.added, value.removed].every((count) => count === undefined || nonnegativeFinite(count));
 }
 const toolText = (value: unknown) => typeof value === "string" && Buffer.byteLength(value) <= TOOL_TEXT_BYTES;
@@ -391,6 +396,7 @@ const isToolSection = (value: unknown): boolean => isObject(value) && typeof val
   && toolText(value.text) && (value.tail === undefined || toolText(value.tail)) && (value.diff === undefined || value.diff === "numbered" || value.diff === "plain")
   && (value.skipped === undefined || isObject(value.skipped) && Number.isInteger(value.skipped.lines) && Number.isInteger(value.skipped.bytes));
 const isToolDetail = (value: Record<string, unknown>): boolean => optionalTrue(value.pending)
+  && (value.link === undefined || drawingLink(value) !== undefined)
   && (value.path === undefined || typeof value.path === "string" && value.path.length <= TOOL_PATH_CHARS)
   && Array.isArray(value.sections) && value.sections.length <= TOOL_SECTIONS_MAX && value.sections.every(isToolSection)
   && (value.pictures === undefined || Array.isArray(value.pictures) && value.pictures.length <= TOOL_LINES_MAX && value.pictures.every((picture) => isObject(picture) && Number.isFinite(picture.bytes)));
@@ -414,7 +420,9 @@ const validLastWords = (value: Record<string, unknown>, live: boolean): boolean 
   && (value.writing === undefined || live && value.writing === true && value.lastMessage !== undefined)
   && (value.lastPrompt === undefined ? value.lastPromptAt === undefined : typeof value.lastPrompt === "string" && [...value.lastPrompt].length <= PROMPT_LABEL_CHARS + 1 && optionalTime(value.lastPromptAt))
   && (value.turn === undefined || isObject(value.turn) && identifier(value.turn.branchId) && typeof value.turn.user === "string" && optionalCount(value.turn.messages) && value.turn.messages !== undefined && optionalText(value.turn.latest))
-  && (value.previousMessage === undefined || value.lastMessage === undefined && isObject(value.previousMessage) && messageText(value.previousMessage.text) && optionalTime(value.previousMessage.at));
+  && (value.previousMessage === undefined || value.lastMessage === undefined && isObject(value.previousMessage) && messageText(value.previousMessage.text) && optionalTime(value.previousMessage.at))
+  && (value.drawings === undefined || isObject(value.drawings) && identifier(value.drawings.branchId) && Array.isArray(value.drawings.calls) && value.drawings.calls.length > 0 && value.drawings.calls.length <= LAST_DRAWINGS_MAX
+    && value.drawings.calls.every((drawing) => isObject(drawing) && validToolCall(drawing.call) && optionalText(drawing.title)));
 
 const optionalCount = (value: unknown) => value === undefined || Number.isInteger(value) && Number(value) > 0;
 const isQueuedMessages = (value: unknown): boolean => isObject(value) && optionalCount(value.more) && Array.isArray(value.messages) && value.messages.length <= QUEUED_MAX
@@ -464,6 +472,7 @@ function validResult(request: InteractionRequest, value: unknown): value is Inte
       && (item.morePictures === undefined || Number.isInteger(item.morePictures) && Number(item.morePictures) > 0));
   if (kind === "picture") return (IMAGE_MIME_TYPES as readonly unknown[]).includes(value.type) && typeof value.data === "string" && Buffer.byteLength(value.data, "base64") <= PICTURE_BYTES_MAX;
   if (kind === "tool") return isToolDetail(value);
+  if (kind === "widget") return typeof value.markup === "string" && Buffer.byteLength(value.markup) <= DRAWING_BYTES;
   if (kind === "models") return (value.current === undefined || isObject(value.current) && modelId(value.current.provider) && modelId(value.current.id))
     && (value.thinking === undefined || typeof value.thinking === "string") && Array.isArray(value.models) && value.models.length <= MODEL_LIST_MAX
     && (value.more === undefined || Number.isInteger(value.more) && Number(value.more) > 0)

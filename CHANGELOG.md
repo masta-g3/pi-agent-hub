@@ -18,6 +18,7 @@ This release will be 2.0.0.
 
 ### Added
 
+- Ask an agent to draw: a diagram, chart or small explainer with working sliders shows in the web conversation and the session preview, on desktop and phone, with a full-screen view. In Pi and on the dashboard you see its title and a link. Run `/reload` in open sessions first.
 - See what is left after a commit: a session's row says `Merge`, `Clean up` or `Check` until the agent records it as done, in the terminal and on the web. Needs the matching Rules version; run `/reload` in open sessions.
 - Ask an agent to archive its own session, such as "merged, clean up and archive". It can also park or restore it.
 - Give a session a message from a script with `pi-hub send`: it waits for a new session to start and confirms that Pi took the message. `pi-hub explain` now ends with the agent's latest message.
@@ -140,6 +141,8 @@ This release will be 2.0.0.
 ### Fixed
 
 - Web app: the empty part of a progress meter shows on the selected row, in every theme.
+- Read a handoff's file or diff in a window over the page in the web app, closed with `Esc` or **Close**. It opened inside the page, with no way to close it.
+- Open a new file a handoff names, such as a plan, also in a separate worktree of the session's repository: a document has **Open file** and shows formatted. It said "Diff unavailable for this file". When a file cannot open, Hub now says why.
 - Read an agent's whole latest message in the web preview, on a running subagent's page and with `C` on the dashboard card. It stopped at 2,000 characters, even with **Show full message**.
 - **New session** no longer suggests folders made for one ticket or session, such as worktrees and multi-repo workspaces, in the web app or in the terminal's recent folders.
 - Web app: a double tap on **Steer** no longer stops the turn, and a second Enter no longer sends the next step. While comparing option previews no key can send another choice, and text that a choice or **Use as reply** replaced comes back with **Undo**.

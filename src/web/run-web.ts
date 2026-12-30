@@ -3,7 +3,7 @@ import { realpathSync, statSync } from "node:fs";
 import { SessionsController } from "../app/controller.js";
 import { createRegistryMutator, lifecycleWrite, startRefreshLoop, type RefreshLoopHandle } from "../app/refresh-loop.js";
 import { buildNewFormContext } from "../app/run-tui.js";
-import { changeQueuedMessage, checkForkSelection, editPromptHere, identifySession, interactionTarget, loadSessionConversation, loadSessionInteractionState, loadSessionModels, loadSessionPicture, loadSessionTool, readQueuedMessage, runSessionShortcut, sendSessionMessage, setSessionModel, showPromptVersion, stopSessionRun, submitSessionAnswer, takeBackMessages } from "../app/session-interaction.js";
+import { changeQueuedMessage, checkForkSelection, editPromptHere, identifySession, interactionTarget, loadSessionConversation, loadSessionDrawing, loadSessionInteractionState, loadSessionModels, loadSessionPicture, loadSessionTool, readQueuedMessage, runSessionShortcut, sendSessionMessage, setSessionModel, showPromptVersion, stopSessionRun, submitSessionAnswer, takeBackMessages } from "../app/session-interaction.js";
 import { deleteManagedSession } from "../app/delete-session.js";
 import { renameManagedSession } from "../app/session-commands.js";
 import { checkedOutBranch } from "../app/git-reader.js";
@@ -81,6 +81,7 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
     loadConversation: (target, options) => loadSessionConversation(target, { ...options, limit: 20, tools: true, live: true }),
     loadPicture: loadSessionPicture,
     loadTool: loadSessionTool,
+    loadDrawing: loadSessionDrawing,
     submitAnswer: submitSessionAnswer,
     sendMessage: sendSessionMessage,
     readQueued: readQueuedMessage,

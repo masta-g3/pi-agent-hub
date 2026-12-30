@@ -298,13 +298,17 @@ Press `c` to read the selected session's messages below the list. Close pins or 
 
 While the agent works, you see its notes, its tool calls grouped between them, and what it does now. A finished turn folds to one line, such as `Worked 6m · 41 tools · 8 notes`. Open a call to see its output, up to 64 KB for each text. The agent's thinking is never shown.
 
+A [drawing](WEB.md#drawings) reads `drawing` and its title. Open it for a link to the web app, where it shows.
+
 A stopped session has to be restarted first. A finished subagent shows the last answer it saved.
 
 ## Inspect a handoff
 
 Press `V` when a handoff names a file or a website. This does not mark the handoff read.
 
-- **Review diff** compares the file on disk with the last commit. It opens tracked text files up to 1 MiB, inside the repository. You can only read here, not stage or edit.
+- **Review diff** compares the file on disk with the last commit. A new file has nothing to compare with, so its text shows. You can only read here, not stage or edit.
+- **Open file** is the same key for a Markdown document. On the web both open in a window over the page; `Esc` or **Close** ends it. It shows the changes, or the whole document formatted when it is new or has no changes.
+- Both open text files in the session's folders, and in the same folder of any Git worktree of their repositories. Files Git ignores and files that may hold secrets stay closed. A file can be up to 1 MiB; a diff or a whole file up to 256 KiB.
 - For a website, the action names what it opens, such as **View PR #42**, and opens it in your browser. If the row could not show the whole address, `V` shows it first; press `V` again to open it. Over SSH, [turn on terminal links](CONFIG.md#open-handoff-sites-over-ssh).
 
 ## Changed files

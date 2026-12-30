@@ -1,5 +1,5 @@
 // Web app for pi-agent-hub. Producer text only ever reaches the page through text nodes.
-import { acceptPage, callParts, callResult, clearTranscript, newTranscript, runSummary, shownItems, sizeLabel, toolCount, hunkLabel, otherChanges, groupSummary, partsSummary, runParts, runningLabel } from "/transcript.js";
+import { acceptPage, callParts, callResult, clearTranscript, newTranscript, runSummary, shownItems, sizeLabel, toolCount, hunkLabel, otherChanges, patchPath, groupSummary, partsSummary, runParts, runningLabel } from "/transcript.js";
 import { earlierLabel, earlierRows, findWhole, isCut, messageTitle, newEarlier, readEarlier, readWhole, sameTurn, showNewest, wantsWhole, wholeOf } from "/earlier.js";
 import { editRefusal, settleSent, settleWaiting, storedEdit, waitingTurns } from "/chat.js";
 import { editablePrompt, promptHistory, promptLabel, readBack, QUEUED_SENT, QUEUED_WHEN, queuedLabel, queuedLines, queuedRest, repeatsText, splitPrompt } from "/prompt.js";
@@ -185,6 +185,8 @@ const CHAT_ROUTE = /^#\/s\/([a-zA-Z0-9_-]+)(?:\/a\/([a-zA-Z0-9_-]+))?$/;
 const PREVIEW_ROUTE = /^#\/preview\/([a-zA-Z0-9_-]+)$/;
 /** A notification tap (src/web/push.ts): the session, its conversation `c` and the request `r` the alert was about. */
 const ALERT_ROUTE = /^#\/alert\/([a-zA-Z0-9_-]+)\?(.*)$/;
+/** The link a drawing's call shows in the terminal: its session, with that drawing full screen. */
+const DRAWING_ROUTE = /^#\/s\/([a-zA-Z0-9_-]+)\/w\/([a-zA-Z0-9_-]+:\d+)$/;
 /** The board, and the card chosen on it. From 900 the choice shows beside the board; below, as a preview of its own. */
 const BOARD_ROUTE = /^#\/board(?:\/([a-zA-Z0-9_-]+))?$/;
 const onBoard = () => BOARD_ROUTE.test(location.hash);
@@ -696,6 +698,7 @@ async function readDetail() {
       if (missing || !data?.session || (expect && data.session.piSessionId !== expect.piSessionId)) state.detail = { id, missing: true };
       else { applyDetail(id, data, preview); rebindEdit(); }
       render(false);
+      openLinkedDrawing(id);
     } while (detailAgain);
   } finally { detailLoading = false; }
 }
@@ -781,7 +784,7 @@ function applyDetail(id, data, preview = false) {
   // Leaving the screen drops the transcript, so only a restarted session can differ here.
   if (!state.chat || state.chat.piSessionId !== piSessionId) {
     if (state.edit && state.edit.key !== draftKey(data.session)) leaveEdit();
-    state.chat = { id, piSessionId, kept: new Set(), starts: new Set(), adopted: new Map(), openNotes: new Set(), openGroups: new Set(), openCalls: new Set(), calls: new Map(), blocks: new Map(), tiles: new Map(), opening: true, ...newTranscript() };
+    state.chat = { id, piSessionId, kept: new Set(), starts: new Set(), adopted: new Map(), openNotes: new Set(), openGroups: new Set(), openCalls: new Set(), calls: new Map(), blocks: new Map(), tiles: new Map(), heights: new Map(), opening: true, ...newTranscript() };
     state.sent = [];
   }
   noteReturned(data.session, data.interaction);
@@ -2714,35 +2717,31 @@ function shortPath(path) {
   return parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : path;
 }
 
-/** How long a patch waits for the list of the other changed files. */
-const LIST_WAIT_MS = 400;
-/** Only the exact artifact can receive a result. A deferred pane can keep a completed patch, never a pending read. */
-async function reviewDiff(id, token, output, row) {
-  const loading = h("p", { role: "status" }, "Reading changes…");
-  output.hubComplete = false;
-  row.querySelector(".other-files")?.remove();
-  output.replaceChildren(loading);
-  // Read together with the rest of the change, whose key then comes with the patch and moves nothing.
+/**
+ * The file a handoff names, in a window of its own: the page behind it keeps its place and its size. It stays on the
+ * file it was opened for, also when the request behind it is replaced.
+ */
+async function openFile(id, proof, artifact) {
+  const body = h("section", { class: "patch file-body", tabIndex: 0, "aria-label": proof.document ? "File" : "File changes" }, h("p", { role: "status" }, "Reading…"));
+  const foot = h("div", { class: "sheet-foot" }, closeButton());
+  const isOpen = openSheet("File", () => h("div", { class: "sheet file-sheet" },
+    h("div", {}, h("h2", {}, artifact.split("/").pop()), h("div", { class: "file-place" }, h("span", { class: "path muted", title: artifact }, artifact), copyKey(artifact, artifact))), body, foot));
+  // The keyboard scrolls the file at once.
+  body.focus({ preventScroll: true });
   const list = post(`/api/sessions/${encodeURIComponent(id)}/changes`, {});
-  const { kind, data } = await post(`/api/sessions/${encodeURIComponent(id)}/diff`, { token });
-  const early = await Promise.race([list, new Promise((resolve) => setTimeout(resolve, LIST_WAIT_MS))]);
-  if (!loading.isConnected) return;
-  if (kind !== "accepted" || typeof data.patch !== "string") {
-    output.replaceChildren(h("p", { class: "notice", role: "alert" }, data.error ?? "Changes unavailable. Try again."));
+  const { kind, data } = await post(`/api/sessions/${encodeURIComponent(id)}/diff`, { token: proof.token });
+  if (!isOpen()) return;
+  if (kind !== "accepted" || typeof (data.patch ?? data.text) !== "string") {
+    body.replaceChildren(h("p", { class: "notice", role: "alert" }, data.error ?? "File unavailable. Try again."));
     return;
   }
-  output.hubComplete = true;
-  output.replaceChildren(h("p", { role: "status" }, "Current working tree vs HEAD"),
-    data.patch ? h("pre", {}, data.patch.split(/^@@ /mu, 1)[0]) : h("p", {}, "No changes."), ...hunkNodes(data.patch));
+  if (data.text === undefined) body.replaceChildren(h("p", { role: "status" }, "Current working tree vs HEAD"), ...(data.patch ? hunkNodes(data.patch) : [h("p", {}, "No changes.")]));
+  else body.replaceChildren(h("p", { role: "status" }, data.added ? "New file, not committed yet" : "No changes since the last commit"),
+    !data.text ? h("p", {}, "Empty file") : proof.document ? h("div", { class: "preview-copy md" }, renderMarkdown(data.text, inert)) : h("pre", {}, data.text));
   // The evidence names one file. The rest of the change is a key away, once the list says there is more.
-  const shown = output.lastChild;
-  const { kind: listed, data: changes } = early ?? await list;
-  const others = listed === "accepted" && otherChanges(changes.repos, data.patch);
-  if (!others || !shown.isConnected) return;
-  const key = () => h("button", { class: "link-btn other-files", type: "button", onclick: () => void openChanges(id) }, `${others} other ${others === 1 ? "file" : "files"} changed ›`);
-  // A list that took longer shows only under the diff.
-  if (early) row.append(key());
-  output.append(key());
+  const { kind: listed, data: changes } = await list;
+  const others = listed === "accepted" && otherChanges(changes.repos, data.path ?? patchPath(data.patch));
+  if (others && isOpen()) foot.prepend(h("button", { class: "link-btn other-files", type: "button", onclick: () => void openChanges(id) }, `${others} other ${others === 1 ? "file" : "files"} changed ›`));
 }
 
 /** A patch's hunks, each folding under the lines it covers. */
@@ -2758,42 +2757,37 @@ function artifactPart(session) {
   // Chat can briefly retain its last detail after the row disappears from the fleet.
   const proof = session.evidence && !spentRequest(session) && openRow()?.evidence?.token === session.evidence.token ? session.evidence : undefined;
   return ["artifact", [artifact, proof?.token], artifact && (() => {
-    const { row, button, output } = evidence(session.id, artifact, proof);
-    return h("div", { class: "artifact" }, row, button, output);
+    return h("div", { class: "artifact" }, ...evidence(session.id, artifact, proof));
   })];
 }
 
 function evidence(id, artifact, proof) {
   const face = h("span", { class: "path", title: artifact }, proof?.kind === "file" ? shortPath(artifact) : artifact);
   const row = h("div", { class: "ev" }, h("span", { class: "label" }, "Evidence"), h("span", { class: "ev-value" }, face, copyKey(artifact, artifact)));
-  return proof ? { row, ...evidenceKey(id, proof, row, "btn primary", proof.action) } : { row };
+  return [row, proof && evidenceKey(id, proof, artifact, "btn primary")];
 }
 
-/** The key that inspects a handoff's evidence, bound to its token, and where a patch shows. */
-function evidenceKey(id, proof, row, look, label) {
+/** The key that inspects a handoff's evidence, bound to its token. */
+function evidenceKey(id, proof, artifact, look) {
   const site = proof.kind === "site";
-  const output = site ? undefined : h("section", { class: "patch", "aria-label": "File changes" });
   const button = h("button", { class: `${look} evidence-key`, type: "button", "data-token": proof.token,
-    title: site ? "Open site in a new tab (V)" : "Review diff (V)", onclick: () => {
+    title: site ? "Open site in a new tab (V)" : `${proof.action} (V)`, onclick: () => {
       if (!button.isConnected) return;
       const passive = paneRequest();
       if (passive?.evidence?.token === proof.token) holdPane(passive);
       if (site) window.open(`/api/sessions/${encodeURIComponent(id)}/site?token=${encodeURIComponent(proof.token)}`, "_blank", "noopener,noreferrer");
-      else void reviewDiff(id, proof.token, output, row);
-    } }, label);
-  return { button, output };
+      else void openFile(id, proof, artifact);
+    } }, proof.action);
+  return button;
 }
 
-/** A preview's evidence: a link that names what it opens, never a raw address; the patch opens under it. */
+/** A preview's evidence: a link that names what it opens, never a raw address. */
 function evidenceFact(session, proof) {
   const artifact = session.attention.artifact;
   if (!proof) return h("div", {}, cardField("Evidence", h("span", { class: "ev-line" }, h("span", { class: "path" }, artifact), copyKey(artifact, artifact))));
   const line = h("span", { class: "ev-line" });
-  const { button, output } = evidenceKey(session.id, proof, line, "link-btn", proof.action);
-  line.append(button, ...(proof.kind === "file" ? [h("span", { class: "path muted", title: artifact }, shortPath(artifact)), copyKey(artifact, artifact)].filter(Boolean) : []));
-  const el = h("div", {}, cardField("Evidence", line), output);
-  el.hubOutput = output;
-  return el;
+  line.append(evidenceKey(session.id, proof, artifact, "link-btn"), ...(proof.kind === "file" ? [h("span", { class: "path muted", title: artifact }, shortPath(artifact)), copyKey(artifact, artifact)].filter(Boolean) : []));
+  return h("div", {}, cardField("Evidence", line));
 }
 
 /**
@@ -3738,6 +3732,107 @@ function callRow(chat, { key, tool: line }, live) {
   drawCall(row);
 }
 
+// ---- drawings: what `show_widget` made, each in a frame that can reach neither this page nor Hub ----
+
+const DRAWING_READ_MS = 10_000;
+/** A drawing's height before it says its own. */
+const DRAWING_HEIGHT = 200;
+const DRAWING_FAULTS = { changed: "The conversation changed", gone: "It is not in this conversation now", stopped: "Session is not running", late: "No answer in time", failed: "Pi did not answer" };
+
+// The markup can forge these messages: they only size its own box or say it failed.
+window.addEventListener("message", ({ source, data }) => {
+  const frame = data?.drawing && [...document.querySelectorAll(".drawing-frame")].find((each) => each.contentWindow === source);
+  frame?.hubHeard(data);
+});
+// A press inside a frame focuses it without a `focusin`: the pane beside the list stays on what is being used.
+window.addEventListener("blur", () => { const el = document.activeElement; if (el?.matches(".drawing-frame")) el.closest(".preview-body")?.hubHold(); });
+const drawingWatch = new IntersectionObserver((entries) => {
+  for (const { isIntersecting, target: view } of entries) if (isIntersecting) { drawingWatch.unobserve(view); view.hubLoad(); }
+}, { rootMargin: "600px 0px" });
+
+/** Where the open conversation's drawings are read: its session and branch as they are now. */
+const chatDrawings = () => ({ session: state.detail?.data?.session, branch: state.chat?.branchId });
+/** The box of one drawing, empty until `hubLoad()`, which reads it from `from()`. `change` runs each change of its height; `heights` keeps the last one by call. */
+function drawingView(call, title, from, heights, change) {
+  const view = h("div", { class: "drawing-view" });
+  const size = (height) => { view.style.height = height ? `${height}px` : ""; };
+  let wait;
+  const fail = (reason) => {
+    clearTimeout(wait);
+    view.classList.remove("loading");
+    change(view, () => {
+      size();
+      view.replaceChildren(h("p", { class: "call-note", role: "status" }, `Could not load this drawing · ${DRAWING_FAULTS[reason] ?? DRAWING_FAULTS.failed}`,
+        h("button", { class: "link-btn", type: "button", onclick: () => view.hubLoad() }, "Retry")));
+    });
+  };
+  view.hubLoad = () => {
+    const { session, branch } = from();
+    if (!session || branch === undefined) { fail(session?.canInteract ? "failed" : "stopped"); return; }
+    // The address is there before the frame is: a second load in one frame would be a step for Back.
+    const frame = h("iframe", { class: "drawing-frame", title, sandbox: "allow-scripts", referrerPolicy: "no-referrer", src: `/api/sessions/${session.id}/widget?${new URLSearchParams({ ...target(session), branch, call })}` });
+    frame.hubHeard = ({ drawing, height, reason }) => {
+      if (drawing === "failed") { fail(reason); return; }
+      if (drawing !== "height" || !Number.isFinite(height)) return;
+      clearTimeout(wait);
+      view.classList.remove("loading");
+      const next = Math.min(Math.max(Math.ceil(height), 48), 20_000);
+      if (heights.get(call) === next && view.style.height) return;
+      heights.set(call, next);
+      change(view, () => size(next));
+    };
+    clearTimeout(wait);
+    wait = setTimeout(() => { if (frame.isConnected) fail("late"); }, DRAWING_READ_MS);
+    view.classList.add("loading");
+    size(heights.get(call) ?? DRAWING_HEIGHT);
+    view.replaceChildren(frame);
+  };
+  return view;
+}
+
+/** A drawing on a page. A theme change draws it again: its colours are in its document. */
+function drawingPart(key, call, title = "Drawing", from, heights, change) {
+  return [`d:${key}`, [title, shownLook], () => {
+    const view = drawingView(call, title, from, heights, change);
+    view.style.height = `${heights.get(call) ?? DRAWING_HEIGHT}px`;
+    drawingWatch.observe(view);
+    return h("figure", { class: "drawing" }, h("figcaption", {}, h("span", { class: "drawing-title", title }, title),
+      h("button", { class: "icon-btn", type: "button", "aria-label": `Full screen: ${title}`, title: "Full screen", onclick: () => openDrawing(call, title, from) }, icon("full"))), view);
+  }];
+}
+const drawingParts = (chat, parts) => parts.flatMap((part) => part.note ? [] : part.lines.filter((line) => line.tool?.widget).map(({ key, tool }) => drawingPart(key, tool.call, tool.detail, chatDrawings, chat.heights,
+  (el, change) => { if (el.isConnected && state.chat === chat) keepPlace(el.previousElementSibling, change, false); else change(); })));
+
+function openDrawing(call, title, from) {
+  const view = drawingView(call, title, from, new Map(), (_, change) => change());
+  const isOpen = openSheet("Drawing", () => h("div", { class: "sheet drawing-sheet" }, h("div", { class: "drawing-head" }, h("h2", {}, title),
+    h("button", { class: "icon-btn", type: "button", "aria-label": "Close", onclick: () => leaveSheet() }, icon("close"))), h("div", { class: "drawing-room" }, view)));
+  view.hubLoad();
+  // However the sheet closes, its drawing stops. The close of a sheet before it can arrive late.
+  const stop = () => {
+    if (isOpen()) return;
+    settings.removeEventListener("close", stop);
+    view.replaceChildren();
+  };
+  settings.addEventListener("close", stop);
+}
+
+/** The drawing a link names, until its conversation is read or the reader goes elsewhere. */
+let linkedDrawing;
+/** Turn a drawing's link into its session's address. The link itself never stays in history. */
+function takeDrawing() {
+  const [, id, call] = DRAWING_ROUTE.exec(location.hash) ?? [];
+  linkedDrawing = id && { id, call };
+  if (id) history.replaceState(history.state, "", `#/s/${id}`);
+}
+function openLinkedDrawing(id) {
+  if (linkedDrawing?.id !== id || !state.detail?.data) return;
+  const { call } = linkedDrawing;
+  linkedDrawing = undefined;
+  const line = state.chat?.items.flatMap((item) => item.tools ?? []).find((tool) => tool.call === call);
+  openDrawing(call, line?.detail ?? "Drawing", chatDrawings);
+}
+
 const CALL_SIGNS = { done: () => nerd.ready, failed: () => nerd.error };
 function drawCall(row) {
   const { chat, key, line, live, read } = row.hubCall;
@@ -4393,13 +4488,14 @@ function renderDetail() {
       if (time) turns.push([`s:${name}`, time, () => h("time", { class: "stamp" }, time)]);
       turns.push([`f:${name}`, "worked", () => foldLine("worked")]);
       lines.push({ part: `f:${name}`, name, items, open, face: runSummary(run, before, shown[last + 1], partial) });
-      if (!open) { for (const id of items) folds.set(id, `f:${name}`); continue; }
+      if (!open) { for (const id of items) folds.set(id, `f:${name}`); turns.push(...drawingParts(chat, parts)); continue; }
     } else {
       first = Math.max(0, parts.findIndex((part) => chat.starts.has(part.key)));
       if (first) {
         startKey = partial;
         turns.push([`m:${parts[first].key}`, partsSummary(parts.slice(0, first), partial), () => h("button", { class: "more-lines", type: "button", onclick: () => { chat.starts.delete(parts[first].key); render(false); } }, partsSummary(parts.slice(0, first), partial))]);
         for (const part of parts.slice(0, first)) if (part.note) folds.set(part.note.id, `m:${parts[first].key}`);
+        turns.push(...drawingParts(chat, parts.slice(0, first)));
       }
     }
     let minute;
@@ -4412,6 +4508,7 @@ function renderDetail() {
         lineLive = live && part === parts.at(-1);
         turns.push([`g:${name}`, "calls", () => foldLine("calls")]);
         if (open) turns.push([`k:${name}`, "calls", () => h("ul", { class: "tool-run" })]);
+        turns.push(...drawingParts(chat, [part]));
         lines.push({ part: `g:${name}`, name, open, face: !lineLive ? groupSummary(part) : part.lines.length > 1 || part.lines[0].tool?.failed ? groupSummary({ ...part, at: undefined }) : [], now: lineLive ? now : undefined, live: lineLive, calls: part.lines, running: live,
           all: calls.length > 1 && (calls.some((line) => chat.openCalls.has(line.key)) ? "close" : "open") });
         continue;
@@ -7655,11 +7752,10 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const goal = session.subtitle ?? card?.goal;
   const outcome = !copy && resting && !working ? card?.lastOutcome : undefined;
   const headline = asking || ordinary ? undefined : copy?.title ?? copy?.text ?? outcome;
-  const patch = deferred && body.hubHandoff && (body.hubParts?.get("evidence")?.el.hubOutput ?? body.hubParts?.get("held-patch")?.el);
   // A failed poll must not collapse the page under the reader. The body belongs to this exact
   // session, bridge and request. Keep only its displayed text, never stale interaction controls.
   const lost = data?.unavailable && session.canInteract;
-  const words = lost ? body.hubWords ?? {} : (({ lastPrompt, lastPromptAt, lastMessage, lastMessageAt, writing, turn, previousMessage }) => ({ lastPrompt, lastPromptAt, lastMessage, lastMessageAt, writing, turn, previousMessage }))(interaction ?? {});
+  const words = lost ? body.hubWords ?? {} : (({ lastPrompt, lastPromptAt, lastMessage, lastMessageAt, writing, turn, previousMessage, drawings }) => ({ lastPrompt, lastPromptAt, lastMessage, lastMessageAt, writing, turn, previousMessage, drawings }))(interaction ?? {});
   body.hubWords = words;
   const message = words.lastMessage;
   const previous = message ? undefined : words.previousMessage;
@@ -7669,7 +7765,11 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const beside = [session.title, goal, card?.doing, headline ?? outcome, copy?.text, copy?.recommendation, ...(interaction?.pending ?? []).flatMap((request) => request.questions.map((item) => item.ask))];
   const showPrompt = prompt && !repeatsText(prompt, beside);
   // What is unfolded lives with this body: another request or conversation starts closed.
-  const memo = body.hubMemo ??= { folds: new Set() };
+  const memo = body.hubMemo ??= { folds: new Set(), heights: new Map() };
+  body.hubHold = hold;
+  body.hubDrawings = { session: data?.session, branch: words.drawings?.branchId };
+  const drawings = (words.drawings?.calls ?? []).map(({ call, title }) => drawingPart(call, call, title, () => body.hubDrawings, memo.heights,
+    (el, change) => { const back = el.isConnected && previewPlace(body, root.hubParts.get("head").el); change(); if (back) back(); }));
   // Never kept through a failed read: a message that no longer waits must not stay.
   const waiting = waitingField(session, interaction?.queued, memo, [...beside, prompt, message]);
   // Nothing was said yet: the page says where the session will work, and there is nothing to read or to mark read.
@@ -7714,7 +7814,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ["goal", goal, goal && (() => cardField("Goal", h("span", { class: "preview-goal" }, goal)))],
     ["before", true, previous && (() => cardField("Agent", h("div", { class: "agent-said" })))],
     ...(outcomeBefore ? [outcomePart] : []),
-    you,
+    you, ...drawings,
     ["agent", true, message && (() => cardField("Agent", h("div", { class: "agent-said" })))],
     ...(outcomeBefore ? [] : [outcomePart]),
     ["now", true, nowLines.length > 0 && (() => cardField("Now"))],
@@ -7734,9 +7834,9 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
       h("span", { class: "one-line" }, h("strong", {}, `${childLabel(child)} ${CHILD_ASKS[child.attention]}`), child.asks && `: ${child.asks}`), h("span", { class: "child-open" }, "Open", icon("right")))))))];
   const leads = question || copy || fault;
   const leftPart = ["remaining", JSON.stringify(card?.remaining), card?.remaining && (() => remainingField(card.remaining))];
-  const facts = [leftPart, ...(ordinary ? timeline() : question ? [runFact, waiting.part] : session.status === "error" ? [runFact] : copy ? [
-    goalFact, you, runFact, waiting.part,
-  ] : [...(headline ? [goalFact] : []), ...work(), you, runFact, waiting.part])].filter(([, , build]) => build);
+  const facts = [leftPart, ...(ordinary ? timeline() : question ? [...drawings, runFact, waiting.part] : session.status === "error" ? [...drawings, runFact] : copy ? [
+    goalFact, you, ...drawings, runFact, waiting.part,
+  ] : [...(headline ? [goalFact] : []), ...work(), you, ...drawings, runFact, waiting.part])].filter(([, , build]) => build);
 
   // Folds: their keys on one line, what they hold under it. A fold and its key keep their nodes while their contents refresh.
   const folded = showMessage && (question || copy);
@@ -7784,7 +7884,6 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ["recommendation", copy?.recommendation ?? "", copy?.recommendation && (() => h("p", { class: "pre preview-copy preview-next" }, h("span", { class: "label" }, "Recommends"), ": ", h("span", {}, copy.recommendation)))],
     ["resume", blocked, session.status === "error" && !question && !reloading(session) && (() => h("div", {}, resumeKey(session, blocked, "btn")))],
     ["said", true, !ordinary && showMessage && !folded && session.status !== "error" && (() => h("div", {}, session.turnEnd && h("p", { class: "said-meta" }, `Last message before it ${turnFailed(session) ? "failed" : "stopped"}`), saidSection(memo)))],
-    ["held-patch", true, patch?.hubComplete && (() => patch)],
     ["request", request?.tone, request?.parts.length > 0 && (() => h("section", { class: `block ${request?.tone ?? "request"}` }))],
     ["asked", true, question && showPrompt && (() => h("div", { class: "preview-asked" }))],
     ...(leads ? [asksPart] : []),
@@ -7983,6 +8082,7 @@ function onRoute(seed) {
   if (leaveQueue) { if (location.hash === leaveQueue) keepIntent(false); leaveQueue = undefined; }
   // A notification tap becomes the list plus a one-time intent; any other route lets a waiting intent go.
   const alerted = takeAlert();
+  takeDrawing();
   routed = location.hash;
   if (!alerted) alertIntent = undefined;
   state.alertNote = undefined;
@@ -8276,7 +8376,7 @@ function helpSheet() {
       [["n"], "New session"],
       [["p"], "Reply"],
       [[">"], "Next skill"],
-      [["V"], "Review diff or open site"],
+      [["V"], "Review diff, or open a file or site"],
       [["i"], "Session summary"],
       [["a"], "Mark read"],
       [["A"], "Archive"],
@@ -9260,6 +9360,8 @@ function syncLook(look = "none") {
     if (preview?.saved) { preview.saved = look; endPreview(); }
     syncThemeColor();
     themeMoved?.();
+    // Drawings hold the colours they were served with.
+    render(false);
   };
   // The server refuses a sheet that is no longer current; the next snapshot or keep-alive asks again.
   link.onerror = () => {
