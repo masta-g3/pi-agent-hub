@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { configPath, dashboardFlag, effectiveStallMinutes, effectiveDashboardShortcuts, effectiveDashboardThemePreference, effectiveMcpCatalogPath, effectiveSessionPrelude, effectiveSkillPoolDirs, effectiveWorktreeDefault, setDashboardFlag, setDashboardThemePreference, setSessionPrelude, setSkillPoolDirs, setWorktreeDefault, unsetSessionPrelude, unsetWorktreeDefault } from "../src/core/config.js";
+import { configPath, dashboardFlag, effectiveStallMinutes, effectiveDashboardShortcuts, effectiveDashboardThemePreference, effectiveMcpCatalogPath, effectiveSessionPrelude, effectiveSkillPoolDirs, effectiveWorktreeDefault, setDashboardFlag, setDashboardFlags, setDashboardThemePreference, setSessionPrelude, setSkillPoolDirs, setWorktreeDefault, unsetSessionPrelude, unsetWorktreeDefault } from "../src/core/config.js";
 import { loadMcpCatalog } from "../src/mcp/config.js";
 import { listSkillPool } from "../src/skills/catalog.js";
 
@@ -26,6 +26,19 @@ test("config defaults to the built-in skill pool and MCP catalog", async () => {
   assert.deepEqual(await effectiveDashboardThemePreference(env), { syncPi: true });
   assert.deepEqual(await effectiveDashboardShortcuts(env), []);
   assert.equal(await dashboardFlag("attentionBell", env), false);
+});
+
+test("the web's project colors default to on and its model icons to off; both save beside a theme and are validated", async () => {
+  const env = { PI_AGENT_HUB_DIR: await mkdtemp(join(tmpdir(), "pi-agent-hub-web-marks-config-")) };
+  const flags = async () => [await dashboardFlag("webProjectColors", env), await dashboardFlag("webModelIcons", env)];
+  assert.deepEqual(await flags(), [true, false]);
+  await setDashboardFlags({ webProjectColors: false }, env);
+  assert.deepEqual(await flags(), [false, false]);
+  await setDashboardThemePreference({ syncPi: false, theme: "nord" }, env, { webProjectColors: true, webModelIcons: true });
+  assert.deepEqual(await flags(), [true, true]);
+  assert.deepEqual(await effectiveDashboardThemePreference(env), { syncPi: false, theme: "nord" });
+  await writeFile(configPath(env), JSON.stringify({ version: 1, dashboard: { webProjectColors: 1 } }));
+  await assert.rejects(dashboardFlag("webProjectColors", env), /Invalid dashboard.webProjectColors/u);
 });
 
 test("terminal links for handoff sites are opt-in", async () => {

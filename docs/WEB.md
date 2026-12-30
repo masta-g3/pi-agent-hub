@@ -15,7 +15,7 @@ Sessions that were already open when you updated Hub need `/reload` in Pi before
 The **Inbox** lists sessions in the dashboard's order: **For you**, **Health**, **New**, **Working**, **Resting**, then **Backlog** and **Archived**. See [Status](FEATURES.md#status-vocabulary) for what each holds. Backlog and Archived show the 20 newest.
 
 - A request starts with **Asks**, **Blocked**, or **Ready**, then its headline.
-- Other rows show the project in bold, the title, and what the agent does.
+- Other rows show the session's title in bold under a quieter project name, then what the agent does.
 - A green dot means the agent works. An envelope means it finished a turn you have not read.
 - `▸` unfolds a session's subagents.
 
@@ -229,6 +229,11 @@ Use `Ctrl` in place of `⌘` off Apple devices.
 The page uses the theme of your dashboard. Choose another with **Theme…** (`t`). The choice shows on this page first; **Use theme** saves it for the dashboard and every device. With **Same theme in Pi and all sessions** checked, Pi changes too.
 
 Pi's built-in `dark` and `light` themes, and themes that would be hard to read, use the page's own colors.
+
+Two switches in the same sheet change the lists on every device:
+
+- **Project colors** (on) gives each project a small colored tile with its initials. Tiles show once you have two or more projects, and a project keeps its color.
+- **Model icons** (off) marks each session with the maker of its model.
 
 ## Start from the dashboard
 

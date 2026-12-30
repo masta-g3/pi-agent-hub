@@ -27,14 +27,16 @@ export interface SessionsConfig {
     followDefault?: boolean;
     siteLinks?: boolean;
     webAutostart?: boolean;
+    webModelIcons?: boolean;
+    webProjectColors?: boolean;
     /** Minutes an orchestrated ticket may stay in one step before its row reads as stalled, by step short. */
     stallMinutes?: Record<string, number>;
   };
 }
 
-/** Dashboard on/off settings; each is off unless the config sets it. */
-const DASHBOARD_FLAGS = ["attentionBell", "attentionNotify", "followDefault", "siteLinks", "webAutostart"] as const;
-export type DashboardFlag = typeof DASHBOARD_FLAGS[number];
+/** Dashboard on/off settings, each with its value when the config does not set it. */
+const DASHBOARD_FLAGS = { attentionBell: false, attentionNotify: false, followDefault: false, siteLinks: false, webAutostart: false, webModelIcons: false, webProjectColors: true };
+export type DashboardFlag = keyof typeof DASHBOARD_FLAGS;
 
 export interface DashboardThemePreference {
   syncPi: boolean;
@@ -88,11 +90,15 @@ export async function effectiveDashboardShortcuts(env: NodeJS.ProcessEnv = proce
 }
 
 export async function dashboardFlag(key: DashboardFlag, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
-  return (await loadSessionsConfig(env)).dashboard?.[key] ?? false;
+  return (await loadSessionsConfig(env)).dashboard?.[key] ?? DASHBOARD_FLAGS[key];
 }
 
 export async function setDashboardFlag(key: DashboardFlag, enabled: boolean, env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  await updateSessionsConfig((config) => ({ ...config, dashboard: { ...config.dashboard, [key]: enabled } }), env);
+  await setDashboardFlags({ [key]: enabled }, env);
+}
+
+export async function setDashboardFlags(flags: Partial<Record<DashboardFlag, boolean>>, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  await updateSessionsConfig((config) => ({ ...config, dashboard: { ...config.dashboard, ...flags } }), env);
 }
 
 /** The default stall limits with the configured overrides applied. */
@@ -135,11 +141,12 @@ export async function unsetWorktreeDefault(env: NodeJS.ProcessEnv = process.env)
   await updateSessionsConfig((config) => withoutSessionProperty(config, "worktreeDefault"), env);
 }
 
-export async function setDashboardThemePreference(preference: DashboardThemePreference, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+/** `flags` are saved in the same write. */
+export async function setDashboardThemePreference(preference: DashboardThemePreference, env: NodeJS.ProcessEnv = process.env, flags: Partial<Record<DashboardFlag, boolean>> = {}): Promise<void> {
   const theme = preference.theme?.trim();
   if (!preference.syncPi && !theme) throw new Error("dashboard theme cannot be blank");
   await updateSessionsConfig((config) => {
-    const dashboard = { ...config.dashboard } as NonNullable<SessionsConfig["dashboard"]> & { themeSessionId?: unknown };
+    const dashboard = { ...config.dashboard, ...flags } as NonNullable<SessionsConfig["dashboard"]> & { themeSessionId?: unknown };
     delete dashboard.themeSessionId;
     dashboard.themeSync = preference.syncPi;
     if (preference.syncPi) delete dashboard.theme;
@@ -171,7 +178,7 @@ function validateConfig(config: SessionsConfig): void {
   if (config.dashboard !== undefined && !isObject(config.dashboard)) throw new Error("Invalid dashboard config in pi-agent-hub config");
   if (config.dashboard?.themeSync !== undefined && typeof config.dashboard.themeSync !== "boolean") throw new Error("Invalid dashboard.themeSync in pi-agent-hub config");
   if (config.dashboard?.theme !== undefined && typeof config.dashboard.theme !== "string") throw new Error("Invalid dashboard.theme in pi-agent-hub config");
-  for (const key of DASHBOARD_FLAGS) {
+  for (const key of Object.keys(DASHBOARD_FLAGS) as DashboardFlag[]) {
     if (config.dashboard?.[key] !== undefined && typeof config.dashboard[key] !== "boolean") throw new Error(`Invalid dashboard.${key} in pi-agent-hub config`);
   }
   const stall = config.dashboard?.stallMinutes;

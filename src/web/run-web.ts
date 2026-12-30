@@ -15,6 +15,8 @@ import { CLI_COMMAND } from "../core/names.js";
 import { historicalForkSource, loadRegistry } from "../core/registry.js";
 import { missedRestore } from "../core/session-undo.js";
 import { sameInteractionTarget } from "../core/session-interaction.js";
+import { projectName } from "./inbox.js";
+import { startProjectColors } from "./project-colors.js";
 import { loadRepoHistory, mergeRepoCwds, rankedRepoCwds } from "../core/repo-history.js";
 import { loadSessionFavorites, saveSessionFavorite } from "../core/session-favorites.js";
 import { isWorktreeSession, sessionWorktrees } from "../core/worktree.js";
@@ -59,6 +61,15 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
 
   // Resolved once before the server listens, so the first page already has the theme; a failed read never blocks startup.
   const theme = await startWebTheme({ report: (message) => console.error(`${CLI_COMMAND} web: theme not loaded: ${message}`) });
+  const colors = await startProjectColors({ report: (message) => console.error(`${CLI_COMMAND} web: project colors: ${message}`) });
+  /** Every project shown has a color while the switch is on; the write is rare and never fails. */
+  const colorProjects = async (): Promise<boolean> => {
+    if (!theme.marks().projectColors) return false;
+    const rows = controller.snapshot().sessions.filter((session) => session.kind !== "subagent");
+    const names = (of: typeof rows) => [...new Set(of.map(projectName))].filter(Boolean);
+    return colors.observe({ names: names(rows), current: names(rows.filter((session) => session.bucket !== "archived")) });
+  };
+  await colorProjects();
   let stopped = false;
   let stopLoop: RefreshLoopHandle | undefined;
   const writes = webWrites({ controller, mutate: (action) => mutate(action) });
@@ -90,11 +101,14 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
     newSession: webNewSession({ controller, mutate: (action) => mutate(action), historyCwds }),
     usage: () => controller.snapshot().usage,
     theme: theme.current,
+    marks: theme.marks,
+    projectSlot: colors.slot,
     themes: {
       choices: theme.choices,
       preview: theme.preview,
-      async save(setting, syncPi) {
-        const note = await theme.save(setting, syncPi, controller.snapshot().registry.sessions);
+      async save(change) {
+        const note = await theme.save(change, controller.snapshot().registry.sessions);
+        await colorProjects();
         // Every open page changes now, not at the next refresh.
         web.publish();
         return note;
@@ -108,6 +122,7 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
     // Beside archive pruning: at most hourly, off the refresh path, so a slow probe never delays a tick.
     void sweepState().catch((error: unknown) => console.error(`${CLI_COMMAND} web: state cleanup failed: ${error instanceof Error ? error.message : String(error)}`));
     web.publish();
+    void colorProjects().then((given) => { if (given && !stopped) web.publish(); });
     const refreshed = controller.lastRefresh;
     notifier.observe(controller.snapshot().sessions, refreshed.at, refreshed.failures);
   };

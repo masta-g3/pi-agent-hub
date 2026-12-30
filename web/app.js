@@ -6,7 +6,7 @@ import { editablePrompt, promptHistory, promptLabel, readBack, QUEUED_SENT, QUEU
 import { closeOpenMarks, diffNodes, renderMarkdown } from "/markdown.js";
 import { skillMatches, toSkillCommand } from "/skill-reply.js";
 // The dashboard's glyph tables: the page always draws the Nerd Font set, from its bundled font.
-import { nerd, nerdIcons, webIcons } from "/glyph-sets.js";
+import { nerd, nerdIcons, nerdModelIcons, webIcons } from "/glyph-sets.js";
 import { CAPTION_BYTES_MAX, IMAGE_BYTES_MAX, IMAGE_COUNT_MAX, IMAGE_REPLY_TYPE } from "/image-header.js";
 import { base64, imageFiles, openImage, prepareImage } from "/screenshots.js";
 
@@ -436,9 +436,11 @@ function connect() {
   events.addEventListener("open", () => { openedAt = Date.now(); });
   events.addEventListener("snapshot", (event) => {
     const selected = previewRoute() && rows().find((row) => row.id === previewRoute());
+    const marks = JSON.stringify(state.snapshot?.marks);
     state.snapshot = JSON.parse(event.data);
     state.snapshotAt = state.lastEventAt = Date.now();
     syncLook(state.snapshot.look);
+    if (JSON.stringify(state.snapshot.marks) !== marks) themeMoved?.();
     const wasStale = state.stale;
     state.stale = false;
     dropReplaced();
@@ -1356,6 +1358,15 @@ const wakeable = (id, receipt) => receipt?.wake && rows().find((row) => row.id =
 /** A receipt part's key: the receipt, and whether its Undo or Wake is still live. */
 const receiptKey = (sessionId) => { const receipt = state.receipts.get(sessionId); return JSON.stringify([receipt ?? null, Boolean(receipt?.undo && state.undo?.token === receipt.undo), Boolean(wakeable(sessionId, receipt))]); };
 
+/** A project's colored tile, the same everywhere: its slot from the snapshot, which has none for one project or with the switch off. */
+const tileSlot = (name) => state.snapshot?.projects?.find(([project]) => project === name)?.[1];
+/** The first letters of the name's first two words, else its first two letters. */
+const tileLetters = (name) => { const words = name.split(/[^\p{L}\p{N}]+/u).filter(Boolean); return [...(words.length > 1 ? words.slice(0, 2).map((word) => [...word][0]).join("") : words[0] ?? name)].slice(0, 2).join("").toUpperCase(); };
+const tile = (name) => { const slot = tileSlot(name); return slot !== undefined && h("span", { class: `tile slot-${slot}`, "aria-hidden": "true" }, tileLetters(name)); };
+/** Which AI runs a session, with the switch on. `named` where the tag is not written beside it. */
+const vendorOf = (item) => state.snapshot?.marks?.modelIcons ? item?.vendor : undefined;
+const modelMark = (item, named = true) => vendorOf(item) && h("span", named ? { class: "model-mark", role: "img", "aria-label": `Model ${item.modelTag}`, title: item.modelTag } : { class: "model-mark", "aria-hidden": "true" }, nerdModelIcons[item.vendor]);
+
 const manyGroups = () => new Set(rows().map((row) => row.group)).size > 1;
 
 /**
@@ -1627,10 +1638,10 @@ function cardMain(session, foreign, { fault, hidden, link }) {
     h("div", { class: "head" },
       attention ? h("span", { class: "glyph request", title: KIND_LABELS[attention.kind] }, KIND_GLYPHS[attention.kind])
         : h("span", { class: `glyph${fault ? " fault" : isLive(session) ? " live" : ""}`, title: turnFailed(session) ? LINE_WORDS.failed[0] : STATUS_WORDS[session.status] ?? session.status }, fault ? nerd.error : STATUS_GLYPHS[session.status]),
-      h("span", { class: "project", title: session.group }, session.group || "—"), h("span", { class: "fill" }),
+      tile(session.group), h("span", { class: "project", title: session.group }, session.group || "—"), h("span", { class: "fill" }),
       step && h("span", { class: "step" }, step), rowFacts(session, false, hidden)),
     h("div", { class: "card-title" }, h("span", { class: "title", title: session.title }, session.title), runMark(session, status),
-      session.stepDone && h("span", { class: "done-mark", role: "img", "aria-label": "Step done", title: "Step done" }, nerd.ready), session.unopened && h("span", { class: "new", title: "not opened yet" }, "new")),
+      session.stepDone && h("span", { class: "done-mark", role: "img", "aria-label": "Step done", title: "Step done" }, nerd.ready), session.unopened && h("span", { class: "new", title: "not opened yet" }, "new"), modelMark(session)),
     session.ticketId || session.subtitle ? h("p", { class: "ticket-line one-line" }, [session.ticketId, session.subtitle].filter(Boolean).join(" · ")) : undefined,
     status);
 }
@@ -1669,10 +1680,10 @@ function rowParts(session, board, tier, preview = false) {
     attention && h("div", { class: "status-line outcome" }, lineWord(...LINE_WORDS[`request-${attention.kind}`]), " ",
       h("span", { class: "line-text" }, attention.title || attention.text)),
     h("div", { class: `head${project && attention ? " shared" : ""}` },
-      project ? [h("span", { class: "project", title: project }, project), attention && titleWords] : titleWords,
+      project ? [tile(project), h("span", { class: "project", title: project }, project), attention && titleWords] : titleWords,
       showGroup && h("span", { class: "group" }, session.group), h("span", { class: "fill" }),
-      rowFacts(session, true, hidden, compact)),
-    project && !attention && h("div", { class: "head title-line" }, titleWords),
+      !(project && !attention) && modelMark(session), rowFacts(session, true, hidden, compact)),
+    project && !attention && h("div", { class: "head title-line" }, titleWords, modelMark(session)),
     attention ? attention.kind !== "question" && cue && h("div", { class: "rec one-line" }, cue) : status);
   };
   // The key shows what is visible: a search can reveal children without unfolding the saved fold, and then the key
@@ -1708,7 +1719,7 @@ function rowParts(session, board, tier, preview = false) {
     className: attention?.kind === "ready" ? "row ready" : "row",
     parts: [
       ["disclose", JSON.stringify([session.title, expanded, query]), children.length > 0 && disclose],
-      ["main", JSON.stringify([own, open, preview, board, project, showGroup, underNew, compact, hidden, expanded]), main],
+      ["main", JSON.stringify([own, tileSlot(session.group), vendorOf(session), open, preview, board, project, showGroup, underNew, compact, hidden, expanded]), main],
       ["receipt", JSON.stringify([receipt ?? null, Boolean(receipt?.undo && state.undo?.token === receipt.undo)]), receipt && (() => receiptLine(session.id))],
     ],
     micro: [`micro:${session.id}`, JSON.stringify([shown, more, ended, showEnded]), micro],
@@ -1740,12 +1751,12 @@ function fitRows(root, only) {
   const roomy = (el, width = widths.values().next().value) => el.clientWidth + 0.5 >= Math.min(el.scrollWidth, width);
   // Reads and writes are batched across rows for each step: one layout per step, not one per row.
   // `new` goes last, as the dashboard keeps it past the title's truncation.
-  const drops = ["drop-step", "short-left", "drop-group", "drop-age", "drop-left", "drop-new"];
+  const drops = ["drop-model", "drop-step", "short-left", "drop-group", "drop-age", "drop-left", "drop-new"];
   for (const head of heads) head.classList.remove(...drops);
   let crowded = heads;
   for (const drop of drops) {
     // A project alone on its line is worth more than the step.
-    crowded = crowded.filter((head) => !roomy(lead(head), (drop === "drop-step" || drop === "short-left") && lead(head).matches(".project") ? Infinity : widths.get(kindOf(head))));
+    crowded = crowded.filter((head) => !roomy(lead(head), (drop === "drop-model" || drop === "drop-step" || drop === "short-left") && lead(head).matches(".project") ? Infinity : widths.get(kindOf(head))));
     if (!crowded.length) break;
     for (const head of crowded) head.classList.add(drop);
   }
@@ -4345,12 +4356,12 @@ function renderDetail() {
   // Who started a nested subagent; the main session is the parent of every other.
   const under = parent && detail.data.card.helper.under;
   const head = session && [project, session.title, parent?.title, under?.id, under?.name];
-  const band = ["band", JSON.stringify([state.stale, state.stale ? ageSince(state.snapshotAt) : "", head, roomy.matches, sideOff, pad.matches]), () => h("header", { class: "band chat-band" },
+  const band = ["band", JSON.stringify([state.stale, state.stale ? ageSince(state.snapshotAt) : "", head, project && tileSlot(project), roomy.matches, sideOff, pad.matches]), () => h("header", { class: "band chat-band" },
     // The list's own band hides it; this one brings it back.
     h("div", { class: "band-row" }, backLink(parent), sideOff && sideToggle(),
       // The whole identity opens the card, as a chat's header opens its info.
       session ? h(parent ? "div" : "button", parent ? { class: "band-id" } : { class: "band-id", type: "button", "aria-label": `${[project, session.title].filter(Boolean).join(", ")}, session card`, onclick: () => toggleSummary(detail.id) },
-        project && h("span", { class: "band-project", title: project }, project),
+        project && [tile(project), h("span", { class: "band-project", title: project }, project)],
         h("span", { class: "band-name-row" }, h("span", { class: "band-name", title: session.title }, session.title),
           parent && h("span", { class: "crumb" }, "Subagent of ", under
             ? h("a", { class: "crumb-name", href: `#/s/${parent.id}/a/${under.id}`, title: under.name, onclick: (event) => { event.preventDefault(); swapChild(parent.id, under.id); } }, under.name)
@@ -5447,8 +5458,8 @@ modelPop.addEventListener("keydown", (event) => modelKeys(event));
 function modelPart(session, card, writable) {
   const tag = card?.modelTag;
   const enabled = writable && session.canInteract;
-  return ["model", JSON.stringify([session.id, session.piSessionId, session.instanceId, tag, card?.thinking, enabled]), tag && (() => {
-    const text = [h("span", { class: "ro-tag" }, tag), card.thinking && h("span", { class: "ro-effort" }, ` ${card.thinking}`)];
+  return ["model", JSON.stringify([session.id, session.piSessionId, session.instanceId, tag, card?.thinking, vendorOf(card), enabled]), tag && (() => {
+    const text = [modelMark(card, false), h("span", { class: "ro-tag" }, tag), card.thinking && h("span", { class: "ro-effort" }, ` ${card.thinking}`)];
     return enabled
       ? h("button", { class: "ro-model mono", type: "button", "data-fact": "model", "aria-haspopup": "dialog", "aria-label": `Model ${tag}${card.thinking ? `, thinking ${card.thinking}` : ""}`, onclick: () => openModels(session) }, text)
       : h("span", { class: "ro-model mono", "data-fact": "model" }, text);
@@ -7710,9 +7721,9 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   // Beside the board, the board's own band holds Search, the connection and the way back.
   const alone = root === app;
   sync(root, [
-    ["head", JSON.stringify([passive, session.id, project, session.title, identity, state.stale, roomy.matches, sideOff, pad.matches]), () => h("header", { class: "band preview-band" },
+    ["head", JSON.stringify([passive, session.id, project, tileSlot(project), session.title, identity, state.stale, roomy.matches, sideOff, pad.matches]), () => h("header", { class: "band preview-band" },
       h("div", { class: "band-row" }, alone && !passive && backLink(), alone && sideOff && sideToggle(), h("h1", { class: "preview-id" },
-        project && [h("span", { class: "band-project", title: project }, project), " "],
+        project && [tile(project), h("span", { class: "band-project", title: project }, project), " "],
         h("span", { class: "band-name-row" }, h("span", { class: "band-name", title: session.title }, session.title), identity && [" ", h("span", { class: "preview-identity" }, identity)])),
         h("span", { class: "open-slot" }), alone && searchKey()), alone && staleBanner(),
       h("div", { class: "readout preview-readout" }))],
@@ -9404,7 +9415,10 @@ function endPreview() {
   syncThemeColor();
 }
 
-/** The terminal's theme picker: the same choices and the same saved setting. A choice shows at once; only Use theme saves it. */
+/**
+ * The terminal's theme picker: the same choices and the same saved setting, and the lists' two switches. A theme shows at
+ * once; only Use theme saves. What was not changed here is not sent, so it never undoes another device's choice.
+ */
 async function openTheme() {
   const shell = (...body) => () => h("div", { class: "sheet theme-picker" }, h("h2", {}, THEME), body);
   const read = themeReads += 1;
@@ -9417,6 +9431,8 @@ async function openTheme() {
   const names = data.themes.map((theme) => theme.name);
   let setting = data.setting;
   let touched = false;
+  /** The switches pressed here, by name. One pressed back stays, so its save never sends the theme this picker opened with. */
+  const flipped = {};
   let saving = false;
   const receipt = h("p", { class: "receipt", role: "status" });
   const tell = (text = "", rejected = true) => { receipt.className = `receipt${text && rejected ? " rejected" : ""}`; receipt.textContent = text; };
@@ -9445,6 +9461,12 @@ async function openTheme() {
   const rows = data.themes.map((theme) => row(data.setting === theme.name, theme.name,
     theme.marks ? marks(theme.marks) : h("div", { class: "option-desc" }, "The web keeps its own colours"), () => choose(theme.name)));
   const sync = h("input", { type: "checkbox", checked: data.syncPi, onkeydown: enter, onchange: () => { touched = true; } });
+  const mark = (name, label, desc) => h("label", { class: "option" },
+    h("input", { type: "checkbox", checked: data[name], onkeydown: enter, onchange: ({ target }) => {
+      flipped[name] = target.checked;
+      use.disabled = !known && !touched && !Object.keys(flipped).length;
+      tell();
+    } }), h("span", {}, h("span", { class: "option-label" }, label), desc && h("div", { class: "option-desc" }, desc)));
   const use = h("button", { class: "btn primary", type: "button", onclick: () => void save() }, "Use theme");
   const known = Boolean(automatic.querySelector("input").checked || names.includes(data.setting));
   use.disabled = !known;
@@ -9456,7 +9478,8 @@ async function openTheme() {
     // The choice sent is the one shown until the answer; Cancel still leaves.
     const focus = document.activeElement;
     for (const part of choices) part.inert = true;
-    const result = await post("/api/theme", { theme: setting, syncPi: sync.checked });
+    const themed = touched || !Object.keys(flipped).length;
+    const result = await post("/api/theme", { ...flipped, ...(themed ? { theme: setting, syncPi: sync.checked } : {}) });
     saving = false;
     for (const part of choices) part.inert = false;
     if (result.kind === "accepted") {
@@ -9466,7 +9489,7 @@ async function openTheme() {
         leaveSheet();
       }
       syncLook(look);
-      showStatus(`Theme saved · ${note ?? "on every device"}`);
+      showStatus(`${themed ? "Theme saved" : "Saved"} · ${note ?? "on every device"}`);
       return;
     }
     const text = result.kind === "unknown" ? "Not confirmed · Check the connection, then try again" : `Not saved · ${result.data.error ?? `HTTP ${result.status}`}`;
@@ -9475,15 +9498,17 @@ async function openTheme() {
 
   const choices = [
     h("label", { class: "option" }, sync, h("span", { class: "option-label" }, "Same theme in Pi and all sessions")),
-    h("div", { class: "theme-body", role: "radiogroup", "aria-label": THEME },
-      !known && h("p", { class: "notice" }, `${data.setting} is not installed`), automatic, h("div", { class: "theme-sides" }, light, dark), rows)];
+    h("div", { class: "theme-body" }, h("div", { role: "radiogroup", "aria-label": THEME },
+      !known && h("p", { class: "notice" }, `${data.setting} is not installed`), automatic, h("div", { class: "theme-sides" }, light, dark), rows),
+      h("div", { class: "theme-lists", role: "group", "aria-labelledby": "theme-lists" }, h("p", { class: "label", id: "theme-lists" }, "In the lists, on all devices"),
+        mark("projectColors", "Project colors", "Shown with two or more projects"), mark("modelIcons", "Model icons")))];
   openSheet(THEME, shell(choices,
     h("div", { class: "theme-foot" }, receipt, h("div", { class: "sheet-foot" }, closeButton("Cancel", "link-btn"), use))));
-  const chosen = settings.querySelector(".theme-body input:checked") ?? automatic.querySelector("input");
+  const chosen = settings.querySelector(".theme-body [type=radio]:checked") ?? automatic.querySelector("input");
   chosen.closest(".option").scrollIntoView({ block: "center" });
   chosen.focus({ preventScroll: true });
   // Saved elsewhere: an untouched picker shows the new choice; one in use keeps its own, and Cancel leads to the new theme.
-  themeMoved = () => { if (current() && !touched && !saving) void openTheme(); };
+  themeMoved = () => { if (current() && !touched && !Object.keys(flipped).length && !saving) void openTheme(); };
 }
 
 syncThemeColor();

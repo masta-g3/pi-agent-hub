@@ -245,7 +245,7 @@ test("the picker's choices are the terminal's: every installed theme with its ma
     const first = await source.choices();
     assert.deepEqual(first, {
       themes: [{ name: "dark" }, { name: "light" }, { name: "citrus-dark", marks: themeMarks(webTheme(CITRUS_DARK)!) }, { name: "citrus-light", marks: themeMarks(webTheme(CITRUS_LIGHT)!) }],
-      setting: "citrus-dark", syncPi: true, pair: { lightTheme: "light", darkTheme: "dark" },
+      setting: "citrus-dark", syncPi: true, pair: { lightTheme: "light", darkTheme: "dark" }, projectColors: true, modelIcons: false,
     });
     // Installed later and unreadable on the web: listed at the next opening, without marks.
     await writeFile(join(themes, "flat.json"), JSON.stringify({ ...validTheme("flat", "#778899"), export: { pageBg: "#777777", cardBg: "#777777" } }), "utf8");
@@ -285,7 +285,7 @@ test("a web save is the terminal's save, shows at once, and a refused or failed 
   const source = await startWebTheme({ env, intervalMs: 60_000, appearance: async () => "light" });
   try {
     const light = await installed(agent, "citrus-light"), dark = await installed(agent, "citrus-dark");
-    assert.equal(await source.save("citrus-light/citrus-dark", true, sessions, exec), undefined);
+    assert.equal(await source.save({ setting: "citrus-light/citrus-dark", syncPi: true }, sessions, exec), undefined);
     assert.deepEqual(source.current(), webThemeSheet({ light: light, dark: dark }), "without waiting for the next read");
     assert.equal(JSON.parse(await readFile(join(agent, "settings.json"), "utf8")).theme, "citrus-light/citrus-dark");
     const command = JSON.parse(await readFile(join(hub, "theme-command.json"), "utf8"));
@@ -294,22 +294,48 @@ test("a web save is the terminal's save, shows at once, and a refused or failed 
     assert.equal(tmux.length, 1);
     assert.equal(tmux[0]!.includes("status"), false);
     // Hub alone: Pi keeps its theme and no session is told.
-    await source.save("citrus-dark", false, sessions, exec);
+    await source.save({ setting: "citrus-dark", syncPi: false }, sessions, exec);
     assert.deepEqual(source.current(), webThemeSheet({ fixed: dark }));
     assert.equal(JSON.parse(await readFile(join(agent, "settings.json"), "utf8")).theme, "citrus-light/citrus-dark");
     assert.equal(tmux.length, 1);
     const shown = source.current();
-    await assert.rejects(source.save("missing", true, sessions, exec), /not installed/u);
+    await assert.rejects(source.save({ setting: "missing", syncPi: true }, sessions, exec), /not installed/u);
     // Removed while a picker still lists it.
     await writeFile(join(agent, "themes", "brief.json"), JSON.stringify(validTheme("brief", "#abcdef")), "utf8");
     assert.ok((await source.choices()).themes.some((theme) => theme.name === "brief"));
     await rm(join(agent, "themes", "brief.json"));
     assert.equal(await source.preview("brief"), undefined);
-    await assert.rejects(source.save("brief", true, sessions, exec), /not installed/u);
+    await assert.rejects(source.save({ setting: "brief", syncPi: true }, sessions, exec), /not installed/u);
     await writeFile(join(hub, "config.json"), "{", "utf8");
-    await assert.rejects(source.save("citrus-light", true, sessions, exec), /JSON/u);
+    await assert.rejects(source.save({ setting: "citrus-light", syncPi: true }, sessions, exec), /JSON/u);
     assert.equal(JSON.parse(await readFile(join(agent, "settings.json"), "utf8")).theme, "citrus-light/citrus-dark");
     assert.deepEqual(source.current(), shown);
+  } finally { source.stop(); }
+});
+
+test("switches save alone without touching the theme, Pi or sessions; with a theme a refusal changes neither", async () => {
+  const { env, agent } = await agentWith({ theme: "citrus-dark" });
+  const hub = env.PI_AGENT_HUB_DIR!;
+  const tmux: string[][] = [];
+  const exec = { async exec(_command: string, args: string[]) { tmux.push(args); return { stdout: "", stderr: "" }; } };
+  const sessions = [managedSession("a", { status: "idle" })];
+  const source = await startWebTheme({ env, intervalMs: 60_000, appearance: async () => "light" });
+  try {
+    assert.deepEqual(source.marks(), { projectColors: true, modelIcons: false });
+    const pi = await readFile(join(agent, "settings.json"), "utf8"), shown = source.current();
+    await source.save({ modelIcons: true }, sessions, exec);
+    assert.deepEqual(source.marks(), { projectColors: true, modelIcons: true }, "without waiting for the next read");
+    assert.deepEqual(JSON.parse(await readFile(join(hub, "config.json"), "utf8")).dashboard, { webModelIcons: true });
+    assert.equal(await readFile(join(agent, "settings.json"), "utf8"), pi);
+    await assert.rejects(readFile(join(hub, "theme-command.json")), /ENOENT/u);
+    assert.deepEqual([tmux, source.current()], [[], shown]);
+    await assert.rejects(source.save({ setting: "missing", syncPi: true, projectColors: false }, sessions, exec), /not installed/u);
+    assert.deepEqual(source.marks(), { projectColors: true, modelIcons: true });
+    await source.save({ setting: "citrus-light", syncPi: false, projectColors: false }, sessions, exec);
+    assert.deepEqual(source.marks(), { projectColors: false, modelIcons: true });
+    assert.deepEqual(source.current(), webThemeSheet({ fixed: await installed(agent, "citrus-light") }));
+    const { projectColors, modelIcons } = await source.choices();
+    assert.deepEqual([projectColors, modelIcons], [false, true]);
   } finally { source.stop(); }
 });
 
@@ -322,7 +348,7 @@ test("a save waits for a theme read already under way, then reads again", async 
     await rm(file);
     execFileSync("mkfifo", [file]);
     await new Promise((done) => setTimeout(done, 60));
-    const saving = source.save("citrus-light", true, []);
+    const saving = source.save({ setting: "citrus-light", syncPi: true }, []);
     // The command to the sessions is the save's last write; the old read is released only after it.
     while (!await readFile(join(env.PI_AGENT_HUB_DIR!, "theme-command.json")).catch(() => undefined)) await new Promise((done) => setTimeout(done, 5));
     await new Promise((done) => setTimeout(done, 60));

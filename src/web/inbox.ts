@@ -20,7 +20,7 @@ import { primaryWorktree } from "../core/worktree.js";
 import { ticketDisplay } from "../core/ticket-display.js";
 import { ageLabel } from "../tui/age.js";
 import { effectiveSessionLifecycle } from "../tui/archive-section.js";
-import { modelTag } from "../tui/model-badge.js";
+import { modelTag, modelVendor, type ModelVendor } from "../tui/model-badge.js";
 import { buildDashboardProjection, isUnopened, orchestratorRun, runnerTicket, type DashboardProjection } from "../tui/render-model.js";
 import { effectiveSnooze, isUnread, runningQuestion, visibleAttention } from "../core/unread.js";
 import { worktreeMarker } from "../core/worktree-lifecycle.js";
@@ -100,8 +100,9 @@ export interface InboxSession {
   boardStepper?: InboxStepper;
   /** Board cards only: the line in place of `line` where they differ. The ticket line already names an orchestrator's goal, so its card keeps the last call. */
   boardLine?: InboxSession["line"];
-  /** The live model's short tag; absent for a stopped session. */
+  /** The live model's short tag and who makes it, for its icon; absent for a stopped session. */
   modelTag?: string;
+  vendor?: InboxVendor;
   /** The first children at any depth in tree order, running first, for the list's micro rows; only a long call's age in them moves with the clock. */
   children?: InboxListChild[];
   /** Children beyond `children`, without the ended ones that fold. */
@@ -143,6 +144,9 @@ export interface InboxSession {
 
 /** What a status line leads with: `rowLead()`'s kind, a request by its kind. */
 export type InboxLineKind = `request-${SessionAttentionKind}` | "error" | "failed" | "interrupted" | "stale" | "compacting" | "waiting" | "doing" | "now" | "last" | "sub" | "said" | "task";
+
+/** The maker of a session's model, by the name of its icon. */
+export type InboxVendor = ModelVendor | "other";
 
 /** The dashboard's stepper, already fitted: a row of toned text parts, each node starting at a `start` part. */
 export interface InboxStepper { kind: "step" | "run"; label: string; parts: StepperPart[] }
@@ -225,6 +229,7 @@ export interface InboxCard {
   helperSplit?: string;
   /** The model's short tag and its thinking level apart, for the readout's model key. */
   modelTag?: string;
+  vendor?: InboxVendor;
   thinking?: string;
   repo?: string;
   branch?: string;
@@ -271,6 +276,9 @@ export function boundedText(value: string | undefined, limit: number): string | 
   const chars = [...text];
   return chars.length > limit ? `${chars.slice(0, limit - 1).join("")}…` : text;
 }
+
+/** A session's project as the page names it. */
+export const projectName = (row: Pick<RuntimeSession, "group">): string => boundedText(row.group, TITLE_CHARS) ?? "";
 
 /** A parent's title as the page shows it: bounded, or its id when it has none. Delete confirms against this form. */
 export function displayTitle(row: Pick<RuntimeSession, "id" | "title">): string {
@@ -726,7 +734,7 @@ function inboxCard(row: RuntimeSession, descendants: readonly RuntimeSession[], 
     subagents: capped(children, CARD_SUBAGENTS, withAncestors(children.filter(running), children)).map((child) => inboxChildRow(child, row, now)),
     ...optional("helperSplit", helperSplit(row.id, descendants), 60),
     ...(row.kind !== "subagent" && row.context?.remaining ? { remaining: row.context.remaining.map((item) => ({ label: plainTerminalText(item.label), ...(item.detail ? { detail: plainTerminalText(item.detail) } : {}) })) } : {}),
-    ...(row.model ? { modelTag: text(modelTag(row.model), 40) } : {}),
+    ...(row.model ? { modelTag: text(modelTag(row.model), 40), vendor: modelVendor(row.model) ?? "other" } : {}),
     ...optional("thinking", row.model?.thinking, CARD_CHARS),
     repo: basename(primaryWorktree(row)?.repoRoot ?? row.cwd),
     ...optional("branch", branch, CARD_CHARS),
@@ -778,7 +786,7 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
     ...(row.piSessionId ? { piSessionId: row.piSessionId } : {}),
     ...(target ? { instanceId: target.instanceId } : {}),
     title: displayTitle(row),
-    group: boundedText(row.group, TITLE_CHARS) ?? "",
+    group: projectName(row),
     status: row.status,
     ...(turnEndOf(row) ? { turnEnd: turnEndOf(row)!.kind } : {}),
     ...endedAs(row),
@@ -817,7 +825,7 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
     ...(snooze ? { snooze: { requestId: snooze.requestId, revision: snooze.revision, until: snooze.until, ...(row.deferred ? { deferred: true as const } : {}) } } : {}),
     ...rowStatus(row, descendants, attention, now, copy, wait, onBoard),
     ...callAgeAs(row, now),
-    ...(row.model && row.status !== "stopped" ? optional("modelTag", modelTag(row.model), 40) : {}),
+    ...(row.model && row.status !== "stopped" ? { ...optional("modelTag", modelTag(row.model), 40), vendor: modelVendor(row.model) ?? "other" } : {}),
     ...(listed.length ? { children: [...shown, ...capped(folded, LIST_CHILDREN, withAncestors(shown, listed))].map((child) => listChild(child, row, now)) } : {}),
     ...(children.length > LIST_CHILDREN ? { moreChildren: children.length - LIST_CHILDREN } : {}),
     ...(folded.length ? { endedFold: { text: foldedWord(folded), count: folded.length, endings: folded.map((child) => ({ id: child.id, at: child.ended!.at })) } } : {}),

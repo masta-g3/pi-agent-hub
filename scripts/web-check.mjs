@@ -64,7 +64,7 @@ const { conversationNotice } = await import(pathToFileURL(join(repo, "dist/src/c
 const { DELIVERY_UNCONFIRMED } = await import(pathToFileURL(join(repo, "dist/src/core/session-interaction.js")).href);
 const { ORCHESTRATION_RUN_ENTRY } = await import(pathToFileURL(join(repo, "dist/test/fixtures/orchestration.js")).href);
 const { applySessionUndo } = await import(pathToFileURL(join(repo, "dist/src/core/session-undo.js")).href);
-const { nerd, nerdIcons, webIcons } = await import(pathToFileURL(join(repo, "dist/src/core/glyph-sets.js")).href);
+const { nerd, nerdIcons, nerdModelIcons, webIcons } = await import(pathToFileURL(join(repo, "dist/src/core/glyph-sets.js")).href);
 const { themeMarks, webTheme, webThemeSheet } = await import(pathToFileURL(join(repo, "dist/src/web/theme.js")).href);
 const { heldMessages } = await import(pathToFileURL(join(repo, "dist/src/extension/held-messages.js")).href);
 const { queuedLabel } = await import(pathToFileURL(join(repo, "dist/src/core/prompt.js")).href);
@@ -93,7 +93,7 @@ function reset(sessions) {
       { provider: "anthropic", id: "claude-sonnet-5", levels: ["off", "low", "medium", "high"] },
       { provider: "openai", id: "gpt-plain", levels: ["off"] },
     ], failEarlier: undefined, oldBridge: false, readDelayMs: 0, openReads: 0, maxOpenReads: 0, toolsSoFar: new Map(), next: 0, undoable: false, forkNote: undefined, actionError: undefined,
-    detailStatus: 0, detailHold: false, detailHeld: [], stateError: undefined, theme: undefined, imageInput: false, images: [], pushFail: undefined, pictures: [], tools: [], drawings: [], drawingError: undefined, holdDrawing: undefined, toolError: undefined, holdTool: undefined, pictureError: undefined, holdPicture: undefined, writing: new Map(), thinking: new Set(),
+    detailStatus: 0, detailHold: false, detailHeld: [], stateError: undefined, theme: undefined, marks: { projectColors: true, modelIcons: false }, slots: new Map([...new Set(sessions.filter((row) => row.kind !== "subagent").map((row) => row.group))].map((name, index) => [name, index % 10])), imageInput: false, images: [], pushFail: undefined, pictures: [], tools: [], drawings: [], drawingError: undefined, holdDrawing: undefined, toolError: undefined, holdTool: undefined, pictureError: undefined, holdPicture: undefined, writing: new Map(), thinking: new Set(),
   };
   rmSync(pushPath, { force: true });
   pushed.length = 0;
@@ -429,18 +429,21 @@ web = createWebServer({
   },
   usage: () => world.usage,
   theme: () => world.theme ?? { css: "", key: "none" },
+  marks: () => world.marks,
+  projectSlot: (name) => world.slots.get(name),
   // The picker over the fixture themes; `world.saved` is the setting both surfaces share.
   themes: {
     async choices() {
-      return { themes: Object.entries(PI_THEMES()).map(([name, source]) => ({ name, ...(source ? { marks: themeMarks(webTheme(source)) } : {}) })), pair: { lightTheme: "pi-light", darkTheme: "pi-dark" }, ...(world.saved ?? { setting: "pi-dark", syncPi: true }) };
+      return { themes: Object.entries(PI_THEMES()).map(([name, source]) => ({ name, ...(source ? { marks: themeMarks(webTheme(source)) } : {}) })), pair: { lightTheme: "pi-light", darkTheme: "pi-dark" }, ...(world.saved ?? { setting: "pi-dark", syncPi: true }), ...world.marks };
     },
     async preview(setting) { world.calls.push(`preview:${setting}`); return piSheet(setting); },
-    async save(setting, syncPi) {
-      world.calls.push(`theme:${setting}:${syncPi}`);
+    async save({ setting, syncPi, ...marks }) {
+      if (setting !== undefined) world.calls.push(`theme:${setting}:${syncPi}`);
+      if (Object.keys(marks).length) world.calls.push(`marks:${JSON.stringify(marks)}`);
       if (world.hold === null) await held();
       failing();
-      world.saved = { setting, syncPi };
-      change(() => { world.theme = piSheet(setting); });
+      if (setting !== undefined) world.saved = { setting, syncPi };
+      change(() => { world.marks = { ...world.marks, ...marks }; if (setting !== undefined) world.theme = piSheet(setting); });
       return world.themeNote;
     },
   },
@@ -553,7 +556,7 @@ check("control room lists outcomes, identities and cues before activity and rest
   assert.deepEqual(world.opens, []);
 });
 
-check("list rows start with their project in bold, in one place, and the title under it in normal weight; archived rows keep their shape", async (page) => {
+check("list rows lead with their title in bold, under a quieter project in one place; archived rows keep their shape", async (page) => {
   reset([session("a", { title: "Same", group: "alpha", status: "running" }), session("b", { title: "Same", group: "beta", status: "running", ...{ lastActivityAt: 5 } }), session("r", { title: "Asker", group: "gamma", status: "waiting", ...attention("ready", "r1", "Plan is ready") }),
     session("old", { title: "Old", group: "alpha", bucket: "archived", bucketChangedAt: 5 })]);
   for (const width of [390, 1180]) {
@@ -563,15 +566,101 @@ check("list rows start with their project in bold, in one place, and the title u
     await page.getByRole("button", { name: /^Archived/u }).click();
     await hubFonts(page);
     assert.deepEqual((await page.locator(".row .project").allTextContents()).sort(), ["alpha", "beta", "gamma"]);
-    const look = await rowOf(page, "Same").first().evaluate((row) => { const [project, title] = [row.querySelector(".project"), row.querySelector(".title")]; const [a, b] = [project, title].map((el) => el.getBoundingClientRect());
-      return { weights: [project, title].map((el) => getComputedStyle(el).fontWeight), ink: getComputedStyle(project).color === getComputedStyle(title).color, under: b.top >= a.bottom - 1, edge: Math.abs(a.left - b.left) < 1, size: getComputedStyle(project).fontSize === getComputedStyle(title).fontSize }; });
-    assert.deepEqual(look, { weights: ["700", "400"], ink: true, under: true, edge: true, size: true }, `${width}`);
+    const look = await rowOf(page, "Same").first().evaluate((row) => { const [project, title] = [row.querySelector(".project"), row.querySelector(".title")]; const [a, b] = [row.querySelector(".tile"), title].map((el) => el.getBoundingClientRect());
+      return { weights: [project, title].map((el) => getComputedStyle(el).fontWeight), colors: [project, title].map((el) => getComputedStyle(el).color), under: b.top >= a.bottom - 1, edge: Math.abs(a.left - b.left) < 1, size: [project, title].map((el) => getComputedStyle(el).fontSize) }; });
+    assert.deepEqual(look, { weights: ["500", "700"], colors: [await resolved(page, "--muted"), await resolved(page, "--ink")], under: true, edge: true, size: ["12.48px", "15px"] }, `${width}`);
     // A request leads with its outcome; its project and title share the line under it.
     const request = await rowOf(page, "Asker").evaluate((row) => [row.querySelector(".outcome"), row.querySelector(".project"), row.querySelector(".title")].map((el) => el.getBoundingClientRect()).map(({ left, right, top, bottom }) => ({ left, right, top, bottom })));
     assert.ok(request[1].top >= request[0].bottom - 1 && request[2].left > request[1].right && Math.abs(request[2].bottom - request[1].bottom) < 3, JSON.stringify(request));
     const old = rowOf(page, "Old");
+    const pair = await rowOf(page, "Asker").evaluate((row) => [row.querySelector(".project"), row.querySelector(".title")].map((el) => { const { color, fontWeight } = getComputedStyle(el); return [color, fontWeight]; }));
+    assert.deepEqual(pair, [[await resolved(page, width === 390 ? "--muted" : "--on-muted"), "400"], [await resolved(page, "--ink"), "600"]], "a request's grey project and bright title");
+    assert.equal(await old.locator(".title").evaluate((el) => getComputedStyle(el).fontWeight), "400");
     assert.deepEqual([await old.locator(".project").count(), await old.locator(".head").count(), await old.locator(".group").textContent()], [0, 1, "alpha"]);
   }
+});
+
+check("project tiles: one color and the same letters in the list, the board and every header; none with one project or with the switch off", async (page) => {
+  const fleet = () => [session("a", { title: "Alpha", group: "pi-agent-hub", status: "running", workflow: WORKFLOW }), session("b", { title: "Beta", group: "records", status: "running" }), session("ask", { title: "Asker", group: "records", status: "waiting", ...attention("question", "r1", "Which?") })];
+  reset(fleet());
+  world.pending.set("ask", [QUESTION]);
+  const tiles = (root) => page.locator(`${root} .tile`).evaluateAll((all) => all.map((el) => [el.textContent, getComputedStyle(el).backgroundColor, el.getAttribute("aria-hidden")]));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page, "/#/s/a");
+  await page.locator(".chat-band .tile").waitFor();
+  const [hub] = await tiles(".chat-band"), rowTile = async (name) => rowOf(page, name).locator(".tile").evaluate((el) => [el.textContent, getComputedStyle(el).backgroundColor, el.getAttribute("aria-hidden")]);
+  assert.equal(hub[0], "PA");
+  assert.deepEqual(await rowTile("Alpha"), hub);
+  const records = await rowTile("Beta");
+  assert.equal(records[0], "RE");
+  assert.notEqual(records[1], hub[1]);
+  assert.deepEqual(await rowTile("Asker"), records);
+  await open(page, "/#/preview/ask");
+  await page.locator(".preview-band .tile").waitFor();
+  assert.deepEqual(await tiles(".preview-band"), [records]);
+  await open(page, "/#/board/a");
+  await page.locator(".board .tile").first().waitFor();
+  assert.deepEqual([(await tiles(".board")).filter(([letters]) => letters === "PA"), await tiles(".board-pane")], [[hub], [hub]]);
+  // Off, then one project: the open page follows both.
+  change(() => { world.marks = { ...world.marks, projectColors: false }; });
+  await assertSoon(async () => assert.equal(await page.locator(".tile").count(), 0));
+  change(() => { world.marks = { ...world.marks, projectColors: true }; });
+  await assertSoon(async () => assert.ok(await page.locator(".tile").count()));
+  change(() => { world.sessions = world.sessions.filter((row) => row.group === "pi-agent-hub"); });
+  await assertSoon(async () => assert.equal(await page.locator(".tile").count(), 0));
+});
+
+check("project tiles: ten colors that differ, away from the state colors, with letters at 4.5:1 in both schemes; a narrow lane keeps the state", async (page) => {
+  for (const scheme of ["light", "dark"]) {
+    reset(Array.from({ length: 10 }, (_, i) => session(`s${i}`, { group: `group ${i}`, status: "running" })));
+    await inScheme(page, scheme, async (view) => {
+      await open(view);
+      await view.locator(".tile").first().waitFor();
+      const read = await view.evaluate(() => { const c = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+        const px = (color) => { c.clearRect(0, 0, 1, 1); c.fillStyle = color; c.fillRect(0, 0, 1, 1); return `rgb(${[...c.getImageData(0, 0, 1, 1).data].slice(0, 3).join(", ")})`; };
+        return [...document.querySelectorAll(".tile")].map((el) => { const style = getComputedStyle(el); return { bg: px(style.backgroundColor), ink: px(style.color), hue: Number(/oklch\([\d.]+ [\d.]+ ([\d.]+)/u.exec(style.backgroundColor)?.[1]) }; }); });
+      assert.equal(new Set(read.map(({ bg }) => bg)).size, 10, scheme);
+      for (const { bg, ink, hue } of read) {
+        assert.ok(contrast(ink, bg) >= 4.5, `${scheme} ${ink} on ${bg}: ${contrast(ink, bg).toFixed(2)}`);
+        // Red, amber and green end at 195 and start again past 350.
+        assert.ok(hue > 195 && hue < 350, `${scheme} hue ${hue}`);
+      }
+    });
+  }
+  reset(BOARD_FLEET().map((row, index) => ({ ...row, group: index % 2 ? "one" : "two" })));
+  await open(page, "/#/board");
+  // The narrowest columns, just before the lanes stack.
+  for (let width = 1500; width > 900; width -= 20) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.waitForTimeout(60);
+    if (await page.evaluate(() => { const lane = document.querySelector(".lanes.columns .lane"); return !lane || lane.clientWidth < 205; })) break;
+  }
+  const lanes = await page.locator(".lanes.columns .lane").evaluateAll((all) => all.filter((lane) => lane.clientWidth < 210).flatMap((lane) => [...lane.querySelectorAll(".row .head")]).map((head) => [head.querySelector(".tile").getClientRects().length, head.firstElementChild.classList.contains("glyph")]));
+  assert.ok(lanes.length, "lanes under 210px");
+  for (const lane of lanes) assert.deepEqual(lane, [0, true]);
+});
+
+check("model icons: off at first; on, each session's maker shows in the list, on its card and in the readout, and goes before anything else in a crowded row", async (page) => {
+  reset([session("c", { title: "Claude one", status: "running", model: { provider: "anthropic", id: "claude-opus-4-5" } }), session("g", { title: "Gpt one", status: "waiting", ...attention("ready", "r1", "Done"), model: { provider: "openai", id: "gpt-5.1" } }), session("n", { title: "No model", status: "running" })]);
+  await page.setViewportSize({ width: 1180, height: 820 });
+  await open(page, "/#/s/c");
+  await page.locator(".readout .ro-model").waitFor();
+  assert.equal(await page.locator(".model-mark").count(), 0);
+  change(() => { world.marks = { ...world.marks, modelIcons: true }; });
+  await rowOf(page, "Claude one").getByRole("img", { name: "Model opus4.5" }).waitFor();
+  assert.equal(await rowOf(page, "Claude one").locator(".model-mark").textContent(), nerdModelIcons.anthropic);
+  assert.equal(await rowOf(page, "Gpt one").locator(".model-mark").textContent(), nerdModelIcons.openai);
+  assert.equal(await rowOf(page, "No model").locator(".model-mark").count(), 0);
+  assert.equal(await page.locator(".readout .ro-model .model-mark").textContent(), nerdModelIcons.anthropic);
+  assert.equal(await page.locator(".readout .ro-model").getAttribute("aria-label"), "Model opus4.5");
+  await open(page, "/#/board");
+  await page.locator(".board .card-title .model-mark").first().waitFor();
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "g" ? { ...row, title: "A title that is far too long for the line it stands on in the list" } : row); });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page);
+  const crowded = await rowOf(page, "A title that is far").locator(".head.shared").evaluate((head) => ({ model: head.classList.contains("drop-model"), age: head.classList.contains("drop-age"), short: head.querySelector(".title").scrollWidth > head.querySelector(".title").clientWidth }));
+  assert.equal(crowded.short, true);
+  assert.ok(crowded.model || !crowded.age, "the icon goes before the age");
 });
 
 check("a question row is a compact ask: no form in the list, no key, and it previews with the form", async (page) => {
@@ -826,6 +915,37 @@ check("a single question has no pager, only Send answer, which needs a choice fi
   assert.deepEqual(world.calls, ['answer:ask:call-1:[{"questionIndex":0,"kind":"option","optionIndex":0}]', "ack:ask:r1"]);
 });
 
+check("each answer choice is an outlined row across the form, pressed anywhere; the chosen one is outlined and tinted, and nothing moves", async (page) => {
+  for (const multi of [false, true]) for (const viewport of [VIEWPORT, { width: 1440, height: 900 }]) {
+    const round = `${multi}-${viewport.width}`;
+    reset([session("ask", { status: "waiting", ...attention("question", round, "Which?") })]);
+    world.pending.set("ask", [{ toolCallId: round, params: { questions: [{ question: "Which?", header: "Pick", multiSelect: multi, options: [{ label: "One", description: "The first" }, { label: "Two (Recommended)", description: "The second" }, { label: "Three", description: "The third" }] }] } }]);
+    await page.setViewportSize(viewport);
+    await open(page, "/#/preview/ask");
+    const rows = page.locator("#app .question .option");
+    await rows.first().waitFor();
+    const look = () => rows.evaluateAll((all) => all.map((el) => { const box = el.getBoundingClientRect(), form = el.closest(".question").getBoundingClientRect();
+      return { full: Math.abs(box.width - form.width) < 1, tall: box.height >= 44, top: box.top, line: /[\d.]+px inset/u.exec(getComputedStyle(el).boxShadow.replace(/^.*?\) /u, "").split(" ").slice(3).join(" "))?.[0], tint: getComputedStyle(el).backgroundColor }; }));
+    const before = await look();
+    assert.ok(before.every(({ full, tall, line }) => full && tall && line === "1px inset"), JSON.stringify(before));
+    // Its far right end, away from the words.
+    const box = await rows.nth(1).boundingBox();
+    await page.mouse.click(box.x + box.width - 6, box.y + box.height / 2);
+    assert.equal(await rows.nth(1).locator("input").isChecked(), true);
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(250);
+    const after = await look();
+    assert.deepEqual(after.map(({ line }) => line), ["1px inset", "2px inset", "1px inset"]);
+    assert.notEqual(after[1].tint, before[1].tint);
+    assert.deepEqual(after.map(({ top }) => top), before.map(({ top }) => top), "a choice moves nothing");
+    for (const part of [".option-desc", ".option-label", ".badge"]) {
+      const [ink, tint] = [await rows.nth(1).locator(part).evaluate((el) => getComputedStyle(el).color), after[1].tint];
+      assert.ok(contrast(ink, tint) >= 4.5, `${part} on the chosen row`);
+    }
+    await assertSoon(async () => assert.deepEqual(await filled(page), ["Send answer"]));
+  }
+});
+
 check("the form shows conditions; several pending questionnaires keep one open and the others one key each", async (page) => {
   const ask = { question: "Can I proceed: (1) delete every backup (2) restart production?", header: "Proceed", options: [{ label: "Yes", description: "" }, { label: "No", description: "" }] };
   reset([session("two", { status: "waiting", ...attention("question", "r2", "Two forms") })]);
@@ -974,7 +1094,7 @@ check("Inbox rows: long outcomes stop at two lines; on desktop the status column
       for (const item of await aligned.all()) assert.ok(Math.abs(await x(item) - edge) < 1, await item.textContent());
     }
     const ready = rowOf(page, "Ready row").locator(".line-text");
-    assert.equal(await ready.evaluate((el) => getComputedStyle(el).color), await resolved(page, width === 390 ? "--ink" : "--text"));
+    assert.deepEqual(await ready.evaluate((el) => [getComputedStyle(el).color, getComputedStyle(el).fontWeight]), [await resolved(page, "--ink"), "500"]);
   }
 });
 
@@ -1038,7 +1158,7 @@ check("workspace: only the displayed request is plated; opening its conversation
   await open(page);
   const pane = page.locator("#app");
   await pane.getByRole("radio", { name: /Bubbles/u }).check();
-  const plated = async () => page.locator("#side .row").evaluateAll((rows, chosen) => rows.filter((row) => getComputedStyle(row).backgroundColor === chosen).map((row) => row.querySelector(".title").textContent), await resolved(page, "--chosen"));
+  const plated = async () => page.locator("#side .row").evaluateAll((rows, picked) => rows.filter((row) => getComputedStyle(row).backgroundColor === picked).map((row) => row.querySelector(".title").textContent), await resolved(page, "--picked"));
   assert.deepEqual(await plated(), ["Asker"]);
   assert.equal(await page.locator('#side [aria-current="page"].row-main').count(), 0, "preview is not a navigation");
   change(() => { world.sessions = [ASK("n", "Newer", { lastActivityAt: Date.now() }), ...world.sessions]; });
@@ -1314,7 +1434,7 @@ check("handoff evidence: real separate tab from passive split, phone and chat; s
   await page.setViewportSize(WIDE_1200);
   await open(page);
   await page.locator("#app").getByRole("radio").first().check();
-  await assertSoon(async () => assert.deepEqual((await filled(page)).sort(), ["Conversation", "Send answer"], "an enabled answer takes precedence"));
+  await assertSoon(async () => assert.deepEqual(await filled(page), ["Send answer"], "an enabled answer takes precedence"));
 });
 
 check("handoff evidence: a new plan in a worktree of the session's repository opens as a document, and a file elsewhere says why not", async (page) => {
@@ -2637,7 +2757,7 @@ check("Next and configured shortcuts sit inside the composer and send their writ
     const send = document.querySelector(".composer .send");
     return { same: top(nextKey) === top(send) && top(commit) === top(send), names: [nextKey.textContent, commit.textContent], below: nextKey.getBoundingClientRect().top >= document.querySelector(".dock textarea").getBoundingClientRect().bottom, surface: getComputedStyle(commit).backgroundColor };
   });
-  assert.deepEqual(row, { same: true, names: ["/review", "/commit"], below: true, surface: await resolved(page, "--paper") });
+  assert.deepEqual(row, { same: true, names: ["/review", "/commit"], below: true, surface: "rgba(0, 0, 0, 0)" });
   await next.click();
   await page.getByText(/^Accepted/u).waitFor();
   assert.deepEqual(sends(), ["send:a:send:/skill:review"]);
@@ -4866,6 +4986,73 @@ check("timeline: with enlarged text nothing is cut off sideways, keys keep 44px 
   });
 });
 
+check("conversation: a run of calls is one block, and a first, second or ended call moves nothing above or below it; notes keep the reply's size", async (page) => {
+  for (const touch of [true, false]) {
+    reset([session("a", { status: "running" })]);
+    say("a", "user", "Start", Date.now() - 60_000);
+    say("a", "assistant", "The answer before.", Date.now() - 50_000);
+    say("a", "user", "Go on", Date.now() - 40_000);
+    work("a", "Checking the config first.", []);
+    await withPage(page, touch ? { viewport: VIEWPORT, hasTouch: true } : { viewport: { width: 1180, height: 820 } }, async (p) => {
+      await open(p, "/#/s/a");
+      const line = p.locator(".transcript > :is(.live-line, .turn-line.calls)");
+      await line.waitFor();
+      const look = () => line.evaluate((el) => { const box = el.getBoundingClientRect(), note = el.previousElementSibling.getBoundingClientRect(), style = getComputedStyle(el);
+        return { top: box.top - note.bottom, height: box.height, text: el.querySelector(".now-text, .turn-sum").getBoundingClientRect().height > 0, bg: style.backgroundColor, dock: document.querySelector(".dock").getBoundingClientRect().top, end: document.documentElement.scrollHeight }; });
+      const waiting = await look();
+      assert.equal(waiting.bg, await resolved(p, "--soft"));
+      assert.ok(waiting.height >= (touch ? 44 : 36), `${waiting.height}`);
+      const entry = world.branches.get("a").at(-1);
+      const call = (n) => change(() => { entry.message.content.push({ type: "toolCall", id: `c${n}`, name: "bash", arguments: { command: `npm run step-${n}` } }); });
+      call(1);
+      await p.locator(".turn-line.calls").waitFor();
+      assert.deepEqual(await look(), waiting, "the first call");
+      call(2);
+      await p.locator(".turn-line.calls", { hasText: "2 tools" }).waitFor();
+      assert.deepEqual(await look(), waiting, "the second call");
+      ended("a", "c1", "bash", { text: "ok" }); ended("a", "c2", "bash", { text: "ok" });
+      change(() => {});
+      await p.waitForTimeout(1_500);
+      assert.deepEqual(await look(), waiting, "both ended");
+      // Opened, the line and its calls touch: one surface, and Open all has not made the line taller.
+      await openGroups(p);
+      await p.locator(".turn-all").waitFor();
+      const block = await p.evaluate(() => { const [head, run] = [".turn-line.calls", ".tool-run"].map((name) => document.querySelector(name)), [a, b] = [head, run].map((el) => el.getBoundingClientRect());
+        return { gap: Math.round(b.top - a.bottom), same: getComputedStyle(head).backgroundColor === getComputedStyle(run).backgroundColor, sides: a.left === b.left && a.right === b.right, height: a.height, border: getComputedStyle(run).borderLeftWidth }; });
+      assert.deepEqual(block, { gap: 0, same: true, sides: true, height: waiting.height, border: "0px" });
+      const size = (text) => p.locator(".turn.is-assistant .turn-body", { hasText: text }).evaluate((el) => getComputedStyle(el).fontSize);
+      assert.equal(await size("Checking the config"), await size("The answer before"));
+      say("a", "assistant", "All done.");
+      change(() => { world.sessions = [session("a", { status: "waiting" })]; });
+      await p.locator(".turn-body", { hasText: "All done." }).waitFor();
+      await assertSoon(async () => assert.equal(await p.locator(".live-line").count(), 0));
+      assert.equal(await size("Checking the config"), await size("All done"), "also once the turn ended");
+    });
+  }
+});
+
+check("conversation: times stand at their own side, your message has the larger gap, a table fills the width, and the reply box has an edge", async (page) => {
+  reset([session("a", { status: "waiting" })]);
+  say("a", "user", "First", 1_700_000_000_000);
+  say("a", "assistant", "| Check | Result |\n| --- | --- |\n| Tests | 14 passed |", 1_700_000_060_000);
+  say("a", "user", "Second", 1_700_003_600_000);
+  say("a", "assistant", "Done.", 1_700_007_200_000);
+  for (const width of [390, 1180]) {
+    await page.setViewportSize({ width, height: 844 });
+    await open(page, "/#/s/a");
+    await page.getByText("Done.").waitFor();
+    const look = await page.evaluate(() => { const box = (el) => el.getBoundingClientRect(), turn = (text) => [...document.querySelectorAll(".transcript > .turn")].find((el) => el.textContent.includes(text)), [table, second, done] = ["Tests", "Second", "Done."].map(turn);
+      return { mine: Math.abs(box(second.querySelector(".stamp")).right - box(second).right) < 2, theirs: Math.abs(box(done.querySelector(".stamp")).left - box(done).left) < 2,
+        gaps: [box(second).top - box(table).bottom, box(done).top - box(second).bottom], full: Math.abs(box(table.querySelector("table")).width - box(table).width) < 2, over: document.documentElement.scrollWidth - innerWidth }; });
+    assert.deepEqual(look, { mine: true, theirs: true, gaps: [40, 16], full: true, over: 0 }, `${width}`);
+    const edge = await page.locator(".compose").evaluate((el) => /^(rgb\([^)]*\)|color\([^)]*\)).* 1px inset/u.exec(getComputedStyle(el).boxShadow)?.[1]);
+    assert.equal(edge, await resolved(page, "--edge"));
+    assert.ok(contrast(edge, await resolved(page, "--paper")) >= 3);
+    await page.locator(".compose textarea").focus();
+    assert.equal(await page.locator(".compose").evaluate((el) => getComputedStyle(el).outlineWidth), "2px");
+  }
+});
+
 check("timeline: calls that run together each count their own time in place, for a session and a subagent", async (page) => {
   for (const [id, path] of [["a", "/#/s/a"], ["kid", "/#/s/a/a/kid"]]) for (const viewport of [VIEWPORT, { width: 1440, height: 900 }]) {
     const now = Date.now();
@@ -6011,10 +6198,10 @@ check("reply toolbar: one solid box with focus, tools under the text and deliver
     const style = getComputedStyle(el);
     return [style.backgroundColor, style.borderWidth, style.outlineStyle];
   });
-  const band = await resolved(page, "--band");
-  assert.deepEqual(await surface(), [band, "0px", "none"]);
+  const paper = await resolved(page, "--paper");
+  assert.deepEqual(await surface(), [paper, "0px", "none"]);
   await reply(page).focus();
-  assert.deepEqual(await surface(), [band, "0px", "solid"]);
+  assert.deepEqual(await surface(), [paper, "0px", "solid"]);
   change(() => { world.busy.add("a"); world.sessions = [session("a", { status: "running" })]; });
   await box.getByRole("button", { name: "Stop" }).waitFor();
   await reply(page).fill("now");
@@ -6296,10 +6483,11 @@ check("the form answers by key: numbers choose without moving on, Enter moves on
     assert.equal(await form.getByRole("radio", { name: /Bubbles/u }).isChecked(), true);
     await form.getByText("Question 1 of 3").waitFor();
     const choice = form.locator(".option:has(:checked)");
-    assert.deepEqual(await choice.evaluate((el) => {
+    // The outline fades in.
+    await assertSoon(async () => assert.deepEqual(await choice.evaluate((el) => {
       const row = getComputedStyle(el), radio = getComputedStyle(el.querySelector("input"));
-      return [row.borderTopWidth, row.borderLeftWidth, row.boxShadow, radio.outlineStyle, radio.backgroundColor];
-    }), ["0px", "0px", "none", "solid", await resolved(wide, "--accent")], "no lines, with a focused, marked radio");
+      return [row.borderTopWidth, row.borderLeftWidth, / 2px inset$/u.test(row.boxShadow), radio.outlineStyle, radio.backgroundColor];
+    }), ["0px", "0px", true, "solid", await resolved(wide, "--accent")], "outlined, with a focused, marked radio"));
     // Enter moves on, with focus on the next question.
     await wide.keyboard.press("Enter");
     await form.getByText("Question 2 of 3").waitFor();
@@ -6850,6 +7038,26 @@ check("dialogs: keyboard selection moves one tint; hints stay flat", async (page
   assert.equal((await search.boundingBox()).height, 44, "a long paste leaves room for the other results");
 });
 
+check("board: a step's cards are one column of joined rows, Other active keeps separate cards, a question shows five lines, and the open card is outlined", async (page) => {
+  const long = "Should the export keep every column of the old report, or only those that the new page shows, given that two customers still read the old file by hand each week and one of them has asked for a further column since?";
+  reset([...BOARD_FLEET(), session("other", { title: "Other two", group: "alpha", status: "running" })].map((row) => row.id === "pick" ? { ...row, ...attention("question", "r-pick", long) } : row));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page, "/#/board/notes");
+  await page.locator('.board .row-main[aria-current="page"]').waitFor();
+  await hubFonts(page);
+  const look = await page.evaluate(() => { const lane = document.querySelector('.board .row-main[aria-current="page"]').closest(".lane"), rows = [...lane.querySelectorAll(".row")], box = (el) => el.getBoundingClientRect(), other = [...document.querySelectorAll(".lane.other .row")].map(box);
+    const text = document.querySelector(".board .outcome"), chosen = getComputedStyle(rows.find((row) => row.querySelector("[aria-current]")));
+    return { rows: rows.length, gap: Math.round(box(rows[1]).top - box(rows[0]).bottom), rule: getComputedStyle(rows[1]).borderTopWidth, apart: other[1].left - other[0].right, lines: Math.round(text.clientHeight / parseFloat(getComputedStyle(text).lineHeight)), shadow: chosen.boxShadow, bg: chosen.backgroundColor }; });
+  assert.deepEqual([look.rows, look.gap, look.rule, look.apart, look.lines], [2, 0, "1px", 8, 5]);
+  assert.match(look.shadow, / 2px inset$/u);
+  assert.deepEqual(await page.locator(".board .row:not(:has([aria-current])) .title").evaluateAll((all) => [...new Set(all.map((el) => getComputedStyle(el).fontWeight))]), ["600"]);
+  assert.equal(look.bg, await resolved(page, "--picked-card"));
+  // High contrast draws neither the tint nor the shadow.
+  await page.emulateMedia({ forcedColors: "active" });
+  assert.deepEqual(await page.locator('.board .row:has([aria-current="page"])').evaluate((el) => [getComputedStyle(el).outlineStyle, getComputedStyle(el).outlineWidth]), ["solid", "2px"]);
+  await page.emulateMedia({ forcedColors: "none" });
+});
+
 check("dialogs: Board cards and Usage use paper in both schemes, with no request stripes or raised periods", async (page) => {
   reset(BOARD_FLEET());
   world.usage = USAGE_DATA();
@@ -6899,10 +7107,10 @@ check("each screen fills at most one control with the accent, by precedence, bes
     // Split with nothing open: the right pane's form takes the fill once it can send.
     await open(wide);
     await wide.locator("#app .qform").waitFor();
-    // Conversation is always filled in a preview; beside it only an answer that can be sent, or Resume.
-    await assertSoon(async () => assert.deepEqual(await filled(wide), ["Conversation"], "right pane, nothing chosen"));
+    // A preview fills Conversation, but steps it back while a question is open; then only an answer that can be sent is filled.
+    await assertSoon(async () => assert.deepEqual(await filled(wide), [], "right pane, nothing chosen"));
     await wide.locator("#app").getByRole("radio").first().check();
-    await assertSoon(async () => assert.deepEqual((await filled(wide)).sort(), ["Conversation", "Send answer & next"], "right pane form"));
+    await assertSoon(async () => assert.deepEqual(await filled(wide), ["Send answer & next"], "right pane form"));
     change(() => { world.sessions = world.sessions.filter((row) => row.id !== "ask"); });
     await wide.locator("#app .conversation-key").waitFor();
     await assertSoon(async () => assert.deepEqual(await filled(wide), ["Conversation"], "right pane ready"));
@@ -7023,7 +7231,7 @@ check("Inbox rows: bold tier headings have plain muted counts and no rule", asyn
   await open(page);
   await page.locator('.tier-head[data-tier="health"]').waitFor();
   for (const head of await page.locator(".tier-head").all()) {
-    assert.deepEqual(await head.evaluate((el) => [getComputedStyle(el).fontWeight, getComputedStyle(el, "::after").content]), ["700", "none"]);
+    assert.deepEqual(await head.evaluate((el) => [getComputedStyle(el).fontWeight, getComputedStyle(el, "::after").content]), [await head.getAttribute("data-tier") === "needs-you" ? "700" : "600", "none"]);
     assert.deepEqual(await head.locator(".tier-count").evaluate((el) => [getComputedStyle(el).fontWeight, getComputedStyle(el).color]), ["400", await resolved(page, "--muted")]);
   }
 });
@@ -7052,7 +7260,7 @@ check("the quota shows only at 25% left or less, its reading whole and its accou
   await page.waitForURL(/#\/usage$/u);
 });
 
-check("Inbox rows: the open row has the selection background and no edge, in preview and chat", async (page) => {
+check("Inbox rows: the open row alone has the tint and the accent edge, in preview and chat", async (page) => {
   reset(WORDS_FLEET());
   await page.setViewportSize(WIDE);
   await open(page);
@@ -7062,7 +7270,9 @@ check("Inbox rows: the open row has the selection background and no edge, in pre
   for (const path of ["#/preview/q", "#/s/q"]) {
     await page.waitForURL((url) => url.hash === path);
     await ask.locator('[aria-current="page"]').waitFor();
-    assert.deepEqual(await page.locator("#side .row").evaluateAll((rows, chosen) => rows.filter((row) => getComputedStyle(row).backgroundColor === chosen).map((row) => row.querySelector(".title").textContent), await resolved(page, "--chosen")), ["Asks row"]);
+    assert.deepEqual(await page.locator("#side .row").evaluateAll((rows, chosen) => rows.filter((row) => getComputedStyle(row).backgroundColor === chosen).map((row) => row.querySelector(".title").textContent), await resolved(page, "--picked")), ["Asks row"]);
+    const accent = await resolved(page, "--accent");
+    assert.deepEqual(await page.locator("#side .row").evaluateAll((rows) => rows.filter((row) => getComputedStyle(row, "::before").content !== "none").map((row) => [row.querySelector(".title").textContent, getComputedStyle(row, "::before").backgroundColor])), [["Asks row", accent]]);
     assert.deepEqual(await page.locator("#side .row").evaluateAll((rows) => rows.map((row) => getComputedStyle(row, "::after").content).filter((content) => content !== "none")), []);
     assert.equal(await ask.locator(".line-text").evaluate((el) => getComputedStyle(el).textDecorationLine), "none");
     if (path === "#/preview/q") await page.getByRole("button", { name: "Conversation" }).click();
@@ -10986,13 +11196,16 @@ check("a chosen session deleted elsewhere steps back over its entry: the next Ba
   reset(LONG_BOARD());
   await open(page, "/#/board");
   await lanes(page).first().waitFor();
+  await page.evaluate(() => window.scrollTo(0, 150));
   await cardOf(page, "More 6").scrollIntoViewIfNeeded();
+  const left = await page.evaluate(() => window.scrollY);
+  assert.ok(left > 100, `scrolled: ${left}`);
   await cardOf(page, "More 6").click();
   await page.waitForURL(/#\/board\/m6$/u);
   gone("m6");
   await page.waitForURL(/#\/board$/u);
   await cardOf(page, "More 5").waitFor();
-  await assertSoon(async () => assert.ok(await page.evaluate(() => window.scrollY) > 100, "the board's place"));
+  await assertSoon(async () => assert.equal(await page.evaluate(() => window.scrollY), left, "the board's place"));
   await open(page, "/#/board/m1");
   await page.locator(".preview-band .band-name", { hasText: "More 1" }).waitFor();
   const length = await page.evaluate(() => history.length);
@@ -11541,12 +11754,12 @@ check("rows in words: Inbox, Board and Usage tabs mark the current view at every
   await page.locator(".band .tab", { hasText: "Inbox" }).click();
   await page.locator(".band-title").waitFor();
   assert.equal(new URL(page.url()).hash, "#/");
-  // A board card has no disclosure key, so its glyph starts at the card's edge.
+  // A board card has no disclosure key, so its tile starts at the card's edge.
   await open(page, "/#/board");
   const cardRow = page.locator(".board .row").first();
-  await cardRow.locator(".glyph").waitFor();
-  const [cardBox, glyphBox] = await Promise.all([cardRow.boundingBox(), cardRow.locator(".glyph").boundingBox()]);
-  assert.ok(glyphBox.x - cardBox.x < 24, `glyph ${glyphBox.x - cardBox.x}px from the card's edge`);
+  await cardRow.locator(".tile").waitFor();
+  const [cardBox, tileBox] = await Promise.all([cardRow.boundingBox(), cardRow.locator(".tile").boundingBox()]);
+  assert.ok(tileBox.x - cardBox.x < 24, `tile ${tileBox.x - cardBox.x}px from the card's edge`);
   // A view opened from a conversation: Inbox goes to the list, not back to the conversation.
   await page.setViewportSize(VIEWPORT);
   await openSession(page, "notes");
@@ -14598,6 +14811,10 @@ check("theme: under a dark and a light Pi theme, text, muted, accent and state c
     for (const surface of ["--page", "--band", "--plate", "--paper", "--soft", "--chosen"]) {
       for (const ink of ["--text", "--muted", "--accent", "--success", "--warning", "--error"]) assert.ok(contrast(await color(ink), await color(surface)) >= 4.5, `${ink} on ${surface}`);
     }
+    for (const surface of ["--picked", "--picked-card"]) {
+      for (const ink of ["--ink", "--on-muted", "--on-success", "--on-warning", "--on-error", "--on-link"]) assert.ok(contrast(await color(ink), await color(surface)) >= 4.5, `${ink} on ${surface}`);
+      assert.ok(contrast(await color("--accent"), await color(surface)) >= 3, `the edge on ${surface}`);
+    }
     for (const surface of ["--page", "--band", "--plate"]) assert.ok(contrast(await color("--edge"), await color(surface)) >= 3, `--edge on ${surface}`);
     assert.ok(contrast(await color("--on-accent"), await color("--accent")) >= 4.5);
     // The drawn Send key and a request's state word, not only the tokens.
@@ -14853,6 +15070,52 @@ check("theme picker: a theme saved elsewhere moves an untouched picker, never a 
   assert.equal(await themeSheet(page).getByRole("radio", { name: "pi-indigo" }).isChecked(), true);
   await themeSheet(page).getByRole("button", { name: "Cancel" }).click();
   await looks(page, DARK_LOOK);
+});
+
+check("theme picker: the two switches save for every page without a reload, Cancel drops them, and an old picker keeps a newer theme", async (page) => {
+  reset([session("a", { status: "running" })]);
+  await openThemes(page);
+  const picker = themeSheet(page);
+  const [colors, icons] = ["Project colors", "Model icons"].map((name) => picker.getByRole("checkbox", { name: new RegExp(`^${name}`, "u") }));
+  assert.deepEqual([await colors.isChecked(), await icons.isChecked()], [true, false]);
+  await icons.check();
+  await picker.getByRole("button", { name: "Cancel" }).click();
+  assert.deepEqual(world.calls.filter((call) => /^(?:marks|theme):/u.test(call)), []);
+  await openThemes(page);
+  assert.equal(await icons.isChecked(), false);
+  await withPage(page, { viewport: VIEWPORT, hasTouch: true }, async (other) => {
+    // An untouched picker on another device shows what this one saves.
+    await openThemes(other);
+    await icons.check();
+    // Another device chose a theme meanwhile: a switch saved here leaves it.
+    change(() => { world.saved = { setting: "pi-light", syncPi: true }; world.theme = piSheet("pi-light"); });
+    await looks(page, piLook(PI_LIGHT));
+    await picker.getByRole("button", { name: "Use theme" }).click();
+    await page.getByText("Saved · on every device").waitFor();
+    await assertSoon(async () => assert.equal(await themeSheet(other).getByRole("checkbox", { name: /^Model icons/u }).isChecked(), true));
+  });
+  assert.deepEqual(world.calls.filter((call) => /^(?:marks|theme):/u.test(call)), ['marks:{"modelIcons":true}']);
+  assert.deepEqual(await pageColors(page), piLook(PI_LIGHT));
+  // Pressed twice, a switch is back where it was, and the save still leaves another device's newer theme.
+  await openThemes(page);
+  await colors.uncheck();
+  await colors.check();
+  change(() => { world.saved = { setting: "pi-dark", syncPi: true }; world.theme = piSheet("pi-dark"); });
+  await looks(page, piLook(PI_DARK));
+  await picker.getByRole("button", { name: "Use theme" }).click();
+  await assertSoon(async () => assert.equal(world.calls.at(-1), 'marks:{"projectColors":true}'));
+  assert.deepEqual(await pageColors(page), piLook(PI_DARK));
+  // A short phone with large text still scrolls to the switches and keeps the footer.
+  await page.setViewportSize({ width: 360, height: 560 });
+  await openThemes(page);
+  await page.evaluate(() => { document.documentElement.style.fontSize = "150%"; });
+  // Each switch can be scrolled to and pressed, with the footer still in the window.
+  for (const box of [colors, icons]) {
+    await box.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    const seen = await box.evaluate((el) => { const { left, top, width, height } = el.getBoundingClientRect(), foot = document.querySelector(".theme-foot .btn").getBoundingClientRect();
+      return { hit: document.elementFromPoint(left + width / 2, top + height / 2) === el, foot: foot.top >= 0 && foot.bottom <= innerHeight, tall: el.closest(".option").getBoundingClientRect().height >= 44 }; });
+    assert.deepEqual(seen, { hit: true, foot: true, tall: true });
+  }
 });
 
 check("theme picker: on desktop it opens with t and from All actions, arrows preview and Enter saves; the page beside it is not dimmed", async (page) => {
@@ -18266,13 +18529,13 @@ const PREVIEW_STATES = () => {
   ];
 };
 
-check("clear actions: Conversation shows without scrolling in every preview, in one place, always filled; beside it only an answer that can go on and Resume are", async (page) => {
+check("clear actions: Conversation shows without scrolling in every preview, in one place, filled unless a question is open; then only an answer that can go on is, and beside it only Resume", async (page) => {
   for (const viewport of [{ width: 360, height: 740 }, VIEWPORT, { width: 820, height: 1000 }, { width: 1440, height: 900 }]) {
     await withPage(page, { viewport, hasTouch: viewport.width < 900 }, async (view) => {
       reset(PREVIEW_STATES());
       world.pending.set("ask", [{ toolCallId: "call-3", params: { questions: THREE } }]);
       const places = new Set();
-      for (const [id, fill] of [["idle", ["Conversation"]], ["busy", ["Conversation"]], ["ask", ["Conversation", "Next question"]], ["ready", ["Conversation"]], ["plain", ["Conversation"]], ["block", ["Conversation"]], ["fault", ["Conversation", "Resume"]], ["stop", ["Conversation", "Resume"]]]) {
+      for (const [id, fill] of [["idle", ["Conversation"]], ["busy", ["Conversation"]], ["ask", ["Next question"]], ["ready", ["Conversation"]], ["plain", ["Conversation"]], ["block", ["Conversation"]], ["fault", ["Conversation", "Resume"]], ["stop", ["Conversation", "Resume"]]]) {
         await open(view, `/#/preview/${id}`);
         await conversationKey(view).waitFor();
         await view.locator(id === "ask" ? "#app .form-key" : ["fault", "stop"].includes(id) ? "#app .resume-key" : "#app .compose").waitFor();
@@ -20893,7 +21156,7 @@ check("list: grouped by repository a project that repeats the heading is left ou
   assert.deepEqual([await rowOf(page, "Tiles").locator(".project").count(), await rowOf(page, "Atlas pages").locator(".project").textContent()], [0, "atlas"]);
   assert.deepEqual([await page.locator(".chat-band .band-project").textContent(), await page.locator(".chat-band .band-name").textContent()], ["Map", "Tiles"]);
   const weights = await page.locator(".chat-band .band-id").evaluate((el) => [".band-project", ".band-name"].map((name) => getComputedStyle(el.querySelector(name)).fontWeight));
-  assert.deepEqual(weights, ["700", "400"]);
+  assert.deepEqual(weights, ["500", "700"]);
 });
 
 // ---- turns that did not finish ----
