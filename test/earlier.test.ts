@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ConversationItem, ConversationPage } from "../src/core/conversation.js";
-import { earlierCount, earlierRows, findWhole, isCut, LAST_MESSAGE_CHARS, messageTitle, newEarlier, readEarlier, readWhole, showNewest, wantsWhole, wholeOf, type TurnWords } from "../src/core/earlier.js";
+import { earlierCount, earlierRows, findWhole, isCut, LAST_MESSAGE_CHARS, messageTitle, newEarlier, readEarlier, readWhole, showNewest, wantsWhole, wholeOf, withDrawings, type TurnWords } from "../src/core/earlier.js";
 
 test("a title is the message's own first line as plain text", () => {
   for (const [text, title] of [
@@ -171,4 +171,23 @@ test("the whole message is found by its time and start, past pages of tool calls
   assert.deepEqual([recorded.text, wantsWhole(recorded, 200)], [`${start} so far`, true]);
   await readWhole(recorded, () => 300, () => true, hub.read);
   assert.equal(recorded.text, `${start} the end`);
+});
+
+test("a turn's drawings stand among its earlier messages where they were made, without those shown apart or from another turn", () => {
+  const said = (id: string, text: string, ...calls: string[]): ConversationItem => ({ id, role: "assistant", text, at: 5, ...(calls.length ? { tools: calls.map((call) => ({ tool: "drawing", detail: call, call, widget: true as const })) } : {}) });
+  const you = (id: string): ConversationItem => ({ id, role: "user", text: "Go" });
+  const earlier = newEarlier({ branchId: "b", user: "u", messages: 3 });
+  earlier.chat.items = [you("before"), said("x", "Old", "x:1"), you("u"), said("a", "", "a:0"), said("m1", "One", "m1:1"), said("m2", "Two"), said("m3", "Latest", "m3:1", "m3:2"), you("next"), said("y", "", "y:0")];
+  const words: TurnWords = { turn: { branchId: "b", user: "u", messages: 3, latest: "m3" } };
+  const listed = (shown: string[] = []) => withDrawings(earlier, earlierRows(earlier, words), new Set(shown)).map((row) => "id" in row ? row.id : row.call);
+  showNewest(earlier, words);
+  assert.deepEqual(listed(["m3:2"]), ["a:0", "m1", "m1:1", "m2", "m3:1"]);
+  // Drawings alone, once your message is read.
+  earlier.chat.items = [you("u"), said("m3", "Latest", "m3:1")];
+  showNewest(earlier, words);
+  assert.deepEqual(listed(), ["m3:1"]);
+  earlier.chat.items = [said("m1", "One", "m1:1"), said("m2", "Two"), said("m3", "Latest")];
+  earlier.chat.before = "m1";
+  earlier.first = "m2";
+  assert.deepEqual(listed(), ["m2"], "an older one waits for Show older");
 });

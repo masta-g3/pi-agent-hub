@@ -46,6 +46,19 @@ export function earlierRows(earlier: Earlier, words: TurnWords): { rows: Convers
   const from = said.findIndex((item) => item.id === earlier.first);
   return from < 0 ? { rows: [], older: false } : { rows: said.slice(from), older: from > 0 || unread(earlier) };
 }
+/** A drawing among the rows, by its call; `at` is that of the note it follows. */
+export interface EarlierDrawing { call: string; title?: string; at?: number }
+/** The rows with the turn's drawings where the agent made them, without those in `shown`; ones older than the first row wait for it. */
+export function withDrawings({ chat, turn }: Earlier, { rows, older }: { rows: ConversationItem[]; older: boolean }, shown: ReadonlySet<string>): (ConversationItem | EarlierDrawing)[] {
+  const user = chat.items.findIndex((item) => item.id === turn.user);
+  if (!rows.length && user < 0) return rows;
+  const from = chat.items.slice(older ? chat.items.indexOf(rows[0]!) : user + 1);
+  const next = from.findIndex((item) => item.role === "user");
+  return (next < 0 ? from : from.slice(0, next)).flatMap((item) => [
+    ...(rows.includes(item) ? [item] : []),
+    ...(item.tools ?? []).flatMap(({ widget, call, detail }) => widget && call && !shown.has(call) ? [{ call, ...(detail ? { title: detail } : {}), ...(item.at === undefined ? {} : { at: item.at }) }] : []),
+  ]);
+}
 /** Back to the newest rows; none while what is read is not proven to be this turn's. */
 export function showNewest(earlier: Earlier, words: TurnWords): void {
   if (!proven(earlier, words)) { earlier.first = undefined; return; }

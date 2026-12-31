@@ -133,6 +133,10 @@ test("the last words name the newest three drawings since your prompt, by the ca
   assert.deepEqual(shown(asked({ cancelled: false, answers: [] }), says("b", draw("c2")), result("c2")), ["b:0"], "one drawn after it shows");
   assert.deepEqual(shown(asked({ cancelled: true, answers: [] })), ["a:0"]);
   assert.deepEqual(shown(asked(undefined, { isError: true })), ["a:0"]);
+  // What it leaves out is counted for the list of earlier messages: here an answered one and one past the newest three.
+  const many = ["d1", "d2", "d3", "d4"].flatMap((id) => [says(`s-${id}`, draw(id)), result(id)]);
+  assert.equal(lastWords([...asks, asked({ cancelled: false, answers: [] }), ...many, says("z", { type: "text", text: "Done" })], "b1", 100).turn?.drawings, 2);
+  assert.equal(lastWords([...asks, says("z", { type: "text", text: "Done" })], "b1", 100).turn?.drawings, undefined);
 });
 
 test("the bridge gives one drawing exactly, only on the shown branch and only for a parent", async () => {

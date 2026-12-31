@@ -32,7 +32,7 @@ A preview shows what the session wants, what the agent last said, and what it do
 - **An error** shows the reason. **Resume** restarts a stopped session. After **Turn failed** or **Interrupted**, reply to continue.
 - **Without a request**, it reads in order: **Goal**, **You**, [drawings](#drawings), **Agent**, **Now**, an orchestrator's tickets, the workflow step, **Tasks**, and **Queued** messages.
 
-**3 earlier messages** lists what the agent wrote before its latest message. **Show full message** opens a long one, whole up to 64 KB.
+**3 earlier messages** lists what the agent wrote before its latest message, with the [drawings](#drawings) it made. Tap one to open it there. **Show full message** opens a long one, whole up to 64 KB.
 
 The evidence key says what it opens: **Review diff**, **Open file**, **View PR #42**, or **Open** with the site's name. A website opens on the device you use. See [Inspect a handoff](FEATURES.md#inspect-a-handoff) and [Changed files](FEATURES.md#changed-files) for what Hub can show, and what it hides because it may be secret.
 
@@ -69,7 +69,7 @@ If the page loses its connection, it says **Reconnecting** and turns off sending
 
 ### Drawings
 
-Ask the agent to draw something, such as "draw how the queue works, with a slider for the workers". The drawing shows in the chat, and its sliders and buttons work. The key in its corner opens it full screen, where it starts afresh. The preview shows the newest three until you write or answer a question; the conversation keeps them all.
+Ask the agent to draw something, such as "draw how the queue works, with a slider for the workers". The drawing shows in the chat, and its sliders and buttons work. The key in its corner opens it full screen, where it starts afresh. The preview shows the newest three until you write or answer a question. Until you write, the others stay in its list of earlier messages. The conversation keeps them all.
 
 - In the terminal you see its title and a link. In Pi, the link shows under the title. On the dashboard, open the call in Conversation (`c`).
 - The session must be running. If a drawing cannot load, it says why and offers **Retry**.

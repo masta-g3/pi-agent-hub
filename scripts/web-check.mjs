@@ -21995,6 +21995,70 @@ check("drawing: the preview keeps it under the question it is for and lets it go
   await insideOf(page, "Both layouts").getByText("queue").waitFor();
 });
 
+/** A long turn as an agent has it: a drawing between replies, one with a question you answered, then more work. */
+function drewTwice() {
+  const now = Date.now();
+  reset([session("a", { title: "Contacts", group: "plaza", status: "running" })]);
+  world.busy.add("a");
+  world.spoken.add("a");
+  say("a", "user", "Show me the workflows at a glance", now - 15 * MIN);
+  work("a", "I can't say yet: the pairs are being labelled now.", undefined, now - 14 * MIN);
+  work("a", "", [draws("Plaza's jobs at a glance")], now - 13.5 * MIN);
+  work("a", "I don't know yet whether the error rate justifies it.", undefined, now - 13 * MIN);
+  work("a", "The first error rate is in: 18 of 150.", undefined, now - 7 * MIN);
+  world.asked = work("a", "", [draws("How the test works", SLIDER(300)), ["ask_user_question", QUESTION.params, null]], now - 6 * MIN).message.content.at(-1).id;
+  ended("a", world.asked, "ask_user_question", { details: { cancelled: false, answers: [{ questionIndex: 0, question: "Which layout?", kind: "option", answer: "Bubbles" }] } }, now - 3 * MIN);
+  work("a", "Next I'm checking the answers.", undefined, now - 2.5 * MIN);
+  work("a", "The test runner works.", undefined, now - 2 * MIN);
+}
+
+check("drawing: one the preview let go stands among the earlier messages where it was made, and opens there", async (page) => {
+  for (const [hash, width] of [["#/preview/a", 390], ["#/preview/a", 1280]]) {
+    drewTwice();
+    await page.setViewportSize({ width, height: 844 });
+    await open(page, `/${hash}`);
+    await page.reload();
+    await earlierKey(page).waitFor();
+    assert.equal((await earlierKey(page).textContent()).trim(), "4 earlier messages, 2 drawings");
+    assert.equal(await page.locator(".drawing").count(), 0);
+    await earlierKey(page).click();
+    await assertSoon(async () => assert.deepEqual(await earlierTexts(page), ["I can't say yet: the pairs are being labelled now.", "Drawing Plaza's jobs at a glance", "I don't know yet whether the error rate justifies it.", "The first error rate is in: 18 of 150.", "Drawing How the test works", "Next I'm checking the answers."]));
+    assert.deepEqual(world.drawings, [], "a closed one is not loaded");
+    const row = page.locator(".earlier-head", { hasText: "How the test works" });
+    await row.click();
+    const inside = insideOf(page, "How the test works");
+    await inside.locator("input").fill("4");
+    await assertSoon(async () => assert.ok(await heightOf(drawingOf(page, "How the test works").locator(".drawing-view")) > 120));
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    // More work joins the list below it without a new load.
+    work("a", "One more thing.");
+    await page.locator(".agent-said > .preview-said").getByText("One more thing.").waitFor();
+    await assertSoon(async () => assert.equal((await earlierTexts(page)).at(-1), "The test runner works."));
+    assert.equal(await inside.locator("output").textContent(), "4");
+    assert.equal(world.drawings.length, 1);
+    await page.getByRole("button", { name: "Full screen: How the test works" }).click();
+    await page.frameLocator("dialog[open] iframe").getByText("queue").waitFor();
+    await drawingSheet(page).getByRole("button", { name: "Close" }).click();
+    await sheetGone(page);
+    await row.click();
+    await assertSoon(async () => assert.equal(await page.locator(".drawing").count(), 0, "a closed one stops"));
+    // A new one shows large, and is not in the list too.
+    work("a", "", [draws("Newest")]);
+    await insideOf(page, "Newest").getByText("queue").waitFor();
+    assert.equal((await earlierTexts(page)).some((text) => text.includes("Newest")), false);
+    assert.equal((await earlierKey(page).textContent()).trim(), "Hide 5 earlier messages");
+  }
+});
+
+if (process.env.SHOTS) check("drawing: earlier screenshots", async (page) => {
+  drewTwice();
+  for (const [name, viewport] of [["desktop", { width: 1280, height: 900 }], ["390", { width: 390, height: 844 }], ["320", { width: 320, height: 640 }]]) for (const colorScheme of ["light", "dark"]) {
+    await shoot(page, { viewport, colorScheme }, "/#/preview/a", (p) => earlierKey(p).waitFor(), `earlier-closed-${name}-${colorScheme}.png`);
+    await shoot(page, { viewport, colorScheme }, "/#/preview/a", async (p) => { await earlierKey(p).click(); await p.locator(".earlier-head", { hasText: "How the test" }).waitFor(); }, `earlier-list-${name}-${colorScheme}.png`);
+    await shoot(page, { viewport, colorScheme }, "/#/preview/a", async (p) => { await earlierKey(p).click(); await p.locator(".earlier-head", { hasText: "How the test" }).click(); await insideOf(p, "How the test").getByText("queue").waitFor(); }, `earlier-open-${name}-${colorScheme}.png`);
+  }
+});
+
 check("drawing: a changed theme draws it again in the new colours", async (page) => {
   reset([session("a")]);
   say("a", "user", "Draw it");

@@ -1,6 +1,6 @@
 // Web app for pi-agent-hub. Producer text only ever reaches the page through text nodes.
 import { acceptPage, callParts, callResult, clearTranscript, newTranscript, runSummary, shownItems, sizeLabel, toolCount, hunkLabel, olderLabel, otherChanges, patchPath, splitOlder, groupSummary, partsSummary, runParts, runningLabel } from "/transcript.js";
-import { earlierLabel, earlierRows, findWhole, isCut, messageTitle, newEarlier, readEarlier, readWhole, sameTurn, showNewest, wantsWhole, wholeOf } from "/earlier.js";
+import { earlierLabel, earlierRows, findWhole, isCut, messageTitle, newEarlier, readEarlier, readWhole, sameTurn, showNewest, wantsWhole, wholeOf, withDrawings } from "/earlier.js";
 import { editRefusal, settleSent, settleWaiting, storedEdit, waitingTurns } from "/chat.js";
 import { editablePrompt, promptHistory, promptLabel, readBack, QUEUED_SENT, QUEUED_WHEN, queuedLabel, queuedLines, queuedRest, repeatsText, splitPrompt } from "/prompt.js";
 import { closeOpenMarks, diffNodes, renderMarkdown } from "/markdown.js";
@@ -7505,7 +7505,7 @@ async function loadEarlierRows(session, memo, words, older = false) {
   const { earlier } = memo;
   if (earlier.loading) return;
   const { chat, turn } = earlier;
-  Object.assign(earlier, { loading: true, error: undefined, older, seen: words.turn.messages });
+  Object.assign(earlier, { loading: true, error: undefined, older, seen: seenOf(words) });
   render(false);
   const read = conversationReads(session);
   try {
@@ -7523,6 +7523,8 @@ async function loadEarlierRows(session, memo, words, older = false) {
     if (memo.earlier === earlier) render(false);
   }
 }
+
+const seenOf = ({ turn }) => `${turn.messages} ${turn.drawings ?? 0}`;
 
 /** Open or fold them; they open at the newest ones, each closed. */
 function toggleEarlier(session, memo, words) {
@@ -7547,12 +7549,22 @@ function keepRow(row, change) {
 }
 
 /** One earlier message: its age and title on a line. Opened, its whole text stands where the title was. */
-function earlierRow(item, memo) {
+function earlierRow(item, memo, id = item.id) {
   const head = h("button", { class: "earlier-head", type: "button", onpointerdown: (event) => event.preventDefault(), onclick: () => {
     const { earlier } = memo;
-    keepRow(head, () => { earlier.row = earlier.row === item.id ? undefined : item.id; render(false); });
+    keepRow(head, () => { earlier.row = earlier.row === id ? undefined : id; render(false); });
   } }, item.at !== undefined && h("span", { class: "log-age", "data-at": String(item.at) }, ageShort(item.at)), h("span", { class: "earlier-mark" }), h("span", { class: "earlier-title" }));
   return h("li", { class: "earlier-row" }, head);
+}
+/** An earlier drawing: its title on a line, and opened, the drawing itself. A closed one stops. */
+function showEarlierDrawing(li, { call, title = "Drawing" }, open, draw) {
+  const [head, body] = li.children;
+  if (li.hubTitled !== title) head.lastChild.replaceChildren(h("span", { class: "label" }, "Drawing"), " ", li.hubTitled = title);
+  li.classList.toggle("open", open);
+  head.setAttribute("aria-expanded", String(open));
+  if (open && body && li.hubLook === shownLook) return;
+  body?.remove();
+  if (open) { li.hubLook = shownLook; li.append(draw(call, title)); }
 }
 function showEarlierRow(li, { text }, open) {
   const [head, body] = li.children;
@@ -7565,38 +7577,42 @@ function showEarlierRow(li, { text }, open) {
   if (!body) li.append(copy);
 }
 
-/** Agent: when it spoke with the key to what it wrote before that since yours, then its latest message. They open between the two, oldest first. */
-function syncAgent(root, session, memo, words, cut) {
+/** `drawn`: the drawings the page shows already, and how one in the list is drawn. Agent: when it spoke with the key to what it wrote before that since yours, then its latest message. They open between the two, oldest first. */
+function syncAgent(root, session, memo, words, cut, drawn) {
   const count = words.turn ? words.turn.messages - 1 : 0;
-  const earlier = count > 0 && memo.earlier?.open ? memo.earlier : undefined;
+  const pictures = drawn && words.turn?.drawings || 0;
+  const folded = count + pictures > 0;
+  const earlier = folded && memo.earlier?.open ? memo.earlier : undefined;
   const age = words.lastMessageAt !== undefined;
   // The keys outlive a poll: they act on the words shown when they are pressed.
   root.hubWords = words;
   sync(root, [
-    ["head", true, (count > 0 || age) && (() => h("div", { class: "said-head" }))],
+    ["head", true, (folded || age) && (() => h("div", { class: "said-head" }))],
     ["earlier", true, earlier && (() => h("ul", { class: "earlier-said", "aria-label": "Earlier messages" }))],
     ["meta", words.lastMessageAt, earlier && (() => h("p", { class: "said-meta" }, age && [agoSpan(words.lastMessageAt), " · "], "latest"))],
     ["said", true, () => saidSection(memo)],
   ]);
   const head = root.hubParts.get("head")?.el;
   if (head) sync(head, [
-    ["age", [words.lastMessageAt, count > 0], age && !earlier && (() => h("p", { class: "said-meta" }, agoSpan(words.lastMessageAt), count > 0 && " ·"))],
-    ["key", true, count > 0 && (() => h("button", { class: "fold-key earlier-key", type: "button", onpointerdown: (event) => event.preventDefault(), onclick: () => toggleEarlier(session, memo, root.hubWords) }))],
+    ["age", [words.lastMessageAt, folded], age && !earlier && (() => h("p", { class: "said-meta" }, agoSpan(words.lastMessageAt), folded && " ·"))],
+    ["key", true, folded && (() => h("button", { class: "fold-key earlier-key", type: "button", onpointerdown: (event) => event.preventDefault(), onclick: () => toggleEarlier(session, memo, root.hubWords) }))],
   ]);
   const toggle = head?.querySelector(".earlier-key");
-  const label = `${earlier ? "Hide " : ""}${earlierLabel(count)}`;
+  const label = `${earlier ? "Hide " : ""}${!count ? plural(pictures, "earlier drawing") : `${earlierLabel(count)}${pictures && !earlier ? `, ${plural(pictures, "drawing")}` : ""}`}`;
   if (toggle && toggle.textContent !== label) toggle.textContent = label;
   toggle?.setAttribute("aria-expanded", String(Boolean(earlier)));
   showWords(root.hubParts.get("said").el, session, memo, words, cut);
   if (!earlier) return;
   const { loading, error } = earlier;
-  const { rows, older } = earlierRows(earlier, words);
+  const said = earlierRows(earlier, words);
+  const { older } = said;
+  const rows = drawn ? withDrawings(earlier, said, drawn.shown) : said.rows;
   const list = root.hubParts.get("earlier").el;
   const read = (more) => () => void loadEarlierRows(session, memo, root.hubWords, more);
   const onOlder = document.activeElement?.matches(".earlier-older") && list.contains(document.activeElement);
   sync(list, [
     ["older", true, older && (() => h("li", {}, h("button", { class: "link-btn earlier-older", type: "button", onclick: read(true) })))],
-    ...rows.map((item) => [`m:${item.id}`, true, () => earlierRow(item, memo)]),
+    ...rows.map((item) => { const id = item.id ?? `d:${item.call}`; return [`m:${id}`, true, () => earlierRow(item, memo, id)]; }),
     ["state", error ?? "", error ? () => h("li", { class: "muted" }, error, " ", h("button", { class: "link-btn", type: "button", onclick: read(earlier.older) }, "Retry"))
       : loading && !rows.length && (() => h("li", { class: "muted" }, "Loading…"))],
   ]);
@@ -7606,11 +7622,15 @@ function syncAgent(root, session, memo, words, cut) {
     if (more.textContent !== said) more.textContent = said;
     more.setAttribute("aria-disabled", String(Boolean(loading)));
   }
-  for (const item of rows) showEarlierRow(list.hubParts.get(`m:${item.id}`).el, item, earlier.row === item.id);
+  for (const item of rows) {
+    const id = item.id ?? `d:${item.call}`;
+    const row = list.hubParts.get(`m:${id}`).el;
+    if (item.call) showEarlierDrawing(row, item, earlier.row === id, drawn.draw); else showEarlierRow(row, item, earlier.row === id);
+  }
   // The last of them came: the key is gone, and the keyboard goes on from the first row.
   if (onOlder && !more) list.querySelector(".earlier-head")?.focus({ preventScroll: true });
   // The message that was the latest joins the list.
-  if (!loading && !error && earlier.seen !== words.turn.messages) queueMicrotask(() => { if (memo.earlier === earlier) void loadEarlierRows(session, memo, words); });
+  if (!loading && !error && earlier.seen !== seenOf(words)) queueMicrotask(() => { if (memo.earlier === earlier) void loadEarlierRows(session, memo, words); });
 }
 
 /** What the reader is at: the control in focus, else the first part below the header once they scrolled. */
@@ -7769,9 +7789,11 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   // What is unfolded lives with this body: another request or conversation starts closed.
   const memo = body.hubMemo ??= { folds: new Set(), heights: new Map() };
   body.hubHold = hold;
-  body.hubDrawings = { session: data?.session, branch: words.drawings?.branchId };
-  const drawings = (words.drawings?.calls ?? []).map(({ call, title }) => drawingPart(call, call, title, () => body.hubDrawings, memo.heights,
-    (el, change) => { const back = el.isConnected && previewPlace(body, root.hubParts.get("head").el); change(); if (back) back(); }));
+  body.hubDrawings = { session: data?.session, branch: words.drawings?.branchId ?? words.turn?.branchId };
+  const drawing = (call, title) => drawingPart(call, call, title, () => body.hubDrawings, memo.heights,
+    (el, change) => { const back = el.isConnected && previewPlace(body, root.hubParts.get("head").el); change(); if (back) back(); });
+  const drawings = (words.drawings?.calls ?? []).map(({ call, title }) => drawing(call, title));
+  const drawn = { shown: new Set(words.drawings?.calls.map(({ call }) => call)), draw: (call, title) => drawing(call, title)[2]() };
   // Never kept through a failed read: a message that no longer waits must not stay.
   const waiting = waitingField(session, interaction?.queued, memo, [...beside, prompt, message]);
   // Nothing was said yet: the page says where the session will work, and there is nothing to read or to mark read.
@@ -7913,7 +7935,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     const fact = (name) => factValue(part("facts"), name);
     // From before your message: no count, and cut, so it never pushes the rest away.
     if (fact("before")) syncAgent(fact("before").firstChild, session, memo.before ??= {}, { lastMessage: previous.text, lastMessageAt: previous.at }, true);
-    if (fact("agent")) syncAgent(fact("agent").firstChild, session, memo, words, cut);
+    if (fact("agent")) syncAgent(fact("agent").firstChild, session, memo, words, cut, drawn);
     if (card?.run) syncTickets(part("facts").hubParts.get("run").el, session, card.run);
     drawWork(part("facts"), { nowLines, progress, waiting, memo });
   }

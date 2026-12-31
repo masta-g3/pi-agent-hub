@@ -387,8 +387,8 @@ export function liveText(branch: readonly unknown[], message: unknown): LiveText
   return { at, text };
 }
 
-/** The agent's messages since your last one: `latest` is absent while the newest is still being written. */
-export interface TurnMessages { branchId: string; user: string; messages: number; latest?: string }
+/** The agent's messages since your last one: `latest` is absent while the newest is still being written. `drawings` counts those `LastDrawings` leaves out. */
+export interface TurnMessages { branchId: string; user: string; messages: number; latest?: string; drawings?: number }
 /** What you and the agent said last on the live branch, as the overviews show it. An older bridge sends only the texts. */
 export interface LastWords {
   /**
@@ -452,21 +452,24 @@ const saidTexts = (entry: unknown): ConversationItem[] => {
 const isAnswer = (entry: unknown): boolean => isObject(entry) && entry.type === "message" && isObject(entry.message) && entry.message.role === "toolResult" && entry.message.toolName === "ask_user_question"
   && entry.message.isError !== true && isObject(entry.message.details) && entry.message.details.cancelled === false;
 
-/** The newest drawings after `from`, and after your latest answer, that the conversation shows. */
-function lastDrawings(branch: readonly unknown[], from: number): LastDrawings["calls"] {
-  const calls: LastDrawings["calls"] = [];
-  for (let index = branch.length - 1; index > from && calls.length < LAST_DRAWINGS_MAX; index -= 1) {
-    if (isAnswer(branch[index])) break;
+/** The drawings after `from` that the conversation shows: the newest ones since your latest answer, and how many more there are. */
+function turnDrawings(branch: readonly unknown[], from: number): { newest: LastDrawings["calls"]; rest: number } {
+  const newest: LastDrawings["calls"] = [];
+  let rest = 0;
+  let answered = false;
+  for (let index = branch.length - 1; index > from; index -= 1) {
+    answered ||= isAnswer(branch[index]);
     const message = saidBy(branch[index], "assistant");
-    for (let part = (message?.content.length ?? 0) - 1; part >= 0 && calls.length < LAST_DRAWINGS_MAX; part -= 1) {
+    for (let part = (message?.content.length ?? 0) - 1; part >= 0; part -= 1) {
       const block = message!.content[part];
       const call = `${message!.id}:${part}`;
       if (!isWorkCall(block) || !isDrawing(block.name) || !validToolCall(call) || drawnMarkup(branch, call) === undefined) continue;
+      if (answered || newest.length === LAST_DRAWINGS_MAX) { rest += 1; continue; }
       const title = actionDetail(block.name, block.arguments, undefined);
-      calls.unshift({ call, ...(title ? { title } : {}) });
+      newest.unshift({ call, ...(title ? { title } : {}) });
     }
   }
-  return calls;
+  return { newest, rest };
 }
 
 /**
@@ -490,13 +493,13 @@ export function lastWords(branch: readonly unknown[], branchId: string, maxChars
   let previous: ConversationItem | undefined;
   if (!latest) for (let index = from - 1; index >= 0 && !previous; index -= 1) previous = saidTexts(branch[index]).at(-1);
   const shown = ({ text }: { text: string }) => cutText(text.trim(), maxChars);
-  const drawings = lastDrawings(branch, from);
+  const drawings = turnDrawings(branch, from);
   return {
     ...(lastPrompt ? { lastPrompt, ...(mine.at === undefined ? {} : { lastPromptAt: mine.at }) } : {}),
     ...(latest ? { lastMessage: shown(latest), ...(latest.at === undefined ? {} : { lastMessageAt: latest.at }), ...(live ? { writing: true as const } : {}),
-      ...(mine ? { turn: { branchId, user: mine.id, messages: said.length + (live ? 1 : 0), ...(live ? {} : { latest: recorded!.id }) } } : {}) } : {}),
+      ...(mine ? { turn: { branchId, user: mine.id, messages: said.length + (live ? 1 : 0), ...(live ? {} : { latest: recorded!.id }), ...(drawings.rest ? { drawings: drawings.rest } : {}) } } : {}) } : {}),
     ...(previous ? { previousMessage: { text: shown(previous), ...(previous.at === undefined ? {} : { at: previous.at }) } } : {}),
-    ...(drawings.length ? { drawings: { branchId, calls: drawings } } : {}),
+    ...(drawings.newest.length ? { drawings: { branchId, calls: drawings.newest } } : {}),
   };
 }
 

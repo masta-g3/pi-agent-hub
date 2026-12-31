@@ -419,7 +419,7 @@ const validLastWords = (value: Record<string, unknown>, live: boolean): boolean 
   (value.lastMessage === undefined ? value.lastMessageAt === undefined && value.turn === undefined : messageText(value.lastMessage) && optionalTime(value.lastMessageAt))
   && (value.writing === undefined || live && value.writing === true && value.lastMessage !== undefined)
   && (value.lastPrompt === undefined ? value.lastPromptAt === undefined : typeof value.lastPrompt === "string" && [...value.lastPrompt].length <= PROMPT_LABEL_CHARS + 1 && optionalTime(value.lastPromptAt))
-  && (value.turn === undefined || isObject(value.turn) && identifier(value.turn.branchId) && typeof value.turn.user === "string" && optionalCount(value.turn.messages) && value.turn.messages !== undefined && optionalText(value.turn.latest))
+  && (value.turn === undefined || isObject(value.turn) && identifier(value.turn.branchId) && typeof value.turn.user === "string" && optionalCount(value.turn.messages) && value.turn.messages !== undefined && optionalText(value.turn.latest) && optionalCount(value.turn.drawings))
   && (value.previousMessage === undefined || value.lastMessage === undefined && isObject(value.previousMessage) && messageText(value.previousMessage.text) && optionalTime(value.previousMessage.at))
   && (value.drawings === undefined || isObject(value.drawings) && identifier(value.drawings.branchId) && Array.isArray(value.drawings.calls) && value.drawings.calls.length > 0 && value.drawings.calls.length <= LAST_DRAWINGS_MAX
     && value.drawings.calls.every((drawing) => isObject(drawing) && validToolCall(drawing.call) && optionalText(drawing.title)));
