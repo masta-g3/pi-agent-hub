@@ -9,11 +9,11 @@ Hub shows which agents need you, lets you answer without opening them, and keeps
 [Quick start](#quick-start) · [Web app](#web-app) · [Terminal dashboard](#terminal-dashboard) · [Integrations](#integrations) · [Documentation](#documentation)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/masta-g3/pi-agent-hub/main/assets/pi-agent-hub-web-dark.png">
-  <img src="https://raw.githubusercontent.com/masta-g3/pi-agent-hub/main/assets/pi-agent-hub-web.png" alt="The pi-hub web app: the list and a conversation on a desktop, and a question being answered on a phone">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/masta-g3/pi-agent-hub/main/assets/pi-agent-hub-web-loop-dark.gif">
+  <img src="https://raw.githubusercontent.com/masta-g3/pi-agent-hub/main/assets/pi-agent-hub-web-loop.gif" alt="The pi-hub web app: open the next request, answer an agent's question, then reply to another agent">
 </picture>
 
-*The web app: follow an agent's work on your computer, answer another one from your phone. The sessions are examples.*
+*The web app: go to the next request, answer it, and the one after it opens. The sessions are examples.*
 
 ## The idea
 
@@ -63,6 +63,13 @@ pi-hub web      # http://127.0.0.1:4747
 
 The server listens on your computer only and has no login. To open it on your phone, publish it on your private network with Tailscale Serve. **Do not put it on the public internet**: anyone who can open it can control your agents.
 
+Follow an agent's work on your computer, and answer another one from your phone:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/masta-g3/pi-agent-hub/main/assets/pi-agent-hub-web-dark.png">
+  <img src="https://raw.githubusercontent.com/masta-g3/pi-agent-hub/main/assets/pi-agent-hub-web.png" alt="The pi-hub web app: the list and a conversation on a desktop, and a question being answered on a phone">
+</picture>
+
 See [Web app setup](docs/CONFIG.md#web-app) and [how to use it](docs/WEB.md).
 
 ### Interactive visuals
@@ -97,13 +104,6 @@ They work in any session, with no extra package. See [how to use them](docs/WEB.
 | `?` / `q` | Help / quit the dashboard; agents keep running |
 
 See [all keys](docs/FEATURES.md#dashboard-keys).
-
-Answer one request and go to the next:
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/masta-g3/pi-agent-hub/main/assets/pi-agent-hub-daily-loop-dark.gif">
-  <img src="https://raw.githubusercontent.com/masta-g3/pi-agent-hub/main/assets/pi-agent-hub-daily-loop.gif" alt="The daily loop: next request, answer on the card, next request">
-</picture>
 
 ## Integrations
 

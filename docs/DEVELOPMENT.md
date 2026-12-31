@@ -180,7 +180,8 @@ To learn whether a change to the page reads better, show fresh judges matched sc
 
 The screenshots in `assets/` come from the real code with anonymized sample sessions, not from a live Hub. Each has a light and a dark version (`-dark`). After a visible dashboard or web change, draw them all again with `agent-work/tickets/dashboard-polish-003/render.sh`; `notes.md` beside it has the command and what it needs. Look at each image before you commit it.
 
-- `pi-agent-hub-dashboard` and `pi-agent-hub-daily-loop`: the dashboard renderer and `SessionsView`, driven by real keys, in Nerd Font mode.
+- `pi-agent-hub-dashboard`: the dashboard renderer, in Nerd Font mode.
+- `pi-agent-hub-web-loop`: the `readme loop` web check, real clicks through two requests, as an animated GIF.
 - `pi-agent-hub-web`: the `readme screenshots` web check, a conversation on a desktop and a question on a phone, side by side on a transparent background.
 - `pi-agent-hub-visual`: the same web check, an interactive visual in a conversation.
 

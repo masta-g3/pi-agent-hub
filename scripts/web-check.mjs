@@ -14092,6 +14092,70 @@ check("readme screenshots", async (page) => {
   }
 });
 
+/** The README's web loop, one PNG per frame and `loop.json` with how long each shows: Next request, an answer, a reply. */
+check("readme loop", async (page) => {
+  if (!process.env.SHOTS) return;
+  reset(README_FLEET().map((row) => ({ ...row, cwd: `/src/${row.group}` })));
+  if (process.env.README_THEME) world.theme = webThemeSheet({ fixed: webTheme(JSON.parse(readFileSync(process.env.README_THEME, "utf8"))) });
+  world.pending.set("docs", [DOCS_QUESTION]);
+  world.busy.add("panel");
+  world.record = true;
+  const start = Date.now() - 540_000;
+  say("panel", "user", "Add guest checkout. Keep the cart if a payment fails.", start);
+  say("panel", "assistant", "Guests can check out **without an account**.\n\n- **Address first.** It is checked before payment.\n- **The cart stays.** A failed payment keeps every item.\n\nNext is the payment form.", start + 400_000);
+  world.said.set("docs", "I rewrote the 1.2 changelog. Two releases touch *inline answers*, so I need to know which one lists it.");
+  world.said.set("sched", "Fixed three scheduler faults. Every job ran clean twice.");
+  const works = (id, tool, detail) => change(() => { world.sessions = world.sessions.map((row) => row.id === id ? { ...row, status: "running", lastActivityAt: Date.now(), context: undefined, activity: { current: { tool, detail, at: Date.now() } } } : row); });
+  world.onAnswer = (id) => works(id, "edit", "CHANGELOG.md");
+  const context = await page.context().browser().newContext({ viewport: { width: 920, height: 640 }, colorScheme: "dark", deviceScaleFactor: 2 });
+  const view = await context.newPage();
+  const frames = [];
+  const snap = async (hold, settle = 350) => { await view.waitForTimeout(settle); await view.screenshot({ path: join(process.env.SHOTS, `f${frames.length}.png`) }); frames.push({ hold }); };
+  try {
+    await open(view, "/#/s/panel");
+    await view.getByText("Next is the payment form.").waitFor();
+    // The headless page draws no pointer; this one follows the real one.
+    await view.evaluate(() => {
+      const pointer = document.createElement("div");
+      pointer.style.cssText = "position:fixed;z-index:99999;left:0;top:0;width:22px;height:22px;pointer-events:none";
+      pointer.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22"><path d="M4 2l15 11.5h-7.2L8 20.5z" fill="#fff" stroke="#111" stroke-width="1.6" stroke-linejoin="round"/></svg>';
+      document.body.append(pointer);
+      addEventListener("mousemove", ({ clientX, clientY }) => { pointer.style.transform = `translate(${clientX - 4}px, ${clientY - 2}px)`; }, true);
+    });
+    let at = [560, 420];
+    const point = async (target, hold) => {
+      const box = await target.boundingBox(), from = at;
+      at = [box.x + box.width / 2, box.y + box.height / 2];
+      for (const part of [0.2, 0.5, 0.8, 0.95]) { await view.mouse.move(...at.map((to, axis) => from[axis] + (to - from[axis]) * part)); await snap(0.05, 0); }
+      await view.mouse.move(...at);
+      await snap(hold);
+    };
+    const press = async () => { await view.mouse.down(); await view.mouse.up(); };
+    await view.mouse.move(...at);
+    await snap(1.8);
+    await point(view.getByRole("button", { name: /^Next request/u }).first(), 0.8);
+    await press();
+    await view.locator(".question .option").first().waitFor();
+    await snap(2.2);
+    await point(view.locator(".question .option").first(), 0.5);
+    await press();
+    await snap(0.9);
+    await point(view.getByRole("button", { name: "Send answer" }), 0.7);
+    await press();
+    await view.getByText("Fixed three scheduler faults").first().waitFor();
+    await snap(2.4);
+    const box = view.locator("textarea:visible").last();
+    await point(box, 0.4);
+    await press();
+    for (const text of ["Yes, merge", "Yes, merge them."]) { await box.fill(text); await snap(0.4); }
+    await point(view.getByRole("button", { name: "Send", exact: true }), 0.7);
+    await press();
+    works("sched", "bash", "git merge nightly-fix");
+    await snap(2.8);
+    writeFileSync(join(process.env.SHOTS, "loop.json"), JSON.stringify(frames));
+  } finally { await context.close(); }
+});
+
 /** A busy fleet on the board: every state, a full and an empty step, another workflow and sessions without one. */
 const BOARD_SHOT_FLEET = () => {
   const minutes = (n) => Date.now() - n * 60_000;

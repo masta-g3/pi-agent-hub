@@ -11,9 +11,7 @@ for look in latte: mocha:-dark; do
   uv run -q --with pillow "$D/compose.py" "$out/readme-web-visual.png" "assets/pi-agent-hub-visual$end.png"
   node "$D/page.mjs" '[[116,34,"panel"]]' "$out/out.html"
   node "$D/snap.mjs" "assets/pi-agent-hub-dashboard$end.png" "$out/out.html"
-  W=116 H=32 node "$D/gif.mjs" > "$out/frames.json"
-  node "$D/frames-html.mjs" "$out/frames.json" "$out"
-  node "$D/snapall.mjs" "$out" 6
-  uv run -q --with pillow "$D/encode.py" "$out/frames.json" "$out" "assets/pi-agent-hub-daily-loop$end.gif"
+  SHOTS=$out node scripts/web-check.mjs "readme loop"
+  uv run -q --with pillow "$D/encode-web.py" "$out" "assets/pi-agent-hub-web-loop$end.gif"
   rm -r "$out"
 done
