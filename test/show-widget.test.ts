@@ -139,6 +139,19 @@ test("the last words name the newest three drawings since your prompt, by the ca
   assert.equal(lastWords([...asks, says("z", { type: "text", text: "Done" })], "b1", 100).turn?.drawings, undefined);
 });
 
+test("the last words count the turn's questions that you answered or cancelled", () => {
+  const ask = (id: string) => ({ type: "toolCall", id, name: "ask_user_question", arguments: { questions: [{ question: "Which?", header: "H", options: [{ label: "A", description: "a" }, { label: "B", description: "b" }] }] } });
+  const told = (id: string, details: unknown, over = {}) => result(id, { toolName: "ask_user_question", details, ...over });
+  const answered = { cancelled: false, answers: [{ questionIndex: 0, question: "Which?", kind: "option", answer: "A" }] };
+  const you = entry("u", { role: "user", content: "Go" });
+  const branch = [entry("u0", { role: "user", content: "Before" }), says("o", ask("q0")), told("q0", answered), you, says("a", { type: "text", text: "Pick" }, ask("q1")), told("q1", answered), says("b", ask("q2")), told("q2", { cancelled: true, answers: [] }),
+    says("c", ask("q3")), told("q3", undefined, { isError: true }), says("d", ask("open"))];
+  assert.equal(lastWords(branch, "b1", 100).turn?.questions, 2);
+  const listed = readConversation(branch, { branchId: "b1" }).items;
+  assert.equal(listed.slice(listed.findIndex((item) => item.id === "u")).filter((item) => item.exchange).length, 2, "as many as the conversation shows");
+  assert.equal(lastWords([you, says("a", { type: "text", text: "Pick" }, ask("q1"))], "b1", 100).turn?.questions, undefined);
+});
+
 test("the bridge gives one drawing exactly, only on the shown branch and only for a parent", async () => {
   const dir = await mkdtemp("/tmp/hc-draw.");
   const env = { PI_AGENT_HUB_DIR: dir };

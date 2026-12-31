@@ -1,6 +1,6 @@
 // Web app for pi-agent-hub. Producer text only ever reaches the page through text nodes.
 import { acceptPage, callParts, callResult, clearTranscript, newTranscript, runSummary, shownItems, sizeLabel, toolCount, hunkLabel, olderLabel, otherChanges, patchPath, splitOlder, groupSummary, partsSummary, runParts, runningLabel } from "/transcript.js";
-import { earlierLabel, earlierRows, findWhole, isCut, messageTitle, newEarlier, readEarlier, readWhole, sameTurn, showNewest, wantsWhole, wholeOf, withDrawings } from "/earlier.js";
+import { earlierRows, exchangeTitle, findWhole, isCut, messageTitle, newEarlier, readEarlier, readWhole, sameTurn, showNewest, wantsWhole, wholeOf, withAsides } from "/earlier.js";
 import { editRefusal, settleSent, settleWaiting, storedEdit, waitingTurns } from "/chat.js";
 import { editablePrompt, promptHistory, promptLabel, readBack, QUEUED_SENT, QUEUED_WHEN, queuedLabel, queuedLines, queuedRest, repeatsText, splitPrompt } from "/prompt.js";
 import { closeOpenMarks, diffNodes, renderMarkdown } from "/markdown.js";
@@ -3420,26 +3420,29 @@ function questionFold(label, body) {
 }
 
 /** Read the answers first. Opening a question recovers the meaning of every option, including the chosen ones. */
+const exNote = (text) => h("div", { class: "ex-note" }, h("span", { class: "muted" }, "Note"), h("span", { class: "pre" }, text));
+const exPrompt = (q) => h("div", { class: "md" }, renderMarkdown(q.question, h));
+const exOptions = (q) => h("ul", { class: "ex-options" }, q.options.map((option) => h("li", {},
+  h("span", { class: "ex-mark" }, option.chosen && [h("span", { "aria-hidden": "true" }, nerd.ready), h("span", { class: "sr" }, "Chosen: ")]),
+  h("div", { class: "pre" }, h("span", { class: "ex-label" }, option.label), recommendedBadge(option), option.description && h("div", { class: "option-desc" }, option.description)))));
+/** All of it at once, for a row that was opened to read it. */
+const exchangeWhole = ({ questions, note, cancelled }) => [cancelled && h("p", { class: "notice" }, "Cancelled without an answer"), questions.map((q) => h("div", { class: "ex" }, exPrompt(q), exOptions(q),
+  q.typed && h("div", { class: "ex-note" }, h("span", { class: "muted" }, "You"), h("span", { class: "pre" }, q.typed)), q.unanswered && h("p", { class: "notice" }, "Not answered"), q.note && exNote(q.note))), note && exNote(note)];
 function exchangeBody({ questions, note, cancelled }) {
-  const prompt = (q) => h("div", { class: "md" }, renderMarkdown(q.question, h));
-  const options = (q) => h("ul", { class: "ex-options" }, q.options.map((option) => h("li", {},
-    h("span", { class: "ex-mark" }, option.chosen && [h("span", { "aria-hidden": "true" }, nerd.ready), h("span", { class: "sr" }, "Chosen: ")]),
-    h("div", { class: "pre" }, h("span", { class: "ex-label" }, option.label), recommendedBadge(option), option.description && h("div", { class: "option-desc" }, option.description)))));
-  const noteLine = (text) => h("div", { class: "ex-note" }, h("span", { class: "muted" }, "Note"), h("span", { class: "pre" }, text));
   if (cancelled) return h("div", { class: "turn-body" }, h("strong", {}, "Cancelled without an answer"),
-    questionFold(`Show ${plural(questions.length, "question")}`, questions.map((q) => [prompt(q), options(q)])), note && noteLine(note));
+    questionFold(`Show ${plural(questions.length, "question")}`, questions.map((q) => [exPrompt(q), exOptions(q)])), note && exNote(note));
   const count = questions.filter((q) => !q.unanswered).length;
   return h("div", { class: "turn-body" }, h("div", { class: "ex-head" },
     count < questions.length ? `${count} of ${questions.length} answered` : count === 1 ? "Your answer" : "Your answers",
     h("span", { class: "muted" }, "Open a question for options")), questions.map((q) => {
     const picked = q.options.filter((option) => option.chosen).map((option) => option.label);
     if (q.typed) picked.push(q.typed);
-    return questionFold(h("div", { class: "ex" }, prompt(q),
+    return questionFold(h("div", { class: "ex" }, exPrompt(q),
       picked.length ? h("div", { class: "ex-picked" }, h("span", { class: "muted" }, "You"),
         h("ul", {}, picked.map((label) => h("li", { class: "ex-label pre" }, label))))
         : h("p", { class: "notice" }, q.unanswered ? "Not answered" : "No options selected"),
-      q.note && noteLine(q.note)), options(q));
-  }), note && noteLine(note));
+      q.note && exNote(q.note)), exOptions(q));
+  }), note && exNote(note));
 }
 
 // ---- pictures in your messages: read one at a time near the screen, drawn on canvases, page memory only ----
@@ -7530,7 +7533,7 @@ async function loadEarlierRows(session, memo, words, older = false) {
   }
 }
 
-const seenOf = ({ turn }) => `${turn.messages} ${turn.drawings ?? 0}`;
+const seenOf = ({ turn }) => `${turn.messages} ${turn.drawings ?? 0} ${turn.questions ?? 0}`;
 
 /** Open or fold them; they open at the newest ones, each closed. */
 function toggleEarlier(session, memo, words) {
@@ -7562,6 +7565,17 @@ function earlierRow(item, memo, id = item.id) {
   } }, item.at !== undefined && h("span", { class: "log-age", "data-at": String(item.at) }, ageShort(item.at)), h("span", { class: "earlier-mark" }), h("span", { class: "earlier-title" }));
   return h("li", { class: "earlier-row" }, head);
 }
+/** An earlier questionnaire: your answer and what was asked on a line, and opened, each question with its options. */
+function showEarlierQuestion(li, { exchange }, open) {
+  const [head, body] = li.children;
+  if (!li.hubTitled) {
+    const { answer, question } = li.hubTitled = exchangeTitle(exchange);
+    head.lastChild.replaceChildren(h("span", { class: "label" }, "Question"), " ", h("strong", {}, answer), ` · ${question}`);
+  }
+  li.classList.toggle("open", open);
+  head.setAttribute("aria-expanded", String(open));
+  if (!open) body?.remove(); else if (!body) li.append(h("div", { class: "earlier-asked" }, exchangeWhole(exchange)));
+}
 /** An earlier drawing: its title on a line, and opened, the drawing itself. A closed one stops. */
 function showEarlierDrawing(li, { call, title = "Drawing" }, open, draw) {
   const [head, body] = li.children;
@@ -7587,7 +7601,8 @@ function showEarlierRow(li, { text }, open) {
 function syncAgent(root, session, memo, words, cut, drawn, repeats = false) {
   const count = words.turn ? words.turn.messages - 1 : 0;
   const pictures = drawn && words.turn?.drawings || 0;
-  const folded = count + pictures > 0;
+  const questions = drawn && words.turn?.questions || 0;
+  const folded = count + pictures + questions > 0;
   const earlier = folded && memo.earlier?.open ? memo.earlier : undefined;
   const age = words.lastMessageAt !== undefined;
   // The keys outlive a poll: they act on the words shown when they are pressed.
@@ -7604,7 +7619,8 @@ function syncAgent(root, session, memo, words, cut, drawn, repeats = false) {
     ["key", true, folded && (() => h("button", { class: "fold-key earlier-key", type: "button", onpointerdown: (event) => event.preventDefault(), onclick: () => toggleEarlier(session, memo, root.hubWords) }))],
   ]);
   const toggle = head?.querySelector(".earlier-key");
-  const label = `${earlier ? "Hide " : ""}${!count ? plural(pictures, "earlier drawing") : `${earlierLabel(count)}${pictures && !earlier ? `, ${plural(pictures, "drawing")}` : ""}`}`;
+  const held = [[count, "message"], [pictures, "drawing"], [questions, "question"]].filter(([number]) => number).map(([number, word], at) => plural(number, at ? word : `earlier ${word}`));
+  const label = `${earlier ? "Hide " : ""}${held.slice(0, earlier ? 1 : undefined).join(", ")}`;
   if (toggle && toggle.textContent !== label) toggle.textContent = label;
   toggle?.setAttribute("aria-expanded", String(Boolean(earlier)));
   if (!repeats) showWords(root.hubParts.get("said").el, session, memo, words, cut);
@@ -7612,7 +7628,7 @@ function syncAgent(root, session, memo, words, cut, drawn, repeats = false) {
   const { loading, error } = earlier;
   const said = earlierRows(earlier, words);
   const { older } = said;
-  const rows = drawn ? withDrawings(earlier, said, drawn.shown) : said.rows;
+  const rows = drawn ? withAsides(earlier, said, drawn.shown) : said.rows;
   const list = root.hubParts.get("earlier").el;
   const read = (more) => () => void loadEarlierRows(session, memo, root.hubWords, more);
   const onOlder = document.activeElement?.matches(".earlier-older") && list.contains(document.activeElement);
@@ -7631,7 +7647,7 @@ function syncAgent(root, session, memo, words, cut, drawn, repeats = false) {
   for (const item of rows) {
     const id = item.id ?? `d:${item.call}`;
     const row = list.hubParts.get(`m:${id}`).el;
-    if (item.call) showEarlierDrawing(row, item, earlier.row === id, drawn.draw); else showEarlierRow(row, item, earlier.row === id);
+    if (item.call) showEarlierDrawing(row, item, earlier.row === id, drawn.draw); else if (item.exchange) showEarlierQuestion(row, item, earlier.row === id); else showEarlierRow(row, item, earlier.row === id);
   }
   // The last of them came: the key is gone, and the keyboard goes on from the first row.
   if (onOlder && !more) list.querySelector(".earlier-head")?.focus({ preventScroll: true });
@@ -7852,7 +7868,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ...progressParts, waiting.part,
   ];
   // The same block under a request, which its latest message can repeat.
-  const talk = [you, ...drawings, ["agent", true, message && (showMessage || words.turn?.messages > 1 || words.turn?.drawings) && (() => cardField("Agent", h("div", { class: "agent-said" })))]];
+  const talk = [you, ...drawings, ["agent", true, message && (showMessage || words.turn?.messages > 1 || words.turn?.drawings || words.turn?.questions) && (() => cardField("Agent", h("div", { class: "agent-said" })))]];
   const goalFact = ["goal", goal, goal && (() => cardField("Goal", goal))];
   // An orchestrator's tickets are its work: they follow the goal, what was said and what it does now.
   const runFact = ["run", true, card?.run && (() => h("section", { class: "preview-run", "aria-label": "Run" }))];

@@ -387,8 +387,8 @@ export function liveText(branch: readonly unknown[], message: unknown): LiveText
   return { at, text };
 }
 
-/** The agent's messages since your last one: `latest` is absent while the newest is still being written. `drawings` counts those `LastDrawings` leaves out. */
-export interface TurnMessages { branchId: string; user: string; messages: number; latest?: string; drawings?: number }
+/** The agent's messages since your last one: `latest` is absent while the newest is still being written. `drawings` counts those `LastDrawings` leaves out, `questions` the questionnaires you answered or cancelled. */
+export interface TurnMessages { branchId: string; user: string; messages: number; latest?: string; drawings?: number; questions?: number }
 /** What you and the agent said last on the live branch, as the overviews show it. An older bridge sends only the texts. */
 export interface LastWords {
   /**
@@ -472,6 +472,22 @@ function turnDrawings(branch: readonly unknown[], from: number): { newest: LastD
   return { newest, rest };
 }
 
+/** The questionnaires after `from` that the conversation shows with what became of them. */
+function turnQuestions(branch: readonly unknown[], from: number): number {
+  const asked = new Map<unknown, Question[]>();
+  let count = 0;
+  for (const entry of branch.slice(from + 1)) {
+    for (const block of saidBy(entry, "assistant")?.content ?? []) {
+      const params = isObject(block) && block.type === "toolCall" && block.name === "ask_user_question" ? questions(block.arguments) : undefined;
+      if (params) asked.set((block as RecordValue).id, params);
+    }
+    const message = isObject(entry) && isObject(entry.message) ? entry.message : undefined;
+    const params = message?.role === "toolResult" && message.isError !== true ? asked.get(message.toolCallId) : undefined;
+    if (params && answerOf(message!.details, params)) count += 1;
+  }
+  return count;
+}
+
 /**
  * The last words of the supplied branch, read from its end; no search and no file access. An agent message is a text item
  * of `readConversation()`, so the count and ids match the conversation, and one still being written (`live`) is the
@@ -494,10 +510,11 @@ export function lastWords(branch: readonly unknown[], branchId: string, maxChars
   if (!latest) for (let index = from - 1; index >= 0 && !previous; index -= 1) previous = saidTexts(branch[index]).at(-1);
   const shown = ({ text }: { text: string }) => cutText(text.trim(), maxChars);
   const drawings = turnDrawings(branch, from);
+  const answered = turnQuestions(branch, from);
   return {
     ...(lastPrompt ? { lastPrompt, ...(mine.at === undefined ? {} : { lastPromptAt: mine.at }) } : {}),
     ...(latest ? { lastMessage: shown(latest), ...(latest.at === undefined ? {} : { lastMessageAt: latest.at }), ...(live ? { writing: true as const } : {}),
-      ...(mine ? { turn: { branchId, user: mine.id, messages: said.length + (live ? 1 : 0), ...(live ? {} : { latest: recorded!.id }), ...(drawings.rest ? { drawings: drawings.rest } : {}) } } : {}) } : {}),
+      ...(mine ? { turn: { branchId, user: mine.id, messages: said.length + (live ? 1 : 0), ...(live ? {} : { latest: recorded!.id }), ...(drawings.rest ? { drawings: drawings.rest } : {}), ...(answered ? { questions: answered } : {}) } } : {}) } : {}),
     ...(previous ? { previousMessage: { text: shown(previous), ...(previous.at === undefined ? {} : { at: previous.at }) } } : {}),
     ...(drawings.newest.length ? { drawings: { branchId, calls: drawings.newest } } : {}),
   };
@@ -725,7 +742,7 @@ export function readConversation(
       const full = joins && (last.tools?.length ?? 0) >= TOOL_LINES_MAX;
       const target: ConversationItem = joins && !full ? last : { id: full ? `${entryId}:c${index}` : id, role: "assistant", text: "", interim: true, ...(at === undefined ? {} : { at }) };
       if (target !== last) items.push(target);
-      const tool = actionTool(block.name);
+      const tool = actionTool(block.name, block.arguments);
       if (!tool) { target.moreTools = (target.moreTools ?? 0) + 1; continue; }
       const detail = actionDetail(block.name, block.arguments, options.cwd);
       const call = `${entryId}:${index}`;

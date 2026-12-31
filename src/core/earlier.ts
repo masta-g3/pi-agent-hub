@@ -1,6 +1,6 @@
 // The agent's earlier messages of one turn, as rows: shared by the dashboard card and the web page, which loads the
 // compiled file. So it uses no Node API and imports only the transcript beside it.
-import type { ConversationItem, ConversationPage, ConversationRead, LiveText, TurnMessages } from "./conversation.js";
+import type { ConversationItem, ConversationPage, ConversationRead, Exchange, LiveText, TurnMessages } from "./conversation.js";
 import { acceptPage, newTranscript, type Transcript } from "./transcript.js";
 
 /** Rows shown at first, the newest ones, and how many more **Show older** adds of those already read. */
@@ -17,7 +17,6 @@ export const newEarlier = ({ branchId, user }: TurnMessages): Earlier => ({ chat
 export const sameTurn = ({ turn }: Earlier, now: TurnMessages | undefined): boolean => now?.branchId === turn.branchId && now.user === turn.user;
 /** How many messages come before the latest one; unknown from an older bridge. */
 export const earlierCount = (turn: TurnMessages | undefined): number | undefined => turn && Math.max(0, turn.messages - 1);
-export const earlierLabel = (count: number): string => `${count} earlier message${count === 1 ? "" : "s"}`;
 
 /**
  * The messages before the latest one, as far as they are read: the conversation's own items after your message, by id. A
@@ -48,16 +47,21 @@ export function earlierRows(earlier: Earlier, words: TurnWords): { rows: Convers
 }
 /** A drawing among the rows, by its call; `at` is that of the note it follows. */
 export interface EarlierDrawing { call: string; title?: string; at?: number }
-/** The rows with the turn's drawings where the agent made them, without those in `shown`; ones older than the first row wait for it. */
-export function withDrawings({ chat, turn }: Earlier, { rows, older }: { rows: ConversationItem[]; older: boolean }, shown: ReadonlySet<string>): (ConversationItem | EarlierDrawing)[] {
+/** The rows with the turn's answered questions and its drawings where they came, without the drawings in `shown`; ones older than the first row wait for it. */
+export function withAsides({ chat, turn }: Earlier, { rows, older }: { rows: ConversationItem[]; older: boolean }, shown: ReadonlySet<string>): (ConversationItem | EarlierDrawing)[] {
   const user = chat.items.findIndex((item) => item.id === turn.user);
   if (!rows.length && user < 0) return rows;
   const from = chat.items.slice(older ? chat.items.indexOf(rows[0]!) : user + 1);
   const next = from.findIndex((item) => item.role === "user");
   return (next < 0 ? from : from.slice(0, next)).flatMap((item) => [
-    ...(rows.includes(item) ? [item] : []),
+    ...(item.exchange || rows.includes(item) ? [item] : []),
     ...(item.tools ?? []).flatMap(({ widget, call, detail }) => widget && call && !shown.has(call) ? [{ call, ...(detail ? { title: detail } : {}), ...(item.at === undefined ? {} : { at: item.at }) }] : []),
   ]);
+}
+/** An answered questionnaire on one line: what you chose or typed, then what was asked. */
+export function exchangeTitle({ questions, cancelled }: Exchange): { answer: string; question: string } {
+  const answers = questions.flatMap((q) => [...q.options.filter((option) => option.chosen).map((option) => option.label), ...(q.typed ? [messageTitle(q.typed)] : [])]);
+  return { answer: cancelled ? "Cancelled" : answers.join(", ") || "Not answered", question: questions.map((q) => messageTitle(q.question)).join(" ") };
 }
 /** Back to the newest rows; none while what is read is not proven to be this turn's. */
 export function showNewest(earlier: Earlier, words: TurnWords): void {

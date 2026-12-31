@@ -19,8 +19,17 @@ export const CONVERSATION_TOOLS = new Set(["ask_user_question", "hand_off"]);
 /** A call that draws HTML or SVG for the web conversation, from Hub's own tool or another package's of the same shape. */
 export const isDrawing = (toolName: string): boolean => /^(?:mcp__.*__)?show_widget$/u.test(toolName);
 
+/** The skill a call loads, by its folder as Pi names it: the agent reads its `SKILL.md`. */
+function loadedSkill(toolName: string, args: unknown): string | undefined {
+  if (toolName !== "read" || !args || typeof args !== "object") return undefined;
+  const { path, file_path } = args as Record<string, unknown>;
+  const file = typeof path === "string" ? path : file_path;
+  return typeof file === "string" ? /([^/\\]+)[/\\]SKILL\.md$/u.exec(file)?.[1] : undefined;
+}
+
 /** The name a tool call shows under: a short label, or the tool's own name without an MCP server prefix. */
-export function actionTool(toolName: string): string {
+export function actionTool(toolName: string, args?: unknown): string {
+  if (loadedSkill(toolName, args)) return "skill";
   if (isDrawing(toolName)) return "drawing";
   // An own key only: a tool named `constructor` must not read Object's prototype.
   const label = Object.hasOwn(TOOL_LABELS, toolName) ? TOOL_LABELS[toolName]! : toolName.replace(/^mcp__.*__/u, "");
@@ -32,8 +41,10 @@ function argumentText(toolName: string, args: unknown, cwd: string | undefined):
   if (!args || typeof args !== "object" || Array.isArray(args)) return undefined;
   const input = args as Record<string, unknown>;
   const text = (value: unknown) => typeof value === "string" && value.trim() ? value : undefined;
-  let detail: string | undefined;
-  if (PATH_TOOLS.has(toolName)) {
+  let detail = loadedSkill(toolName, args);
+  if (detail) {
+    // Its path says no more than its name.
+  } else if (PATH_TOOLS.has(toolName)) {
     const path = text(input.path) ?? text(input.file_path);
     detail = cwd && path?.startsWith(`${cwd}/`) ? path.slice(cwd.length + 1) : path;
   } else if (toolName === "bash") {

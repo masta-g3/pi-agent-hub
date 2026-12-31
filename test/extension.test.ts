@@ -1247,6 +1247,12 @@ test("tool details drop a leading cd and stay one bounded line; conversation too
   assert.equal(actionDetail("bash", { command: "cd \"/a b\"; git status" }, "/repo"), "git status");
   assert.equal(actionDetail("bash", { command: "ls -la" }, "/repo"), "ls -la");
   assert.equal(actionDetail("read", { path: "/repo/src/a.ts" }, "/repo"), "src/a.ts");
+  const { actionTool } = await import("../src/core/tool-action.js");
+  const named = (tool: string, args: unknown) => [actionTool(tool, args), actionDetail(tool, args, "/repo")];
+  assert.deepEqual(named("read", { path: "/home/me/.agents/skills/commit/SKILL.md", offset: 5 }), ["skill", "commit"]);
+  assert.deepEqual(named("read", { file_path: "/repo/.pi/skills/plan-md/SKILL.md" }), ["skill", "plan-md"]);
+  assert.deepEqual(named("read", { path: "/repo/skills/MY-SKILL.md" }), ["read", "skills/MY-SKILL.md"]);
+  assert.deepEqual(named("edit", { path: "/repo/skills/commit/SKILL.md" }), ["edit", "skills/commit/SKILL.md"]);
   assert.equal([...actionDetail("bash", { command: "x".repeat(300) }, "/repo")!].length, 100);
 });
 

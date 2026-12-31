@@ -32,7 +32,7 @@ A preview shows what the session wants, what the agent last said, and what it do
 - **An error** shows the reason. **Resume** restarts a stopped session. After **Turn failed** or **Interrupted**, reply to continue.
 - **Without a request**, it reads in order: **Goal**, **You**, [drawings](#drawings), **Agent**, **Now**, an orchestrator's tickets, the workflow step, **Tasks**, and **Queued** messages.
 
-Under a request or an unfinished turn, what was said shows in the same way, below it. **3 earlier messages** lists what the agent wrote before its latest message, with the [drawings](#drawings) it made. Tap one to open it there. **Show full message** opens a long one, whole up to 64 KB.
+Under a request or an unfinished turn, what was said shows in the same way, below it. **3 earlier messages** lists what the agent wrote before its latest message, with the [drawings](#drawings) it made and the questions you answered. Tap one to open it there: a question shows your answer first, then all its options. **Show full message** opens a long one, whole up to 64 KB.
 
 The evidence key says what it opens: **Review diff**, **Open file**, **View PR #42**, or **Open** with the site's name. A website opens on the device you use. See [Inspect a handoff](FEATURES.md#inspect-a-handoff) and [Changed files](FEATURES.md#changed-files) for what Hub can show, and what it hides because it may be secret.
 

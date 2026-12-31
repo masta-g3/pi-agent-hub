@@ -690,7 +690,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     const script = event.toolName === "bash" && !readableCommand(text ?? "");
     if (text) callTexts.set(event.toolCallId, text);
     runCalls += 1;
-    running.set(event.toolCallId, { tool: actionTool(event.toolName), ...(detail ? { detail } : {}), ...(script ? { script: true as const } : {}), at: Date.now() });
+    running.set(event.toolCallId, { tool: actionTool(event.toolName, event.args), ...(detail ? { detail } : {}), ...(script ? { script: true as const } : {}), at: Date.now() });
     publishActivity(ctx as PiContext);
   });
   pi.on("tool_execution_end", (event, ctx) => {

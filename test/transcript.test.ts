@@ -271,3 +271,14 @@ test("an item says when the last result of its calls was recorded, and nothing w
   assert.equal(until([calls, result("c1", 4)]), undefined);
   assert.equal(until([calls, result("c1", 4), result("c2", 9)]), 9_000);
 });
+
+test("a closed line names the skills its calls loaded apart from the tools; one that failed is a tool", () => {
+  const skill = (detail: string, over = {}) => ({ tool: "skill", detail, ...over });
+  const line = (...tools: import("../src/core/conversation.js").ToolLine[]) => { const [group] = runParts([step("a", "", tools)]); return "note" in group! ? [] : groupSummary(group!).map((part) => part.text); };
+  assert.deepEqual(line(skill("commit"), { tool: "bash" }), ["1 tool", "skill commit"]);
+  assert.deepEqual(line(skill("commit"), skill("commit")), ["skill commit"]);
+  assert.deepEqual(line(skill("review"), skill("commit")), ["skills review and commit"]);
+  assert.deepEqual(line(skill("a"), skill("b"), skill("c")), ["3 skills"]);
+  assert.deepEqual(line(skill("gone", { failed: true })), ["1 tool", "1 failed"]);
+  assert.deepEqual(runSummary([step("a", "", [skill("commit"), { tool: "bash" }, { tool: "bash", failed: true }])], undefined, undefined, false).map((part) => part.text), ["Worked", "2 tools", "1 failed", "skill commit"]);
+});

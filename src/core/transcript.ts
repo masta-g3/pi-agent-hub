@@ -93,6 +93,13 @@ function workedLabel(ms: number): string {
 /** Tool calls in a run: the lines the page holds and the calls the bridge only counted. Zero from a bridge without tool lines. */
 export const toolCount = (run: readonly ConversationItem[]) => run.reduce((sum, item) => sum + (item.tools?.length ?? 0) + (item.moreTools ?? 0), 0);
 
+/** The skills these calls loaded, in words, and how many calls that were: a skill says more than one tool more. */
+function loadedSkills(lines: readonly ToolLine[]): { calls: number; text: string } {
+  const loaded = lines.filter((line) => line.tool === "skill" && line.detail && !line.failed);
+  const names = [...new Set(loaded.map((line) => line.detail))];
+  return { calls: loaded.length, text: names.length > 2 ? `${names.length} skills` : names.length ? `skill${names.length > 1 ? "s" : ""} ${names.join(" and ")}` : "" };
+}
+
 /** One part of a run's line; `fault` takes the fault tone. */
 export interface SummaryPart { text: string; fault?: true }
 /**
@@ -102,7 +109,8 @@ export interface SummaryPart { text: string; fault?: true }
 export function runSummary(run: readonly ConversationItem[], before: ConversationItem | undefined, after: ConversationItem | undefined, partial: boolean): SummaryPart[] {
   const start = run[0]!.at ?? (before?.role === "user" ? before.at : undefined);
   const end = after?.role === "assistant" ? after.at : run.at(-1)!.at;
-  const tools = toolCount(run);
+  const skills = loadedSkills(run.flatMap((item) => item.tools ?? []));
+  const tools = toolCount(run) - skills.calls;
   const failed = run.reduce((sum, item) => sum + (item.tools?.filter((tool) => tool.failed).length ?? 0), 0);
   const notes = failed ? 0 : run.filter((item) => item.text.trim()).length;
   const more = partial ? "+" : "";
@@ -112,7 +120,8 @@ export function runSummary(run: readonly ConversationItem[], before: Conversatio
     notes && `${notes}${more} ${notes === 1 && !more ? "note" : "notes"}`,
     partial && "earlier steps above",
   ].filter((part): part is string => Boolean(part)).map((text): SummaryPart => ({ text }));
-  if (failed) parts.splice(2, 0, { text: `${failed}${more} failed`, fault: true });
+  const at = tools ? 2 : 1;
+  parts.splice(at, 0, ...(failed ? [{ text: `${failed}${more} failed`, fault: true as const }] : []), ...(skills.text ? [{ text: skills.text }] : []));
   return parts;
 }
 
@@ -153,12 +162,13 @@ export function runParts(run: readonly ConversationItem[]): RunPart[] {
   return parts;
 }
 const partTools = (part: RunPart) => "note" in part ? 0 : part.lines.reduce((sum, line) => sum + ("more" in line ? line.more : 1), 0);
-/** A closed group's line: its calls, the failed ones, and the time from the first call to the last end. */
+/** A closed group's line: its calls, the failed ones, the skills it loaded, and the time from the first call to the last end. */
 export function groupSummary(group: CallGroup): SummaryPart[] {
   const failed = group.lines.filter((line) => "tool" in line && line.tool.failed).length;
   const time = group.at === undefined || group.until === undefined ? "" : spanLabel(group.until - group.at);
-  const tools = partTools(group);
-  return [{ text: `${tools} ${tools === 1 ? "tool" : "tools"}` }, ...(failed ? [{ text: `${failed} failed`, fault: true as const }] : []), ...(time ? [{ text: time }] : [])];
+  const skills = loadedSkills(group.lines.flatMap((line) => "tool" in line ? [line.tool] : []));
+  const tools = partTools(group) - skills.calls;
+  return [...(tools ? [{ text: `${tools} ${tools === 1 ? "tool" : "tools"}` }] : []), ...(failed ? [{ text: `${failed} failed`, fault: true as const }] : []), ...(skills.text ? [{ text: skills.text }] : []), ...(time ? [{ text: time }] : [])];
 }
 /** What the key above a long running turn holds: `12 earlier notes, 80 tools`; `partial` when still earlier ones are not loaded. */
 export function partsSummary(parts: readonly RunPart[], partial = false): string {

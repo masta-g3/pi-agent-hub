@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ConversationItem, ConversationPage } from "../src/core/conversation.js";
-import { earlierCount, earlierRows, findWhole, isCut, LAST_MESSAGE_CHARS, messageTitle, newEarlier, readEarlier, readWhole, showNewest, wantsWhole, wholeOf, withDrawings, type TurnWords } from "../src/core/earlier.js";
+import { earlierCount, earlierRows, exchangeTitle, findWhole, isCut, LAST_MESSAGE_CHARS, messageTitle, newEarlier, readEarlier, readWhole, showNewest, wantsWhole, wholeOf, withAsides, type TurnWords } from "../src/core/earlier.js";
 
 test("a title is the message's own first line as plain text", () => {
   for (const [text, title] of [
@@ -179,7 +179,7 @@ test("a turn's drawings stand among its earlier messages where they were made, w
   const earlier = newEarlier({ branchId: "b", user: "u", messages: 3 });
   earlier.chat.items = [you("before"), said("x", "Old", "x:1"), you("u"), said("a", "", "a:0"), said("m1", "One", "m1:1"), said("m2", "Two"), said("m3", "Latest", "m3:1", "m3:2"), you("next"), said("y", "", "y:0")];
   const words: TurnWords = { turn: { branchId: "b", user: "u", messages: 3, latest: "m3" } };
-  const listed = (shown: string[] = []) => withDrawings(earlier, earlierRows(earlier, words), new Set(shown)).map((row) => "id" in row ? row.id : row.call);
+  const listed = (shown: string[] = []) => withAsides(earlier, earlierRows(earlier, words), new Set(shown)).map((row) => "id" in row ? row.id : row.call);
   showNewest(earlier, words);
   assert.deepEqual(listed(["m3:2"]), ["a:0", "m1", "m1:1", "m2", "m3:1"]);
   // Drawings alone, once your message is read.
@@ -190,4 +190,18 @@ test("a turn's drawings stand among its earlier messages where they were made, w
   earlier.chat.before = "m1";
   earlier.first = "m2";
   assert.deepEqual(listed(), ["m2"], "an older one waits for Show older");
+});
+
+test("an answered question stands among them with your answer first, also a cancelled one, and an open one does not", () => {
+  const options = [{ label: "Keep fixed", chosen: true as const }, { label: "Blend" }];
+  const earlier = newEarlier({ branchId: "b", user: "u", messages: 2 });
+  earlier.chat.items = [{ id: "u", role: "user", text: "Go" }, { id: "m1", role: "assistant", text: "One" }, { id: "q1", role: "question", text: "Stay fixed?" }, { id: "x1", role: "answer", text: "Keep fixed", exchange: { questions: [{ question: "Stay fixed?", options }] } },
+    { id: "m2", role: "assistant", text: "Latest" }, { id: "q2", role: "question", text: "Next?" }];
+  const words: TurnWords = { turn: { branchId: "b", user: "u", messages: 2, latest: "m2" } };
+  showNewest(earlier, words);
+  assert.deepEqual(withAsides(earlier, earlierRows(earlier, words), new Set()).map((row) => "id" in row && row.id), ["m1", "x1"]);
+  const plain = [{ label: "Keep fixed" }, { label: "Blend" }];
+  assert.deepEqual(exchangeTitle({ questions: [{ question: "**Stay** fixed?", options }, { question: "Why?", options: plain, typed: "They are\nclear" }] }), { answer: "Keep fixed, They are", question: "Stay fixed? Why?" });
+  assert.equal(exchangeTitle({ cancelled: true, questions: [{ question: "Stay fixed?", options: plain }] }).answer, "Cancelled");
+  assert.equal(exchangeTitle({ questions: [{ question: "Stay fixed?", options: plain, unanswered: true }] }).answer, "Not answered");
 });

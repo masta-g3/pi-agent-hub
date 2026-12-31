@@ -20855,7 +20855,7 @@ check("overview: under any request the latest message shows cut, with the earlie
     await open(page, "/#/preview/a");
     await page.reload();
     await earlierKey(page).waitFor();
-    assert.equal((await earlierKey(page).textContent()).trim(), "5 earlier messages, 2 drawings", where);
+    assert.equal((await earlierKey(page).textContent()).trim(), "5 earlier messages, 2 drawings, 1 question", where);
     const said = page.locator(".agent-said > .preview-said > .md");
     await said.getByText("The reasons for it.").waitFor();
     const cut = () => said.evaluate((el) => el.scrollHeight > el.clientHeight + 1);
@@ -20864,10 +20864,10 @@ check("overview: under any request the latest message shows cut, with the earlie
     await page.locator(".said-key").click();
     assert.equal(await cut(), false, where);
     await earlierKey(page).click();
-    await assertSoon(async () => assert.equal((await earlierTexts(page)).length, 7, where));
+    await assertSoon(async () => assert.equal((await earlierTexts(page)).length, 8, where));
     change(() => { world.sessions = [{ ...world.sessions[0], lastActivityAt: 99 }]; });
     await page.waitForTimeout(1_700);
-    assert.deepEqual([(await earlierTexts(page)).length, await cut()], [7, false], `${where}: open across polls`);
+    assert.deepEqual([(await earlierTexts(page)).length, await cut()], [8, false], `${where}: open across polls`);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, where);
   }
   // A latest message that the request repeats is not said twice; what came before it stays.
@@ -20880,7 +20880,7 @@ check("overview: under any request the latest message shows cut, with the earlie
   await earlierKey(page).waitFor();
   assert.equal(await page.locator(".preview-said").count(), 0);
   await earlierKey(page).click();
-  await assertSoon(async () => assert.equal((await earlierTexts(page)).length, 7));
+  await assertSoon(async () => assert.equal((await earlierTexts(page)).length, 8));
   assert.equal(await page.locator(".preview-body").getByText("All done", { exact: true }).count(), 1);
   reset([session("a", { status: "waiting", ...attention("ready", "r1", "All done") })]);
   world.spoken.add("a");
@@ -20890,6 +20890,76 @@ check("overview: under any request the latest message shows cut, with the earlie
   await page.reload();
   await factOf(page, "You").waitFor();
   assert.equal(await agentOf(page).count(), 0);
+});
+
+check("overview: a question you answered stays in the earlier messages with your answer, opens there, and shows at once after you answer", async (page) => {
+  for (const width of [390, 1440]) {
+    reset([session("a", { status: "running" })]);
+    world.spoken.add("a");
+    say("a", "user", "Go");
+    say("a", "assistant", "Two layouts are possible.");
+    const id = work("a", "", [["ask_user_question", QUESTION.params, null]]).message.content.at(-1).id;
+    await page.setViewportSize({ width, height: 844 });
+    await open(page, "/#/preview/a");
+    await page.reload();
+    await agentOf(page).waitFor();
+    assert.equal(await earlierKey(page).count(), 0, "an open one is no earlier one");
+    ended("a", id, "ask_user_question", { details: { cancelled: false, answers: [{ questionIndex: 0, question: "Which layout?", kind: "option", answer: "Bubbles", notes: "Keep it small" }] } });
+    await assertSoon(async () => assert.equal(await earlierKey(page).textContent(), "1 earlier question"));
+    await earlierKey(page).click();
+    await assertSoon(async () => assert.deepEqual(await earlierTexts(page), ["Question Bubbles · Which layout?"]));
+    const row = page.locator(".earlier-head");
+    await row.click();
+    const asked = page.locator(".earlier-asked");
+    assert.match((await asked.innerText()).replace(/\s+/gu, " "), /Which layout\? Transcript Full width .*Chosen: Bubbles Messenger style Note Keep it small/u);
+    await asked.evaluate((el) => { window.keptAsked = el; });
+    work("a", "Bubbles it is.");
+    await page.locator(".agent-said > .preview-said").getByText("Bubbles it is.").waitFor();
+    await assertSoon(async () => assert.deepEqual(await earlierTexts(page), ["Two layouts are possible.", "Question Bubbles · Which layout?"]));
+    assert.equal(await asked.evaluate((el) => el === window.keptAsked), true, "it stays open as messages join");
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await row.last().click();
+    await assertSoon(async () => assert.equal(await asked.count(), 0));
+  }
+});
+
+check("a skill the agent loads is named on the folded line and in the list, not as a file", async (page) => {
+  reset([session("a")]);
+  say("a", "user", "Commit it");
+  work("a", "", [["read", { path: "/home/me/.agents/skills/commit/SKILL.md" }], ["bash", { command: "git status" }]]);
+  say("a", "assistant", "Done.");
+  await openChat(page);
+  const line = page.locator(".turn-line.worked");
+  await line.waitFor();
+  assert.match((await line.innerText()).replace(/\s+/gu, " "), /1 tool .*skill commit/u);
+  await openTurn(page);
+  await callOf(page, "commit").first().waitFor();
+  assert.equal(await callOf(page, "commit").first().locator(".tool-name").textContent(), "skill");
+  assert.equal(await page.locator(".transcript").getByText("SKILL.md").count(), 0);
+});
+
+check("overview: a long earlier-messages key wraps on a phone without covering the lines around it", async (page) => {
+  drewTwice();
+  await page.setViewportSize({ width: 360, height: 844 });
+  await open(page, "/#/preview/a");
+  await page.reload();
+  await earlierKey(page).waitFor();
+  const at = await page.evaluate(() => {
+    const words = (el) => { const range = document.createRange(); range.selectNodeContents(el); return range.getBoundingClientRect(); };
+    const [age, key, said] = [".said-head > .said-meta", ".said-head > .earlier-key", ".agent-said > .preview-said"].map((part) => words(document.querySelector(part)));
+    return { age: age.bottom, top: key.top, bottom: key.bottom, said: said.top };
+  });
+  assert.ok(at.age <= at.top + 1 && at.bottom <= at.said + 1, JSON.stringify(at));
+});
+
+if (process.env.SHOTS) check("overview: question and skill screenshots", async (page) => {
+  drewTwice();
+  work("a", "Now I commit it.", [["read", { path: "/home/me/.agents/skills/commit/SKILL.md" }], ["bash", { command: "git status --short" }], ["bash", { command: "gh pr create" }]], Date.now() - MIN);
+  for (const [size, viewport, colorScheme] of [["390", { width: 390, height: 1000 }, "light"], ["desktop", { width: 1280, height: 900 }, "dark"]]) {
+    await shoot(page, { viewport, colorScheme }, "/#/preview/a", (p) => earlierKey(p).waitFor(), `q-closed-${size}.png`);
+    await shoot(page, { viewport, colorScheme }, "/#/preview/a", async (p) => { await earlierKey(p).click(); await p.locator(".earlier-head", { hasText: "Which layout" }).click(); await p.locator(".earlier-asked").waitFor(); }, `q-open-${size}.png`);
+    await shoot(page, { viewport, colorScheme }, "/#/s/a", async (p) => { await p.locator(".turn-line.calls .turn-head").last().click(); await p.locator(".tool-run").last().waitFor(); }, `q-chat-${size}.png`);
+  }
 });
 
 if (process.env.SHOTS) check("overview: request screenshots", async (page) => {
@@ -22163,10 +22233,10 @@ check("drawing: one the preview let go stands among the earlier messages where i
     await open(page, `/${hash}`);
     await page.reload();
     await earlierKey(page).waitFor();
-    assert.equal((await earlierKey(page).textContent()).trim(), "4 earlier messages, 2 drawings");
+    assert.equal((await earlierKey(page).textContent()).trim(), "4 earlier messages, 2 drawings, 1 question");
     assert.equal(await page.locator(".drawing").count(), 0);
     await earlierKey(page).click();
-    await assertSoon(async () => assert.deepEqual(await earlierTexts(page), ["I can't say yet: the pairs are being labelled now.", "Drawing Plaza's jobs at a glance", "I don't know yet whether the error rate justifies it.", "The first error rate is in: 18 of 150.", "Drawing How the test works", "Next I'm checking the answers."]));
+    await assertSoon(async () => assert.deepEqual(await earlierTexts(page), ["I can't say yet: the pairs are being labelled now.", "Drawing Plaza's jobs at a glance", "I don't know yet whether the error rate justifies it.", "The first error rate is in: 18 of 150.", "Drawing How the test works", "Question Bubbles · Which layout?", "Next I'm checking the answers."]));
     assert.deepEqual(world.drawings, [], "a closed one is not loaded");
     const row = page.locator(".earlier-head", { hasText: "How the test works" });
     await row.click();
