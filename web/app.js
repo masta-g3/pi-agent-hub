@@ -7535,13 +7535,6 @@ function toggleEarlier(session, memo, words) {
   if (earlier.open) void loadEarlierRows(session, memo, words); else render(false);
 }
 
-/** Under a request: all the agent said since your message, or none of it. */
-function toggleTalk(memo) {
-  memo.talk = !memo.talk;
-  if (!memo.talk && memo.earlier) memo.earlier.open = false;
-  render(false);
-}
-
 /** The pressed row stays under the pointer while one above it closes, as far as the page can scroll back; at its top the row moves up. */
 function keepRow(row, change) {
   const pane = row.closest(".board-pane") ?? window;
@@ -7584,36 +7577,31 @@ function showEarlierRow(li, { text }, open) {
   if (!body) li.append(copy);
 }
 
-/** `closed`: under a request one key holds all of it, the latest message too, until it is opened (`memo.talk`). `drawn`: the drawings the page shows already, and how one in the list is drawn. Agent: when it spoke with the key to what it wrote before that since yours, then its latest message. They open between the two, oldest first. */
-function syncAgent(root, session, memo, words, cut, drawn, closed = false) {
+/** `repeats`: the request above already says the latest message. `drawn`: the drawings the page shows already, and how one in the list is drawn. Agent: when it spoke with the key to what it wrote before that since yours, then its latest message. They open between the two, oldest first. */
+function syncAgent(root, session, memo, words, cut, drawn, repeats = false) {
   const count = words.turn ? words.turn.messages - 1 : 0;
   const pictures = drawn && words.turn?.drawings || 0;
   const folded = count + pictures > 0;
-  const shut = closed && !memo.talk;
-  const earlier = folded && !shut && memo.earlier?.open ? memo.earlier : undefined;
-  if (closed && folded && memo.talk && !memo.earlier?.open) queueMicrotask(() => { if (memo.talk && !memo.earlier?.open) toggleEarlier(session, memo, root.hubWords); });
+  const earlier = folded && memo.earlier?.open ? memo.earlier : undefined;
   const age = words.lastMessageAt !== undefined;
   // The keys outlive a poll: they act on the words shown when they are pressed.
   root.hubWords = words;
   sync(root, [
-    ["head", true, (closed || folded || age) && (() => h("div", { class: "said-head" }))],
+    ["head", true, (folded || age) && (() => h("div", { class: "said-head" }))],
     ["earlier", true, earlier && (() => h("ul", { class: "earlier-said", "aria-label": "Earlier messages" }))],
-    ["meta", words.lastMessageAt, earlier && (() => h("p", { class: "said-meta" }, age && [agoSpan(words.lastMessageAt), " · "], "latest"))],
-    ["said", true, !shut && (() => saidSection(memo))],
+    ["meta", words.lastMessageAt, earlier && !repeats && (() => h("p", { class: "said-meta" }, age && [agoSpan(words.lastMessageAt), " · "], "latest"))],
+    ["said", true, !repeats && (() => saidSection(memo))],
   ]);
   const head = root.hubParts.get("head")?.el;
   if (head) sync(head, [
-    ["age", [words.lastMessageAt, closed || folded], age && !earlier && (() => h("p", { class: "said-meta" }, agoSpan(words.lastMessageAt), (closed || folded) && " ·"))],
-    ["key", closed, (closed || folded) && (() => h("button", { class: "fold-key earlier-key", type: "button", onpointerdown: (event) => event.preventDefault(), onclick: () => { if (closed) toggleTalk(memo); else toggleEarlier(session, memo, root.hubWords); } }))],
+    ["age", [words.lastMessageAt, folded], age && !earlier && (() => h("p", { class: "said-meta" }, agoSpan(words.lastMessageAt), folded && " ·"))],
+    ["key", true, folded && (() => h("button", { class: "fold-key earlier-key", type: "button", onpointerdown: (event) => event.preventDefault(), onclick: () => toggleEarlier(session, memo, root.hubWords) }))],
   ]);
   const toggle = head?.querySelector(".earlier-key");
-  const all = words.turn ? plural(count + 1, "message") : "latest message";
-  const label = closed ? shut ? `${words.turn ? all : "Latest message"}${pictures ? `, ${plural(pictures, "drawing")}` : ""}` : `Hide ${all}`
-    : `${earlier ? "Hide " : ""}${!count ? plural(pictures, "earlier drawing") : `${earlierLabel(count)}${pictures && !earlier ? `, ${plural(pictures, "drawing")}` : ""}`}`;
+  const label = `${earlier ? "Hide " : ""}${!count ? plural(pictures, "earlier drawing") : `${earlierLabel(count)}${pictures && !earlier ? `, ${plural(pictures, "drawing")}` : ""}`}`;
   if (toggle && toggle.textContent !== label) toggle.textContent = label;
-  toggle?.setAttribute("aria-expanded", String(closed ? !shut : Boolean(earlier)));
-  if (shut) return;
-  showWords(root.hubParts.get("said").el, session, memo, words, cut);
+  toggle?.setAttribute("aria-expanded", String(Boolean(earlier)));
+  if (!repeats) showWords(root.hubParts.get("said").el, session, memo, words, cut);
   if (!earlier) return;
   const { loading, error } = earlier;
   const said = earlierRows(earlier, words);
@@ -7857,7 +7845,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     runFact,
     ...progressParts, waiting.part,
   ];
-  // The same block under a request, with the agent's part closed. Its only message can repeat the request.
+  // The same block under a request, which its latest message can repeat.
   const talk = [you, ...drawings, ["agent", true, message && (showMessage || words.turn?.messages > 1 || words.turn?.drawings) && (() => cardField("Agent", h("div", { class: "agent-said" })))]];
   const goalFact = ["goal", goal, goal && (() => cardField("Goal", goal))];
   // An orchestrator's tickets are its work: they follow the goal, what was said and what it does now.
@@ -7936,13 +7924,13 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   if (part("request")) sync(part("request"), request?.parts ?? []);
   if (part("quiet")) { const text = quietLine(session); if (part("quiet").textContent !== text) part("quiet").textContent = text; }
   // Another turn, branch or bridge never shows the messages read for this one.
-  if (memo.earlier && !(message && sameTurn(memo.earlier, words.turn))) memo.earlier = memo.talk = undefined;
+  if (memo.earlier && !(message && sameTurn(memo.earlier, words.turn))) memo.earlier = undefined;
   if (part("facts")) {
     sync(part("facts"), facts);
     const fact = (name) => factValue(part("facts"), name);
     // From before your message: no count, and cut, so it never pushes the rest away.
     if (fact("before")) syncAgent(fact("before").firstChild, session, memo.before ??= {}, { lastMessage: previous.text, lastMessageAt: previous.at }, true);
-    if (fact("agent")) syncAgent(fact("agent").firstChild, session, memo, words, cut, drawn, !ordinary);
+    if (fact("agent")) syncAgent(fact("agent").firstChild, session, memo, words, cut, drawn, !showMessage);
     if (card?.run) syncTickets(part("facts").hubParts.get("run").el, session, card.run);
     drawWork(part("facts"), { nowLines, progress, waiting, memo });
   }
