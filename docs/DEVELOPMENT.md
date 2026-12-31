@@ -183,7 +183,7 @@ The screenshots in `assets/` come from the real code with anonymized sample sess
 - `pi-agent-hub-dashboard`: the dashboard renderer, in Nerd Font mode.
 - `pi-agent-hub-web-loop`: the `readme loop` web check, real clicks through two requests, as an animated GIF.
 - `pi-agent-hub-web`: the `readme screenshots` web check, a conversation on a desktop and a question on a phone, side by side on a transparent background.
-- `pi-agent-hub-visual`: the same web check, an interactive visual in a conversation.
+- `pi-agent-hub-visual`: the `readme visual` web check, an interactive visual whose slider moves, as an animated GIF.
 
 The README names the images by their full address on `main`, so they also load on pages outside GitHub, such as npm. A new image shows only after it is pushed.
 

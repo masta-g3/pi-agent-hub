@@ -14074,9 +14074,8 @@ check("readme screenshots", async (page) => {
   for (const [name, viewport, path, ready] of [
     ["readme-web-desktop", { width: 920, height: 756 }, "/#/s/panel", async (themed) => { await themed.locator(".turn-head").first().click(); await openGroups(themed); await themed.locator(".tool-run").first().waitFor(); }],
     ["readme-web-phone", { width: 390, height: 756 }, "/#/preview/docs", async (themed) => { await themed.locator(".question .option").first().click(); await themed.locator(".form-key:not(:disabled)").first().waitFor(); }],
-    ["readme-web-visual", { width: 720, height: 770 }, "/#/s/queue", async (themed) => { await insideOf(themed, "Jobs waiting").locator("#n").fill("4"); await insideOf(themed, "Jobs waiting").locator("#n").evaluate((el) => el.blur()); await insideOf(themed, "Jobs waiting").locator("#says").getByText("empty at").waitFor(); await themed.locator(".transcript").evaluate((el) => { for (let at = el; at; at = at.parentElement) at.scrollTop = 0; }); }],
   ]) {
-    reset([...README_FLEET(), ...name.endsWith("visual") ? [session("queue", { title: "Queue size", group: "data", status: "idle", model: { provider: "anthropic", id: "claude-opus-4-5", thinking: "medium" }, acknowledgedAt: Date.now() })] : []].map((row) => ({ ...row, cwd: `/src/${row.group}` })));
+    reset(README_FLEET().map((row) => ({ ...row, cwd: `/src/${row.group}` })));
     if (process.env.README_THEME) world.theme = webThemeSheet({ fixed: webTheme(JSON.parse(readFileSync(process.env.README_THEME, "utf8"))) });
     world.pending.set("docs", [DOCS_QUESTION]);
     world.busy.add("panel");
@@ -14084,11 +14083,33 @@ check("readme screenshots", async (page) => {
     say("panel", "user", "Add guest checkout. Keep the cart if a payment fails.", start);
     work("panel", "The address check comes first.", [["edit", { path: "src/checkout/address.ts" }, { details: { diff: "+1 a\n+2 b\n+3 c\n-4 d" }, seconds: 1 }], ["bash", { command: "npm test -- address" }, { seconds: 8 }]], start + 20_000);
     say("panel", "assistant", "Guests can check out **without an account**.\n\n- **Address first.** It is checked before payment.\n- **The cart stays.** A failed payment keeps every item.", start + 400_000);
-    say("queue", "user", "How many workers do we need at night? Show me.", start);
-    work("queue", "", [draws("Jobs waiting through the night", README_DRAWING)], start + 60_000);
-    say("queue", "assistant", "**Four are enough.** With three, jobs still wait in the morning.", start + 90_000);
     await shoot(page, { viewport, colorScheme: "dark", hasTouch: viewport.width < 760, deviceScaleFactor: 2 }, path, ready, `${name}.png`);
   }
+});
+
+/** The README's interactive visual, as frames for `encode-web.py`: its slider moves and the chart follows. */
+check("readme visual", async (page) => {
+  if (!process.env.SHOTS) return;
+  reset([...README_FLEET(), session("queue", { title: "Queue size", group: "data", status: "idle", cwd: "/src/data", model: { provider: "anthropic", id: "claude-opus-4-5", thinking: "medium" }, acknowledgedAt: Date.now() })]);
+  if (process.env.README_THEME) world.theme = webThemeSheet({ fixed: webTheme(JSON.parse(readFileSync(process.env.README_THEME, "utf8"))) });
+  const start = Date.now() - 540_000;
+  say("queue", "user", "How many workers do we need at night? Show me.", start);
+  work("queue", "", [draws("Jobs waiting through the night", README_DRAWING)], start + 60_000);
+  say("queue", "assistant", "**Four are enough.** With three, jobs still wait in the morning.", start + 90_000);
+  const context = await page.context().browser().newContext({ viewport: { width: 720, height: 770 }, colorScheme: "dark", deviceScaleFactor: 2 });
+  const view = await context.newPage();
+  try {
+    await open(view, "/#/s/queue");
+    const slider = insideOf(view, "Jobs waiting").locator("#n");
+    const frames = [[4, 1.8], [3, 1.6], [4, 0.3], [5, 0.8], [6, 1], [5, 0.3]];
+    for (const [index, [workers]] of frames.entries()) {
+      await slider.fill(String(workers));
+      await slider.evaluate((el) => el.blur());
+      await view.waitForTimeout(300);
+      await view.screenshot({ path: join(process.env.SHOTS, `f${index}.png`) });
+    }
+    writeFileSync(join(process.env.SHOTS, "loop.json"), JSON.stringify(frames.map(([, hold]) => ({ hold }))));
+  } finally { await context.close(); }
 });
 
 /** The README's web loop, one PNG per frame and `loop.json` with how long each shows: Next request, an answer, a reply. */

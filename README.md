@@ -77,8 +77,8 @@ See [Web app setup](docs/CONFIG.md#web-app) and [how to use it](docs/WEB.md).
 Some answers are easier to see than to read. Your agent can put a chart, a diagram or a small tool with working controls right in the conversation. Ask for one, such as "show me how the queue grows with fewer workers":
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/masta-g3/pi-agent-hub/main/assets/pi-agent-hub-visual-dark.png">
-  <img src="https://raw.githubusercontent.com/masta-g3/pi-agent-hub/main/assets/pi-agent-hub-visual.png" width="600" alt="An agent's answer in the web app: a chart of waiting jobs, with a slider for the number of workers">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/masta-g3/pi-agent-hub/main/assets/pi-agent-hub-visual-dark.gif">
+  <img src="https://raw.githubusercontent.com/masta-g3/pi-agent-hub/main/assets/pi-agent-hub-visual.gif" width="600" alt="An agent's answer in the web app: a chart of waiting jobs that changes as a slider sets the number of workers">
 </picture>
 
 They work in any session, with no extra package. See [how to use them](docs/WEB.md#interactive-visuals).
