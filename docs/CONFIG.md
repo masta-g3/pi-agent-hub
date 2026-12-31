@@ -37,7 +37,7 @@ To try it, start a new session and run `/skill:plan-md` with a task. Return with
 pi install npm:pi-tmux-subagents
 ```
 
-Its built-in `scout`, `supervisor` and `worker` agents use OpenAI Codex models. Without a Codex login, [choose other models](https://github.com/masta-g3/pi-tmux-subagents#choose-models).
+Its built-in `scout`, `supervisor` and `worker` agents work with an OpenAI Codex or a Claude login in Pi. With neither, [choose other models](https://github.com/masta-g3/pi-tmux-subagents#choose-models).
 
 Rules installs this package too, so you need only one of the two. Subagents that already run keep their old version until they are started again.
 

@@ -95,7 +95,7 @@ Answer one request and go to the next:
 
 ## Integrations
 
-Hub works without these packages. Each one adds something to it:
+Hub works without these packages. Each one adds something to it. Start with the first two. Add Rules if you want its ticket workflow, and pi-accounts to track usage.
 
 | Package | Adds | Install |
 | --- | --- | --- |
