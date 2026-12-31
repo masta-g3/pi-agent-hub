@@ -746,7 +746,7 @@ check("a wide questionnaire shares the header, rule and dock edges on every page
     const edges = async () => {
       const bounds = await page.locator("#app").evaluate((app) => {
         const selectors = [".band-row", ".block", app.querySelector(".q-preview") ? ".qform" : ".question"];
-        if (app.querySelector(".preview-body")) selectors.push(".preview-asked", ".preview-folds");
+        if (app.querySelector(".preview-body")) selectors.push(".preview-facts", ".preview-folds");
         const band = app.querySelector(".band"), rect = band.getBoundingClientRect(), css = getComputedStyle(band);
         return [[rect.left + parseFloat(css.paddingLeft), rect.right - parseFloat(css.paddingRight)], ...selectors.map((selector) => {
           const { left, right } = app.querySelector(selector).getBoundingClientRect();
@@ -1631,7 +1631,7 @@ check("preview desktop holds the selected request, shows bounded context and nev
   const pane = page.locator("#app");
   await pane.getByRole("heading", { name: "Owned chart now matches wanted chart" }).waitFor();
   await pane.locator(".band-project", { hasText: "records" }).waitFor();
-  await unfoldIn(page, "Latest message");
+  await earlierKey(page).click();
   await pane.getByText("Live; tests 191/191 and 90/90.").waitFor();
   await pane.getByRole("button", { name: "Open www.mg3.dev" }).waitFor();
   assert.equal(await pane.getByText("https://www.mg3.dev/records").count(), 0, "no raw address");
@@ -1944,7 +1944,7 @@ for (const [width, height] of [[390, 844], [1440, 900]]) check(`an orchestrator'
   const said = page.locator(".preview-said > .md").first();
   const key = page.locator(".said-key").first();
   const cut = () => said.evaluate((el) => el.classList.contains("short") && el.scrollHeight > el.clientHeight + 1);
-  const show = async (row) => { reset([row]); world.said.set("a", message); await open(page, "/#/preview/a"); await said.waitFor(); };
+  const show = async (row) => { reset([row]); world.said.set("a", message); await open(page, "/#/preview/a"); if (row.turnEnd) await earlierKey(page).click(); await said.waitFor(); };
   for (const over of [{ status: "idle" }, { status: "waiting", turnEnd: { kind: "interrupted" } }]) {
     await show(orchestratorOf("a", 8, { title: "Shop", ...over }));
     await assertSoon(async () => assert.equal(await cut(), true, `cut ${JSON.stringify(over)}`));
@@ -2111,7 +2111,7 @@ check("preview keeps an answer, highlights planning and prioritizes a blocker", 
   assert.match(await body.innerText(), /covers the pier/, "a working agent's own words stay open");
   change(() => { world.sessions[0] = session("a", { status: "waiting", ...attention("blocked", "r1", "Missing phone view") }); });
   await body.locator(".preview-headline").waitFor();
-  await assertSoon(async () => assert.deepEqual(await foldKeys(page), ["Latest message", "Details"]));
+  await assertSoon(async () => assert.deepEqual(await foldKeys(page), ["Details"]));
   assert.doesNotMatch(await body.innerText(), /covers the pier/);
   assert.deepEqual(world.opens, []);
 });
@@ -3827,8 +3827,8 @@ check("Inbox previews render the latest message as Markdown without opening the 
     await page.setViewportSize(viewport);
     await open(page);
     if (viewport === VIEWPORT) await rowOf(page, "Session a").locator(".row-main").click();
-    await unfoldIn(page, "Latest message");
-    const latest = page.locator(".preview-message");
+    await earlierKey(page).click();
+    const latest = page.locator(".agent-said > .preview-said");
     await latest.waitFor();
     assert.deepEqual(await latest.locator("h2, strong, pre code, td.md-right").allTextContents(), ["Result", "two", "x".repeat(200), "556"]);
     assert.deepEqual(await latest.locator("a").allTextContents(), ["the docs"]);
@@ -6017,7 +6017,7 @@ check("overview: your last prompt is a fact while the agent works, four lines at
     await factOf(page, "You").getByText("3m ago", { exact: true }).waitFor();
     const order = await page.evaluate(() => {
       const request = document.querySelector(".preview-body .block").getBoundingClientRect();
-      const prompt = document.querySelector(".preview-asked").getBoundingClientRect();
+      const prompt = document.querySelector(".preview-facts .prompt-text").getBoundingClientRect();
       return { request: request.top, prompt: prompt.top, visible: request.top < innerHeight / 2 };
     });
     assert.ok(order.prompt > order.request && order.visible, `question first at ${width}: ${JSON.stringify(order)}`);
@@ -8163,7 +8163,7 @@ check("feedback: at rest the preview shows your last prompt, with a finished ans
   await factOf(page, "You").waitFor();
   await open(page, "/#/s/a");
   await page.locator(".transcript .qform").waitFor();
-  assert.equal(await page.locator(".transcript .prompt-text, .transcript .preview-asked").count(), 0);
+  assert.equal(await page.locator(".transcript .prompt-text").count(), 0);
   await open(page, "/#/preview/a");
   await factOf(page, "You").waitFor();
   world.prompts.set("a", "which layout");
@@ -9385,7 +9385,7 @@ const LIST_KIDS = () => [
   session("q", { title: "Quiet one", group: "alpha", status: "running" }),
 ];
 /** A preview's fact by its label, and its folds. */
-const factOf = (page, label) => page.locator(".preview-facts .card-field, .preview-asked .card-field").filter({ has: page.locator(".card-label", { hasText: new RegExp(`^${label}$`, "u") }) }).locator(".card-value");
+const factOf = (page, label) => page.locator(".preview-facts .card-field").filter({ has: page.locator(".card-label", { hasText: new RegExp(`^${label}$`, "u") }) }).locator(".card-value");
 const foldKeys = (page) => page.locator(".preview-folds .fold-key").allTextContents();
 const unfoldIn = async (page, label) => { const key = page.locator(".preview-folds").getByRole("button", { name: label, exact: true }); await key.click(); await assertSoon(async () => assert.equal(await key.getAttribute("aria-expanded"), "true")); };
 const rowOf = (page, title) => page.locator(".row", { has: page.locator(".title", { hasText: title }) });
@@ -20100,8 +20100,8 @@ check("preview: each state has its own order and words at 390, 820 and 1440", as
     for (const [id, state, project, order] of [
       ["work", line("Working", "20s"), "storefront", ["Goal", "Guest checkout for shoppers", "You", "Agent", "Words of work.", "Now", "Tasks", "Subagents", "Queued", "Commands", "Details"]],
       ["silent", line("Working", "3h"), "moonland", ["Goal", "Audit the game", "You", "Agent", "Words of silent.", "Now", "Details"]],
-      ["ask", "Asks you", "data", ["Which layout?", "Mark read|Later…", "You", "Latest message", "Details"]],
-      ["ready", "Ready", "homepage", ["PRs merged", "Both are live.", "Evidence", "Recommends: Sign in once.", "Use as reply|Mark read|Later…", "Goal", "You", "Latest message", "Details"]],
+      ["ask", "Asks you", "data", ["Which layout?", "Mark read|Later…", "You", "Latest message", "Agent", "Details"]],
+      ["ready", "Ready", "homepage", ["PRs merged", "Both are live.", "Evidence", "Recommends: Sign in once.", "Use as reply|Mark read|Later…", "Goal", "You", "Latest message", "Agent", "Details"]],
       ["fault", "Error 4m ago", "core", ["Find the flaky test", "provider returned 529", "Resume", "Details"]],
       ["done", "Idle", "sentiment", ["Goal", "Weave the timeline", "You", "Agent", "Words of done.", "Outcome", "Commands", "Details"]],
     ]) {
@@ -20749,15 +20749,72 @@ check("overview: a failed or interrupted turn, a question and a request keep the
   await earlierKey(page).click();
   await assertSoon(async () => assert.equal((await earlierTexts(page)).length, 3));
   world.busy.delete("a");
-  for (const [turnEnd, lead] of [[{ kind: "failed", reason: "credit balance too low" }, ["Ship the feedback fixes as one pull request", "credit balance too low"]], [{ kind: "interrupted", what: "turn" }, ["Ship the feedback fixes as one pull request", "Found it. The list was cut at two."]]]) {
+  for (const [turnEnd, lead] of [[{ kind: "failed", reason: "credit balance too low" }, ["Ship the feedback fixes as one pull request", "credit balance too low"]], [{ kind: "interrupted", what: "turn" }, ["Ship the feedback fixes as one pull request"]]]) {
     change(() => { world.sessions[0] = { ...world.sessions[0], status: "waiting", activity: undefined, turnEnd }; });
-    await page.locator(".agent-said").waitFor({ state: "detached" });
-    assert.deepEqual((await previewOrder(page)).slice(0, 2), lead);
-    assert.equal(await page.locator(".earlier-said, .earlier-key").count(), 0);
+    await page.locator(".agent-said > .preview-said").waitFor({ state: "detached" });
+    const order = await previewOrder(page);
+    assert.deepEqual(order.slice(0, lead.length), lead);
+    assert.ok(order.indexOf("You") > 0 && order.indexOf("Agent") === order.indexOf("4 messages") + 1 && order.indexOf("4 messages") === order.indexOf("You") + 1, JSON.stringify(order));
+    assert.deepEqual([await page.locator(".earlier-said").count(), await earlierKey(page).textContent()], [0, "4 messages"]);
   }
   change(() => { world.sessions[0] = session("a", { title: "Queue fix", status: "waiting", ...attention("ready", "r1", "All done") }); });
   await page.locator(".preview-headline", { hasText: "All done" }).waitFor();
-  assert.equal(await page.locator(".agent-said").count(), 0);
+  assert.deepEqual([await page.locator(".preview-said").count(), await earlierKey(page).textContent()], [0, "4 messages"]);
+});
+
+check("overview: under any request one key holds what the agent said, opens it in place with its drawings, and stays open through polls", async (page) => {
+  const request = { question: attention("question", "r1", "Which layout?"), ready: attention("ready", "r1", "All done"), blocked: attention("blocked", "r1", "I need the key"), failed: { turnEnd: { kind: "failed", reason: "Overloaded" } }, interrupted: { turnEnd: { kind: "interrupted", what: "turn" } } };
+  for (const width of [390, 1440]) for (const [name, over] of Object.entries(request)) {
+    const where = `${name} at ${width}`;
+    drewTwice();
+    world.busy.delete("a");
+    if (name === "question") world.pending.set("a", [QUESTION]);
+    world.sessions = [session("a", { title: "Contacts", group: "plaza", status: "waiting", ...over })];
+    await page.setViewportSize({ width, height: 844 });
+    await open(page, "/#/preview/a");
+    await page.reload();
+    await earlierKey(page).waitFor();
+    assert.equal((await earlierKey(page).textContent()).trim(), "5 messages, 2 drawings", where);
+    assert.match(await agentOf(page).innerText(), /^2m ago ·/u, where);
+    assert.equal(await page.locator(".preview-said, .drawing").count(), 0, where);
+    assert.ok(await page.evaluate(() => { const top = (el) => document.querySelector(el).getBoundingClientRect().top; return top(".preview-facts") > (document.querySelector(".preview-body .block") ? top(".preview-body .block") : 0); }), where);
+    await earlierKey(page).click();
+    await assertSoon(async () => assert.equal((await earlierTexts(page)).length, 6, where));
+    assert.equal(await earlierKey(page).textContent(), "Hide 5 messages");
+    await page.locator(".agent-said > .preview-said").getByText("The test runner works.").waitFor();
+    change(() => { world.sessions = [{ ...world.sessions[0], lastActivityAt: 99 }]; });
+    await page.waitForTimeout(1_700);
+    assert.equal((await earlierTexts(page)).length, 6, `${where}: open across polls`);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, where);
+    await earlierKey(page).click();
+    await assertSoon(async () => assert.deepEqual([await page.locator(".preview-said, .earlier-said").count(), await earlierKey(page).getAttribute("aria-expanded")], [0, "false"], where));
+  }
+  // One message, a request that only repeats it, and a bridge that does not count them.
+  reset([session("a", { status: "waiting", ...attention("ready", "r1", "All done") })]);
+  world.spoken.add("a");
+  say("a", "user", "Go");
+  say("a", "assistant", "It works now.");
+  await open(page, "/#/preview/a");
+  await page.reload();
+  await assertSoon(async () => assert.equal(await earlierKey(page).textContent(), "1 message"));
+  await earlierKey(page).click();
+  await page.locator(".preview-said").getByText("It works now.").waitFor();
+  world.branches.get("a").at(-1).message.content[0].text = "All done";
+  await assertSoon(async () => assert.equal(await agentOf(page).count(), 0));
+  world.spoken.delete("a");
+  world.said.set("a", "From an older bridge.");
+  await assertSoon(async () => assert.match(await earlierKey(page).textContent(), /latest message/iu));
+});
+
+if (process.env.SHOTS) check("overview: request screenshots", async (page) => {
+  for (const [name, over] of [["question", attention("question", "r1", "Which layout?")], ["ready", attention("ready", "r1", "All done")], ["failed", { turnEnd: { kind: "failed", reason: "Overloaded" } }]]) {
+    drewTwice();
+    world.busy.delete("a");
+    if (name === "question") world.pending.set("a", [QUESTION]);
+    world.sessions = [orchestratorOf("a", 4, { title: "Contacts", group: "plaza", status: "waiting", ...over })];
+    for (const [size, viewport] of [["390", { width: 390, height: 844 }], ["desktop", { width: 1280, height: 900 }]]) for (const open of [false, true]) await shoot(page, { viewport, colorScheme: size === "390" ? "light" : "dark" }, "/#/preview/a",
+      async (p) => { await earlierKey(p).waitFor(); if (open) { await earlierKey(p).click(); await p.locator(".earlier-head").first().waitFor(); } }, `talk-${name}-${open ? "open" : "closed"}-${size}.png`);
+  }
 });
 
 for (const width of [390, 1440]) check(`overview: the earlier messages open in place, oldest first, take new ones in, and close with their turn, at ${width}`, async (page) => withPage(page, { viewport: { width, height: 844 }, hasTouch: width === 390 }, async (p) => {

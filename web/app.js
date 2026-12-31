@@ -7535,6 +7535,13 @@ function toggleEarlier(session, memo, words) {
   if (earlier.open) void loadEarlierRows(session, memo, words); else render(false);
 }
 
+/** Under a request: all the agent said since your message, or none of it. */
+function toggleTalk(memo) {
+  memo.talk = !memo.talk;
+  if (!memo.talk && memo.earlier) memo.earlier.open = false;
+  render(false);
+}
+
 /** The pressed row stays under the pointer while one above it closes, as far as the page can scroll back; at its top the row moves up. */
 function keepRow(row, change) {
   const pane = row.closest(".board-pane") ?? window;
@@ -7577,30 +7584,35 @@ function showEarlierRow(li, { text }, open) {
   if (!body) li.append(copy);
 }
 
-/** `drawn`: the drawings the page shows already, and how one in the list is drawn. Agent: when it spoke with the key to what it wrote before that since yours, then its latest message. They open between the two, oldest first. */
-function syncAgent(root, session, memo, words, cut, drawn) {
+/** `closed`: under a request one key holds all of it, the latest message too, until it is opened (`memo.talk`). `drawn`: the drawings the page shows already, and how one in the list is drawn. Agent: when it spoke with the key to what it wrote before that since yours, then its latest message. They open between the two, oldest first. */
+function syncAgent(root, session, memo, words, cut, drawn, closed = false) {
   const count = words.turn ? words.turn.messages - 1 : 0;
   const pictures = drawn && words.turn?.drawings || 0;
   const folded = count + pictures > 0;
-  const earlier = folded && memo.earlier?.open ? memo.earlier : undefined;
+  const shut = closed && !memo.talk;
+  const earlier = folded && !shut && memo.earlier?.open ? memo.earlier : undefined;
+  if (closed && folded && memo.talk && !memo.earlier?.open) queueMicrotask(() => { if (memo.talk && !memo.earlier?.open) toggleEarlier(session, memo, root.hubWords); });
   const age = words.lastMessageAt !== undefined;
   // The keys outlive a poll: they act on the words shown when they are pressed.
   root.hubWords = words;
   sync(root, [
-    ["head", true, (folded || age) && (() => h("div", { class: "said-head" }))],
+    ["head", true, (closed || folded || age) && (() => h("div", { class: "said-head" }))],
     ["earlier", true, earlier && (() => h("ul", { class: "earlier-said", "aria-label": "Earlier messages" }))],
     ["meta", words.lastMessageAt, earlier && (() => h("p", { class: "said-meta" }, age && [agoSpan(words.lastMessageAt), " · "], "latest"))],
-    ["said", true, () => saidSection(memo)],
+    ["said", true, !shut && (() => saidSection(memo))],
   ]);
   const head = root.hubParts.get("head")?.el;
   if (head) sync(head, [
-    ["age", [words.lastMessageAt, folded], age && !earlier && (() => h("p", { class: "said-meta" }, agoSpan(words.lastMessageAt), folded && " ·"))],
-    ["key", true, folded && (() => h("button", { class: "fold-key earlier-key", type: "button", onpointerdown: (event) => event.preventDefault(), onclick: () => toggleEarlier(session, memo, root.hubWords) }))],
+    ["age", [words.lastMessageAt, closed || folded], age && !earlier && (() => h("p", { class: "said-meta" }, agoSpan(words.lastMessageAt), (closed || folded) && " ·"))],
+    ["key", closed, (closed || folded) && (() => h("button", { class: "fold-key earlier-key", type: "button", onpointerdown: (event) => event.preventDefault(), onclick: () => { if (closed) toggleTalk(memo); else toggleEarlier(session, memo, root.hubWords); } }))],
   ]);
   const toggle = head?.querySelector(".earlier-key");
-  const label = `${earlier ? "Hide " : ""}${!count ? plural(pictures, "earlier drawing") : `${earlierLabel(count)}${pictures && !earlier ? `, ${plural(pictures, "drawing")}` : ""}`}`;
+  const all = words.turn ? plural(count + 1, "message") : "latest message";
+  const label = closed ? shut ? `${words.turn ? all : "Latest message"}${pictures ? `, ${plural(pictures, "drawing")}` : ""}` : `Hide ${all}`
+    : `${earlier ? "Hide " : ""}${!count ? plural(pictures, "earlier drawing") : `${earlierLabel(count)}${pictures && !earlier ? `, ${plural(pictures, "drawing")}` : ""}`}`;
   if (toggle && toggle.textContent !== label) toggle.textContent = label;
-  toggle?.setAttribute("aria-expanded", String(Boolean(earlier)));
+  toggle?.setAttribute("aria-expanded", String(closed ? !shut : Boolean(earlier)));
+  if (shut) return;
   showWords(root.hubParts.get("said").el, session, memo, words, cut);
   if (!earlier) return;
   const { loading, error } = earlier;
@@ -7805,7 +7817,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   syncStatusLine(readout, session, card, { interaction, asking, start, writable: true });
   const request = data && requestBlock(session, interaction, card, { canRead: session.unread && !start, blocked, preview: true });
 
-  const promptAt = ordinary || question ? words.lastPromptAt : undefined;
+  const promptAt = words.lastPromptAt;
   const you = ["you", [showPrompt ? prompt : "", promptAt], showPrompt && (() => cardField("You",
     promptAt !== undefined && h("p", { class: "said-meta" }, agoSpan(promptAt)), h("span", { class: "prompt-text", title: prompt }, prompt)))];
   const call = isLive(session) && !session.work?.compacting ? card?.running : undefined;
@@ -7845,6 +7857,8 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     runFact,
     ...progressParts, waiting.part,
   ];
+  // The same block under a request, with the agent's part closed. Its only message can repeat the request.
+  const talk = [you, ...drawings, ["agent", true, message && (showMessage || words.turn?.messages > 1 || words.turn?.drawings) && (() => cardField("Agent", h("div", { class: "agent-said" })))]];
   const goalFact = ["goal", goal, goal && (() => cardField("Goal", goal))];
   // An orchestrator's tickets are its work: they follow the goal, what was said and what it does now.
   const runFact = ["run", true, card?.run && (() => h("section", { class: "preview-run", "aria-label": "Run" }))];
@@ -7858,12 +7872,11 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
       h("span", { class: "one-line" }, h("strong", {}, `${childLabel(child)} ${CHILD_ASKS[child.attention]}`), child.asks && `: ${child.asks}`), h("span", { class: "child-open" }, "Open", icon("right")))))))];
   const leads = question || copy || fault;
   const leftPart = ["remaining", JSON.stringify(card?.remaining), card?.remaining && (() => remainingField(card.remaining))];
-  const facts = [leftPart, ...(ordinary ? timeline() : question ? [...drawings, runFact, waiting.part] : session.status === "error" ? [...drawings, runFact] : copy ? [
-    goalFact, you, ...drawings, runFact, waiting.part,
-  ] : [...(headline ? [goalFact] : []), ...work(), you, ...drawings, runFact, waiting.part])].filter(([, , build]) => build);
+  const facts = [leftPart, ...(ordinary ? timeline() : question ? [...talk, runFact, waiting.part] : session.status === "error" ? [...talk, runFact] : copy ? [
+    goalFact, ...talk, runFact, waiting.part,
+  ] : [...(headline ? [goalFact] : []), ...talk, ...work(), runFact, waiting.part])].filter(([, , build]) => build);
 
   // Folds: their keys on one line, what they hold under it. A fold and its key keep their nodes while their contents refresh.
-  const folded = showMessage && (question || copy);
   const place = card && whereField(session, card);
   const extra = !card ? [] : [
     session.contextUse && cardField("Context", contextText(session.contextUse)),
@@ -7879,7 +7892,6 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     data.details?.hub && h("p", { class: "older-hub muted" }, data.details.hub),
   ].filter(Boolean);
   const folds = [
-    ["message", "Latest message", folded],
     ["commands", "Commands", card?.log.length > 0 && !question && !copy && session.status !== "error"],
     ["details", "Details", extra.length > 0],
   ].filter(([, , shown]) => shown);
@@ -7907,40 +7919,34 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ["evidence", [artifact, proof?.token], copy && artifact && !question && session.status !== "error" && (() => evidenceFact(session, proof))],
     ["recommendation", copy?.recommendation ?? "", copy?.recommendation && (() => h("p", { class: "pre preview-copy preview-next" }, h("span", { class: "label" }, "Recommends"), ": ", h("span", {}, copy.recommendation)))],
     ["resume", blocked, session.status === "error" && !question && !reloading(session) && (() => h("div", {}, resumeKey(session, blocked, "btn")))],
-    ["said", true, !ordinary && showMessage && !folded && session.status !== "error" && (() => h("div", {}, session.turnEnd && h("p", { class: "said-meta" }, `Last message before it ${turnFailed(session) ? "failed" : "stopped"}`), saidSection(memo)))],
     ["request", request?.tone, request?.parts.length > 0 && (() => h("section", { class: `block ${request?.tone ?? "request"}` }))],
-    ["asked", true, question && showPrompt && (() => h("div", { class: "preview-asked" }))],
     ...(leads ? [asksPart] : []),
     ["start", JSON.stringify([start, card?.modelTag, card?.thinking]), start && (() => startBlock(start, session, card))],
     ["quiet", true, quiet && !start && (() => h("p", { class: "card-quiet" }))],
     ["resume-stopped", blocked, data && !open && session.status === "stopped" && !question && !reloading(session) && (() => h("div", {}, resumeKey(session, blocked, "btn")))],
-    ["facts", true, facts.length > 0 && (() => h("section", { class: "preview-facts", "aria-label": "Facts" }))],
+    ["facts", true, facts.length > 0 && (() => h("section", { class: "preview-facts timeline", "aria-label": "Facts" }))],
     ["error", error ?? "", error && (() => h("p", { class: "notice" }, error))],
     ["loading", String(Boolean(!data && !error)), !data && !error && (() => h("p", { class: "notice" }, "Loading…"))],
     ["folds", true, folds.length > 0 && !start && (() => h("div", { class: "preview-folds" }))],
-    ...["message", "commands", "details"].map(fold),
+    ...["commands", "details"].map(fold),
   ]);
   const part = (name) => body.hubParts.get(name)?.el;
-  if (part("asked")) sync(part("asked"), [you]);
   // Also at rest an orchestrator's message is cut, so its tickets stay near the top.
-  const cut = active || Boolean(card?.run);
-  if (part("said")) showWords(part("said").lastElementChild, session, memo, words, cut);
+  const cut = active || !ordinary || Boolean(card?.run);
   if (part("request")) sync(part("request"), request?.parts ?? []);
   if (part("quiet")) { const text = quietLine(session); if (part("quiet").textContent !== text) part("quiet").textContent = text; }
   // Another turn, branch or bridge never shows the messages read for this one.
-  if (memo.earlier && !(ordinary && message && sameTurn(memo.earlier, words.turn))) memo.earlier = undefined;
+  if (memo.earlier && !(message && sameTurn(memo.earlier, words.turn))) memo.earlier = memo.talk = undefined;
   if (part("facts")) {
-    part("facts").classList.toggle("timeline", ordinary);
     sync(part("facts"), facts);
     const fact = (name) => factValue(part("facts"), name);
     // From before your message: no count, and cut, so it never pushes the rest away.
     if (fact("before")) syncAgent(fact("before").firstChild, session, memo.before ??= {}, { lastMessage: previous.text, lastMessageAt: previous.at }, true);
-    if (fact("agent")) syncAgent(fact("agent").firstChild, session, memo, words, cut, drawn);
+    if (fact("agent")) syncAgent(fact("agent").firstChild, session, memo, words, cut, drawn, !ordinary);
     if (card?.run) syncTickets(part("facts").hubParts.get("run").el, session, card.run);
     drawWork(part("facts"), { nowLines, progress, waiting, memo });
   }
   if (part("folds")) drawFoldKeys(part("folds"), folds, opened, (name) => { if (!memo.folds.delete(name)) memo.folds.add(name); render(false); });
-  if (part("fold-message")) { sync(part("fold-message"), [["said", true, () => saidSection(memo)]]); showWords(part("fold-message").firstElementChild, session, memo, words, false); }
   if (part("fold-commands")) sync(part("fold-commands"), [["log", JSON.stringify(card.log), () => cardLog(card.log)]]);
   if (part("fold-details")) sync(part("fold-details"), [["fields", JSON.stringify([card, session.contextUse, session.steps, session.orchestrator, data.details, ordinary, active]), () => h("div", { class: "card-fields" }, extra)]]);
   returnPlace();
