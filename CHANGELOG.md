@@ -35,7 +35,7 @@ Hub now has a web app, and both it and the dashboard bring you the agents that n
 - Ask an agent to archive its own session, such as "merged, clean up and archive". It can also park or restore it.
 - Give a session a message from a script with `pi-hub send`: it waits for a new session to start and confirms that Pi took the message. `pi-hub explain` now ends with the agent's latest message.
 - Keep every session when an agent runs a tmux cleanup that would close the live server: Hub blocks the command and tells the agent to name its own test socket. Run `/reload` in open sessions to turn it on there.
-- A skill the agent loads itself reads as `skill commit` in the conversation, in both apps, instead of a file it read. Run `/reload` in open sessions first.
+- A skill the agent loads itself reads as `skill commit` in the conversation, in both apps, instead of a file it read. A tool call with no other beside it shows as its own line, so one tap opens it. Run `/reload` in open sessions first.
 - Edit an earlier message in the web app and continue in the same session with **Send here**. `‹ 1/2 ›` under the message switches between its versions, and the workflow step follows. **Send in new session** is still there. Run `/reload` in open sessions first, and update Rules before Hub if you use it.
 - A session made by editing an earlier message asks its agent for a new name on the first turn, if the agent can name sessions (Rules adds this).
 - Inspect an orchestration from its preview in the terminal or on the web. It lists every ticket with its step, time and blocker; **View ticket map** follows individual tickets across the workflow steps.

@@ -56,7 +56,7 @@ If the question closes first, for example because you answered it in Pi, what yo
 
 - Your messages are on the right, and the agent writes on the left.
 - While the agent works, you see its notes, its tool calls grouped between them, and what it does now.
-- A finished turn folds to one line, such as **Worked 6m** · 41 tools · 8 notes. Tap it to read the turn.
+- A finished turn folds to one line, such as **Worked 6m** · 41 tools · 8 notes. Tap it to read the turn. A tool call with no other beside it is its own line, and a skill the agent loaded shows by name.
 - Tap a tool call to see its command and output, its diff, or its result, up to 64 KB for each text. The agent's thinking is never shown.
 - Pictures you sent show as thumbnails. Tap one to enlarge it.
 - [Interactive visuals](#interactive-visuals) the agent made show between its work and its reply.

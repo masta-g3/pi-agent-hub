@@ -1,5 +1,5 @@
 // Web app for pi-agent-hub. Producer text only ever reaches the page through text nodes.
-import { acceptPage, callParts, callResult, clearTranscript, newTranscript, runSummary, shownItems, sizeLabel, toolCount, hunkLabel, olderLabel, otherChanges, patchPath, splitOlder, groupSummary, partsSummary, runParts, runningLabel } from "/transcript.js";
+import { acceptPage, callParts, callResult, clearTranscript, newTranscript, runSummary, shownItems, sizeLabel, toolCount, hunkLabel, olderLabel, otherChanges, patchPath, splitOlder, groupSummary, partsSummary, runParts, runningLabel, soleCall } from "/transcript.js";
 import { earlierRows, exchangeTitle, findWhole, isCut, messageTitle, newEarlier, readEarlier, readWhole, sameTurn, showNewest, wantsWhole, wholeOf, withAsides } from "/earlier.js";
 import { editRefusal, settleSent, settleWaiting, storedEdit, waitingTurns } from "/chat.js";
 import { editablePrompt, promptHistory, promptLabel, readBack, QUEUED_SENT, QUEUED_WHEN, queuedLabel, queuedLines, queuedRest, repeatsText, splitPrompt } from "/prompt.js";
@@ -784,7 +784,7 @@ function applyDetail(id, data, preview = false) {
   // Leaving the screen drops the transcript, so only a restarted session can differ here.
   if (!state.chat || state.chat.piSessionId !== piSessionId) {
     if (state.edit && state.edit.key !== draftKey(data.session)) leaveEdit();
-    state.chat = { id, piSessionId, kept: new Set(), starts: new Set(), adopted: new Map(), openNotes: new Set(), openGroups: new Set(), openCalls: new Set(), calls: new Map(), blocks: new Map(), tiles: new Map(), heights: new Map(), opening: true, ...newTranscript() };
+    state.chat = { id, piSessionId, kept: new Set(), starts: new Set(), adopted: new Map(), openNotes: new Set(), openGroups: new Set(), soles: new Set(), openCalls: new Set(), calls: new Map(), blocks: new Map(), tiles: new Map(), heights: new Map(), opening: true, ...newTranscript() };
     state.sent = [];
   }
   noteReturned(data.session, data.interaction);
@@ -4514,9 +4514,18 @@ function renderDetail() {
       const { note } = part;
       if (!note) {
         const name = lineName(chat, part.lines.map((line) => line.key));
+        lineLive = live && part === parts.at(-1);
+        // One call is its own line, unless the reader opened its group while the agent worked in it.
+        if (!lineLive && soleCall(part) && !chat.openGroups.has(name)) {
+          chat.soles.add(name);
+          turns.push([`k:${name}`, "sole", () => h("ul", { class: "tool-run sole" })], ...drawingParts(chat, [part]));
+          lines.push({ name, open: true, calls: part.lines, running: live });
+          continue;
+        }
+        // More calls joined it: what was open stays in view.
+        if (chat.soles.delete(name) && part.lines.some((line) => chat.openCalls.has(line.key))) chat.openGroups.add(name);
         const open = chat.openGroups.has(name);
         const calls = open ? part.lines.filter((line) => line.tool?.call) : [];
-        lineLive = live && part === parts.at(-1);
         turns.push([`g:${name}`, "calls", () => foldLine("calls")]);
         if (open) turns.push([`k:${name}`, "calls", () => h("ul", { class: "tool-run" })]);
         turns.push(...drawingParts(chat, [part]));
@@ -4570,7 +4579,7 @@ function renderDetail() {
   updateWaitEditors(body);
   if (parent) syncHelper(body.hubParts.get("helper").el, session, { ...detail.data, interaction }, read1, asks);
   for (const line of lines) {
-    syncFold(body.hubParts.get(line.part).el, { chat, ...line });
+    if (line.part) syncFold(body.hubParts.get(line.part).el, { chat, ...line });
     if (!line.calls || !line.open) continue;
     sync(body.hubParts.get(`k:${line.name}`).el, line.calls.map((call) => call.more
       ? [call.key, String(call.more), () => h("li", { class: "tool-more" }, `and ${plural(call.more, "more tool call")}`)] : [call.key, [callElement(chat, call)], () => callElement(chat, call)]));

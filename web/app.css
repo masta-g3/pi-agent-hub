@@ -805,6 +805,8 @@ span.picture.lost { display: inline-flex; align-items: center; height: var(--tap
   --tool-col: 6ch; display: flex; flex-direction: column; margin-top: calc(-1 * var(--s4)); padding: 0 var(--s3) var(--s2); min-width: 0;
   background: var(--soft); border-radius: 0 0 var(--r-input) var(--r-input); font: var(--t-sm)/var(--lh-code) var(--mono); color: var(--muted);
 }
+/* A call between two notes with no other: a block of its own, as high as a closed run. */
+.tool-run.sole { margin-top: 0; padding-bottom: 0; border-radius: var(--r-input); }
 .call { min-width: 0; }
 .call-head {
   display: flex; align-items: center; gap: var(--s2); width: 100%; min-width: 0; min-height: var(--tap); padding: 0; border: 0; background: none;
@@ -847,7 +849,9 @@ div.call-head { min-height: 28px; }
 @media (hover: hover) and (pointer: fine) {
   .call-head, .call-bar, .call-bar .link-btn { min-height: 28px; }
   :is(.turn-line.calls, .live-line), .turn-line.calls > :is(.turn-head, .turn-all) { min-height: 36px; }
+  .sole > .call > .call-head { min-height: 36px; }
   .call.open > .call-head { padding-block: var(--s1); }
+  .sole > .call.open > .call-head { padding-block: var(--s2); }
   button.call-head:hover .tool-detail { color: var(--accent); }
 }
 @media (min-width: 760px) {

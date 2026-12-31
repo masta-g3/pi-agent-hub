@@ -4639,21 +4639,21 @@ check("a running turn reads in order and stays as it is when it ends; on the nex
   work("a", "", bash("git status", { seconds: 18 }), start + 1_000);
   work("a", "Reading the layout.", bash("npm run lint", { failed: true, seconds: 12 }), start + 20_000);
   work("a", "Running tests first.", bash("npm test", null), start + 40_000);
-  const order = () => page.evaluate(() => [...document.querySelectorAll(".transcript > :is(.turn, .turn-line)")].map((el) => (el.querySelector(".turn-head, .turn-body") ?? el).textContent.trim()));
+  const order = () => page.evaluate(() => [...document.querySelectorAll(".transcript > :is(.turn, .turn-line, .sole)")].map((el) => (el.querySelector(".turn-head, .turn-body, .call-head") ?? el).textContent.trim()));
   await openChat(page);
   await nowLine(page).waitFor();
   const [asked, first, note, failed, next, live] = await order();
-  assert.deepEqual([asked, first, note, failed, next], ["Fix it", "3 tools, 19s", "Reading the layout.", "1 tool, 1 failed, 12s", "Running tests first."]);
+  assert.deepEqual([asked, first, note, failed, next], ["Fix it", "3 tools, 19s", "Reading the layout.", `bashnpm run lint${nerd.error}Failed 12s`, "Running tests first."]);
   assert.match(live, /^Running npm test, \d+s$/u);
-  assert.equal(await page.locator(".turn-sum .fault").textContent(), "1 failed");
-  // Opening a run of calls shows its calls and opens nothing else.
-  await page.locator(".turn-head").nth(1).click();
-  await page.locator(".call").first().waitFor();
-  assert.deepEqual([await page.locator(".call").count(), await page.locator('.turn-head[aria-expanded="true"]').count(), await page.locator(".call.open").count()], [1, 1, 0]);
+  assert.equal(await page.locator(".sole .call-result.failed").textContent(), `${nerd.error}Failed 12s`);
+  // One call is its own line: one press opens it, and nothing else.
+  await page.locator(".sole .call-head").click();
+  await page.locator(".sole .call.open").waitFor();
+  assert.deepEqual([await page.locator(".call").count(), await page.locator('.turn-head[aria-expanded="true"]').count(), await page.locator(".call.open").count()], [1, 0, 1]);
   change(() => { ended("a", "c5-0", "bash", {}); say("a", "assistant", "Fixed."); world.sessions = [session("a")]; });
   await turnWith(page, "Fixed.").waitFor();
   assert.deepEqual((await order()).slice(0, 5), [asked, first, note, failed, next], "nothing folds away under the reader");
-  assert.equal(await page.locator(".call").count(), 1, "what was opened stays open");
+  assert.equal(await page.locator(".call.open").count(), 1, "what was opened stays open");
   assert.equal(await page.locator(".turn-line.worked").count(), 0);
   await page.reload();
   await turnWith(page, "Fixed.").waitFor();
@@ -4717,7 +4717,7 @@ async function openTurn(page, nth) {
 }
 /** Opens every run of calls on the page. */
 async function openGroups(page) {
-  await page.locator(".turn-line.calls").first().waitFor({ state: "attached" });
+  await page.locator(":is(.turn-line.calls, .tool-run)").first().waitFor({ state: "attached" });
   await page.evaluate(() => { for (let head; (head = document.querySelector('.turn-line.calls .turn-head[aria-expanded="false"]'));) head.click(); });
   await page.locator(".tool-run").first().waitFor({ state: "attached" });
 }
@@ -5685,7 +5685,7 @@ check("live text: under opened calls it is the last note, and recording it chang
   await cursorGone(page);
   const frames = steady(await recorded(page));
   assert.equal(await page.locator('.turn-head[aria-expanded="true"]').count(), 1);
-  assert.equal(await page.locator(".tool-run .call").count(), 1, "its new call is a line of its own below it");
+  assert.equal(await page.locator(".tool-run:not(.sole) .call").count(), 1, "its new call is a line of its own below it");
   // The live line was there already: the call that starts moves nothing.
   assert.ok(Math.abs(frames.at(-1).top - top) <= 1);
 });
@@ -5696,11 +5696,10 @@ check("live text: calls opened while words are written stay open when the words 
   work("a", "", [["read", { path: "/repo/a.ts" }]]);
   writes("First words");
   await openChat(page);
-  await page.locator(".turn-head").click();
-  await callOf(page, "a.ts").waitFor();
+  await callOf(page, "a.ts").locator(".call-head").click();
   records("First words here", 1, [["bash", { command: "npm test" }, null]]);
   await cursorGone(page);
-  assert.equal(await callOf(page, "a.ts").count(), 1);
+  assert.equal(await page.locator(".call.open", { hasText: "a.ts" }).count(), 1);
   assert.equal(await page.locator(".turn", { hasText: "First words here" }).count(), 1);
 });
 
@@ -21016,8 +21015,48 @@ check("overview: a long earlier-messages key wraps on a phone without covering t
   assert.ok(at.age <= at.top + 1 && at.bottom <= at.said + 1, JSON.stringify(at));
 });
 
+check("one call between notes is its own line: one tap opens it, it is as high as the live line it was", async (page) => {
+  for (const [touch, height] of [[true, 44], [false, 36]]) await withPage(page, touch ? { viewport: VIEWPORT, hasTouch: true, isMobile: true } : { viewport: { width: 1180, height: 820 } }, async (page) => {
+    reset([session("a", { status: "running" })]);
+    say("a", "user", "Commit it");
+    work("a", "I load the skill.", [["read", { path: "/home/me/.agents/skills/commit/SKILL.md" }]]);
+    await openChat(page);
+    const live = page.locator(".turn-line.calls");
+    await live.waitFor();
+    const before = await live.boundingBox();
+    assert.equal(Math.round(before.height), height);
+    say("a", "assistant", "Done.");
+    change(() => { world.sessions = [session("a")]; });
+    const sole = page.locator(".tool-run.sole");
+    await sole.waitFor();
+    const after = await sole.boundingBox();
+    assert.equal(Math.round(after.height), Math.round(before.height), "the lines below it never move");
+    assert.equal(await live.count(), 0);
+    assert.match((await sole.innerText()).replace(/\s+/gu, " "), /^skill commit/u);
+    await sole.locator(".call-head").click();
+    await sole.locator(".call.open .call-body").waitFor();
+  });
+});
+
+check("an opened call stays in view when the agent goes on and more calls join it", async (page) => {
+  reset([session("a")]);
+  say("a", "user", "Go");
+  work("a", "Reading.", [["read", { path: "/repo/a.ts" }]]);
+  world.sessions = [session("a", { status: "running" })];
+  await openChat(page);
+  await page.locator(".turn-line.calls").waitFor();
+  change(() => { world.sessions = [session("a")]; });
+  await page.locator(".sole .call-head").click();
+  await page.locator(".sole .call.open").waitFor();
+  change(() => { world.sessions = [session("a", { status: "running" })]; work("a", "", [["bash", { command: "ls" }]]); });
+  await callOf(page, "ls").waitFor();
+  assert.equal(await page.locator(".sole").count(), 0);
+  assert.equal(await page.locator(".call.open", { hasText: "a.ts" }).count(), 1);
+});
+
 if (process.env.SHOTS) check("overview: question and skill screenshots", async (page) => {
   drewTwice();
+  work("a", "I load the skill first.", [["read", { path: "/home/me/.agents/skills/unslop/SKILL.md" }]], Date.now() - 2 * MIN);
   work("a", "Now I commit it.", [["read", { path: "/home/me/.agents/skills/commit/SKILL.md" }], ["bash", { command: "git status --short" }], ["bash", { command: "gh pr create" }]], Date.now() - MIN);
   for (const [size, viewport, colorScheme] of [["390", { width: 390, height: 1000 }, "light"], ["desktop", { width: 1280, height: 900 }, "dark"]]) {
     await shoot(page, { viewport, colorScheme }, "/#/preview/a", (p) => earlierKey(p).waitFor(), `q-closed-${size}.png`);
@@ -22061,7 +22100,7 @@ check("drawing: work hidden behind the earlier-work key or a closed turn keeps i
   await drawingOf(page, "Early").evaluate((el) => { window.keptFrame = el.querySelector("iframe"); });
   await page.locator(".more-lines").click();
   await turnWith(page, "First note").waitFor({ state: "attached" });
-  assert.deepEqual((await orderOf(page)).slice(1, 4), ["First note", "calls", "drawing"]);
+  assert.deepEqual((await orderOf(page)).slice(1, 4), ["First note", "run", "drawing"]);
   assert.equal(await insideOf(page, "Early").locator("output").textContent(), "4");
   // A finished turn, folded when the page opens: the drawing stays through its opening and closing.
   say("a", "assistant", "Done.");

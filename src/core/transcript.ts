@@ -161,6 +161,11 @@ export function runParts(run: readonly ConversationItem[]): RunPart[] {
   }
   return parts;
 }
+/** The call of a group that holds one: its own line says more than a line that counts it. */
+export function soleCall({ lines }: CallGroup): { key: string; tool: ToolLine } | undefined {
+  const [line] = lines;
+  return lines.length === 1 && line && "tool" in line ? line : undefined;
+}
 const partTools = (part: RunPart) => "note" in part ? 0 : part.lines.reduce((sum, line) => sum + ("more" in line ? line.more : 1), 0);
 /** A closed group's line: its calls, the failed ones, the skills it loaded, and the time from the first call to the last end. */
 export function groupSummary(group: CallGroup): SummaryPart[] {

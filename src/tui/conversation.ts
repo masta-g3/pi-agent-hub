@@ -2,7 +2,7 @@ import { glyphs, unicode } from "./glyphs.js";
 import { conversationDashboardFooter } from "./dashboard-commands.js";
 import { hyperlink, Markdown, truncateToWidth, visibleWidth, wrapTextWithAnsi, type MarkdownTheme } from "@earendil-works/pi-tui";
 import { conversationText as cleanMarkdown, type ConversationItem, type ConversationPage, type Exchange, type LiveText, type ToolDetail, type ToolLine } from "../core/conversation.js";
-import { acceptPage, callParts, callResult, clearTranscript, groupSummary, partsSummary, runParts, RUNNING_CELLS, runSummary, shownItems, type RunPart, type SummaryPart, type Transcript } from "../core/transcript.js";
+import { acceptPage, callParts, callResult, clearTranscript, groupSummary, partsSummary, runParts, RUNNING_CELLS, runSummary, shownItems, soleCall, type RunPart, type SummaryPart, type Transcript } from "../core/transcript.js";
 import type { ConversationNotice } from "../core/turn.js";
 import { sameInteractionTarget, type InteractionTarget, type SessionInteractionState } from "../core/session-interaction.js";
 import { styleToken, type SessionsTheme, type ThemeToken } from "./theme.js";
@@ -141,6 +141,8 @@ export class ConversationReader implements Transcript {
   private starts = new Set<string>();
   /** Items of opened turns and calls of opened groups; any of them holds its line open, so an earlier page that extends it keeps it. */
   private openRuns = new Set<string>();
+  /** The calls drawn as their own line. */
+  private readonly soles = new Set<string>();
   private openCalls = new Map<string, OpenCall>();
   /** The row Enter acts on, while it is on screen. */
   private mark?: string;
@@ -151,7 +153,7 @@ export class ConversationReader implements Transcript {
     clearTranscript(this);
     this.anchor = undefined; this.lines = []; this.top = 0; this.revealId = undefined;
     this.live = undefined; this.followed = undefined; this.adopted.clear();
-    this.kept.clear(); this.starts.clear(); this.openRuns.clear(); this.openCalls.clear(); this.mark = undefined; this.shown = [];
+    this.kept.clear(); this.starts.clear(); this.openRuns.clear(); this.soles.clear(); this.openCalls.clear(); this.mark = undefined; this.shown = [];
   }
   accept(page: ConversationPage, older = false): void {
     // Branches share message IDs, so the anchor and reveal must not carry over to another one.
@@ -387,12 +389,21 @@ export class ConversationReader implements Transcript {
       } else {
         const keys = part.lines.map((line) => line.key);
         const id = `g:${keys[0]}`;
-        const open = keys.some((key) => this.openRuns.has(key));
         const item = ids.find((each) => keys[0]!.startsWith(`${each}:`)) ?? ids[0]!;
         live = now !== undefined && part === parts.at(-1);
+        // One call is its own line, unless the reader opened its group while the agent worked in it.
+        const sole = live || keys.some((key) => this.openRuns.has(key)) ? undefined : soleCall(part);
+        if (sole) { this.soles.add(sole.key); this.rename(id, sole.key); }
+        else for (const key of keys) if (this.soles.delete(key)) {
+          this.rename(key, id);
+          // More calls joined it: what was open stays in view.
+          if (this.openCalls.has(key)) this.openRuns.add(key);
+        }
+        const open = keys.some((key) => this.openRuns.has(key));
         // The group the agent works in: what it does now, then the calls it made before that.
         const behind = live && (part.lines.length > 1 || groupSummary(part).length > 1) ? paint("muted", ` ${glyphs.pendingStep} `) + face(groupSummary({ key: part.key, lines: part.lines }), ", ") : "";
-        rows.push({ id, offset: 0, item, run: keys, target: id, text: `${lead}${chevron(open)}${live ? this.nowRow(now!, room - 2, theme, behind) : face(groupSummary(part), ", ")}` });
+        if (sole) rows.push(...this.lineRows(sole, item, now !== undefined, lead, room, theme, sole.tool.call ? chevron(this.openCalls.has(sole.tool.call)) : "  "));
+        else rows.push({ id, offset: 0, item, run: keys, target: id, text: `${lead}${chevron(open)}${live ? this.nowRow(now!, room - 2, theme, behind) : face(groupSummary(part), ", ")}` });
         if (open) for (const line of part.lines) rows.push(...this.lineRows(line, item, now !== undefined, `${lead}  `, room - 2, theme));
       }
       // A note's calls stand right under it; a blank row leads each further note.
@@ -411,8 +422,13 @@ export class ConversationReader implements Transcript {
     const shown = left - visibleWidth(behind) >= Math.min(visibleWidth(text), 20) ? behind : "";
     return paint("success", lead) + paint("text", truncateToWidth(text, Math.max(1, left - visibleWidth(shown)))) + paint("muted", tail) + shown;
   }
-  /** One call of an opened group, with its text when it is open. */
-  private lineRows(line: Exclude<RunPart, { note: ConversationItem }>["lines"][number], item: string, live: boolean, lead: string, room: number, theme?: SessionsTheme): TranscriptLine[] {
+  /** A line drawn in another form keeps the mark and the reader's place. */
+  private rename(from: string, to: string): void {
+    if (this.mark === from) this.mark = to;
+    if (this.anchor?.id === from) this.anchor = { ...this.anchor, id: to };
+  }
+  /** One call, with its text when it is open: of an opened group, or alone under its `chevron`. */
+  private lineRows(line: Exclude<RunPart, { note: ConversationItem }>["lines"][number], item: string, live: boolean, lead: string, room: number, theme?: SessionsTheme, chevron?: string): TranscriptLine[] {
     const paint = (token: ThemeToken, text: string) => theme ? styleToken(theme, token, text) : text;
     const rail = `${lead}${paint("border", glyphs.vertical)} `;
     if ("more" in line) return [{ id: line.key, offset: 0, item, plain: true, text: rail + paint("muted", `and ${line.more} more tool ${line.more === 1 ? "call" : "calls"}`) }];
@@ -425,7 +441,7 @@ export class ConversationReader implements Transcript {
     const name = truncateToWidth(line.tool.tool, Math.max(6, Math.min(12, width - tail - 2))).padEnd(6);
     const said = truncateToWidth(line.tool.detail ?? "", Math.max(1, width - visibleWidth(name) - 1 - tail));
     const rows: TranscriptLine[] = [{ id: line.key, offset: 0, item, ...(line.tool.call ? { target: line.key } : {}),
-      text: `${rail}${paint("muted", name)} ${paint(open ? "accent" : "text", said)}${result ? " ".repeat(Math.max(2, width - visibleWidth(name) - 1 - visibleWidth(said) - visibleWidth(result))) + paint(state === "failed" ? "error" : state === "running" ? "success" : "muted", result) : ""}` }];
+      text: `${chevron === undefined ? rail : lead + chevron}${paint("muted", name)} ${paint(open ? "accent" : "text", said)}${result ? " ".repeat(Math.max(2, width - visibleWidth(name) - 1 - visibleWidth(said) - visibleWidth(result))) + paint(state === "failed" ? "error" : state === "running" ? "success" : "muted", result) : ""}` }];
     if (open) { open.line = line.tool; this.callRows(open, live, Math.max(1, width - 2), theme).forEach((text, at) => rows.push({ id: line.key, offset: at + 1, item, text: `${rail}  ${text}` })); }
     return rows;
   }
