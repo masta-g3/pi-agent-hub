@@ -1,11 +1,11 @@
-# Usage: uv run --with pillow compose.py desktop.png phone.png out.png — the README web image: both shots side by side on a transparent background, so it fits GitHub's light and dark pages.
+# Usage: uv run --with pillow compose.py shot.png... out.png — a README web image: its shots side by side on a transparent background, so it fits GitHub's light and dark pages.
 import json, os, sys
 from PIL import Image, ImageDraw
-desk, phone, out = sys.argv[1:4]
-shots = [Image.open(path).convert("RGBA") for path in (desk, phone)]
+*paths, out = sys.argv[1:]
+shots = [Image.open(path).convert("RGBA") for path in paths]
 gap, radius, edge = 56, 28, 3
 border = json.load(open(os.environ["README_THEME"]))["vars"]["border"]
-canvas = Image.new("RGBA", (sum(s.width for s in shots) + gap, max(s.height for s in shots)), (0, 0, 0, 0))
+canvas = Image.new("RGBA", (sum(s.width for s in shots) + gap * (len(shots) - 1), max(s.height for s in shots)), (0, 0, 0, 0))
 x = 0
 for shot in shots:
     # Drawn at four times the size and scaled down, for smooth corners.

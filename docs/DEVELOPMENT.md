@@ -182,6 +182,7 @@ The screenshots in `assets/` come from the real code with anonymized sample sess
 
 - `pi-agent-hub-dashboard` and `pi-agent-hub-daily-loop`: the dashboard renderer and `SessionsView`, driven by real keys, in Nerd Font mode.
 - `pi-agent-hub-web`: the `readme screenshots` web check, a conversation on a desktop and a question on a phone, side by side on a transparent background.
+- `pi-agent-hub-drawing`: the same web check, a drawing in a conversation.
 
 The README names the images by their full address on `main`, so they also load on pages outside GitHub, such as npm. A new image shows only after it is pushed.
 

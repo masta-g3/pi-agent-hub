@@ -48,7 +48,8 @@ async function loadPlaywright() {
 }
 
 const chromium = await loadPlaywright();
-const browser = await chromium.launch(process.env.PLAYWRIGHT_CHROME ? { executablePath: process.env.PLAYWRIGHT_CHROME } : { channel: "chrome" })
+// The README images show a drawing. A 2x screen that Playwright only emulates halves the page inside its frame, so they use a real one.
+const browser = await chromium.launch({ ...process.env.PLAYWRIGHT_CHROME ? { executablePath: process.env.PLAYWRIGHT_CHROME } : { channel: "chrome" }, ...process.env.README_THEME ? { args: ["--force-device-scale-factor=2"] } : {} })
   .catch((error) => skip(`no browser: ${String(error.message).split("\n")[0]}. Set PLAYWRIGHT_CHROME to a Chrome executable.`));
 // Chrome can outlive a killed helper, so the run learns which one to end.
 if (HELPER) process.send({ chrome: Number(execFileSync("pgrep", ["-P", String(process.pid)], { encoding: "utf8" }).split("\n")[0]) });
@@ -14039,13 +14040,44 @@ const README_FLEET = () => {
 const DOCS_QUESTION = { toolCallId: "call-docs", params: { questions: [{ question: "Which release gets the changelog entry?", header: "Changelog", options: [
   { label: "Newest release (Recommended)", description: "Readers look for a feature where it shipped last" }, { label: "First release", description: "Keeps the history in one place" }, { label: "List it in both", description: "Nothing is missed, but the page gets longer" }] }] } };
 
+/** The README's drawing: jobs waiting through a night, worked out again for each number of workers. */
+const README_DRAWING = `<style>
+  body { font: 14px system-ui, sans-serif; color: var(--text) } svg { display: block; width: 100% }
+  .top { display: flex; align-items: center; gap: 12px; margin-bottom: 10px } input { flex: 1; accent-color: var(--accent) }
+  text { fill: var(--muted); font-size: 12px } b { font-size: 18px }
+</style>
+<div class="top"><label for="n">Workers</label><input id="n" type="range" min="3" max="8" value="3"><b id="count"></b></div>
+<svg viewBox="0 0 640 210"><g id="bars"></g><line x1="0" x2="640" y1="180" y2="180" stroke="var(--edge)"/><g id="hours"></g></svg>
+<div id="says"></div>
+<script>
+  const arrivals = [6, 10, 16, 22, 26, 24, 18, 12, 8, 6, 4, 3, 2, 2, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0];
+  const $ = (id) => document.getElementById(id);
+  const clock = (slot) => String(Math.floor(slot / 4)).padStart(2, "0") + ":" + String(slot % 4 * 15).padStart(2, "0");
+  $("hours").innerHTML = [0, 4, 8, 12, 16, 20].map((slot) => '<text x="' + (slot * 26.6 + 2) + '" y="200">' + clock(slot) + '</text>').join("");
+  function draw() {
+    const workers = Number($("n").value);
+    let left = 0, last = 0;
+    const waiting = arrivals.map((jobs, slot) => { left = Math.max(0, left + jobs - workers * 2); if (left) last = slot + 1; return left; });
+    const peak = Math.max(...waiting);
+    $("count").textContent = workers;
+    $("bars").innerHTML = waiting.map((jobs, slot) => {
+      const height = jobs * 1.9;
+      return '<rect x="' + (slot * 26.6 + 2) + '" y="' + (180 - height) + '" width="21" height="' + height + '" rx="3" fill="var(--accent)" opacity="' + (jobs === peak ? 1 : 0.55) + '"/>';
+    }).join("");
+    $("says").innerHTML = "At most <b>" + peak + "</b> jobs wait. " + (last < 24 ? "The queue is empty at <b>" + clock(last) + "</b>." : "The queue is <b>not empty</b> by 06:00.");
+  }
+  $("n").oninput = draw;
+  draw();
+</script>`;
+
 check("readme screenshots", async (page) => {
   if (!process.env.SHOTS) return;
   for (const [name, viewport, path, ready] of [
     ["readme-web-desktop", { width: 920, height: 756 }, "/#/s/panel", async (themed) => { await themed.locator(".turn-head").first().click(); await openGroups(themed); await themed.locator(".tool-run").first().waitFor(); }],
     ["readme-web-phone", { width: 390, height: 756 }, "/#/preview/docs", async (themed) => { await themed.locator(".question .option").first().click(); await themed.locator(".form-key:not(:disabled)").first().waitFor(); }],
+    ["readme-web-drawing", { width: 720, height: 770 }, "/#/s/queue", async (themed) => { await insideOf(themed, "Jobs waiting").locator("#n").fill("4"); await insideOf(themed, "Jobs waiting").locator("#n").evaluate((el) => el.blur()); await insideOf(themed, "Jobs waiting").locator("#says").getByText("empty at").waitFor(); await themed.locator(".transcript").evaluate((el) => { for (let at = el; at; at = at.parentElement) at.scrollTop = 0; }); }],
   ]) {
-    reset(README_FLEET().map((row) => ({ ...row, cwd: `/src/${row.group}` })));
+    reset([...README_FLEET(), ...name.endsWith("drawing") ? [session("queue", { title: "Queue size", group: "data", status: "idle", model: { provider: "anthropic", id: "claude-opus-4-5", thinking: "medium" }, acknowledgedAt: Date.now() })] : []].map((row) => ({ ...row, cwd: `/src/${row.group}` })));
     if (process.env.README_THEME) world.theme = webThemeSheet({ fixed: webTheme(JSON.parse(readFileSync(process.env.README_THEME, "utf8"))) });
     world.pending.set("docs", [DOCS_QUESTION]);
     world.busy.add("panel");
@@ -14053,6 +14085,9 @@ check("readme screenshots", async (page) => {
     say("panel", "user", "Add guest checkout. Keep the cart if a payment fails.", start);
     work("panel", "The address check comes first.", [["edit", { path: "src/checkout/address.ts" }, { details: { diff: "+1 a\n+2 b\n+3 c\n-4 d" }, seconds: 1 }], ["bash", { command: "npm test -- address" }, { seconds: 8 }]], start + 20_000);
     say("panel", "assistant", "Guests can check out **without an account**.\n\n- **Address first.** It is checked before payment.\n- **The cart stays.** A failed payment keeps every item.", start + 400_000);
+    say("queue", "user", "How many workers do we need at night? Draw it.", start);
+    work("queue", "", [draws("Jobs waiting through the night", README_DRAWING)], start + 60_000);
+    say("queue", "assistant", "**Four are enough.** With three, jobs still wait in the morning.", start + 90_000);
     await shoot(page, { viewport, colorScheme: "dark", hasTouch: viewport.width < 760, deviceScaleFactor: 2 }, path, ready, `${name}.png`);
   }
 });

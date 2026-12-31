@@ -8,6 +8,7 @@ for look in latte: mocha:-dark; do
   export README_THEME=$D/catppuccin-${look%%:*}.json; end=${look#*:}; out=$(mktemp -d)
   SHOTS=$out node scripts/web-check.mjs "readme screenshots"
   uv run -q --with pillow "$D/compose.py" "$out/readme-web-desktop.png" "$out/readme-web-phone.png" "assets/pi-agent-hub-web$end.png"
+  uv run -q --with pillow "$D/compose.py" "$out/readme-web-drawing.png" "assets/pi-agent-hub-drawing$end.png"
   node "$D/page.mjs" '[[116,34,"panel"]]' "$out/out.html"
   node "$D/snap.mjs" "assets/pi-agent-hub-dashboard$end.png" "$out/out.html"
   W=116 H=32 node "$D/gif.mjs" > "$out/frames.json"
