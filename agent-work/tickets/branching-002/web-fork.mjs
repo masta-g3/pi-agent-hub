@@ -31,11 +31,13 @@ export default (pi) => pi.registerProvider('local-proof', {
   api: 'local-proof', baseUrl: 'http://127.0.0.1:1', apiKey: 'local-only',
   models: [{ id: 'fixture', name: 'Fixture', reasoning: false, input: ['text'], cost, contextWindow: 32768, maxTokens: 1024 }],
   streamSimple(_model, context) {
-    const users = context.messages.filter((m) => m.role === 'user').map((m) => typeof m.content === 'string' ? m.content : m.content.map((b) => b.text ?? '').join(''));
+    // Pi gives Hub's note to the model as a user text; it is not one of the user's.
+    const texts = context.messages.filter((m) => m.role === 'user').map((m) => typeof m.content === 'string' ? m.content : m.content.map((b) => b.text ?? '').join(''));
+    const users = texts.filter((text) => !text.startsWith('Note from Hub'));
     const stream = createAssistantMessageEventStream();
     const fresh = context.messages.at(-1).role === 'user';
     if (fresh) appendFileSync('${T}/calls.jsonl', JSON.stringify(users) + '\\n');
-    const naming = context.messages.some((m) => m.role === 'system' && JSON.stringify(m).includes('call set_session_name with a name for the new direction'));
+    const naming = texts.at(-1).startsWith('Note from Hub');
     if (fresh && naming) appendFileSync('${T}/named.jsonl', JSON.stringify(users.at(-1)) + '\\n');
     const tool = !fresh ? undefined : naming ? { name: 'set_session_name', arguments: { name: 'DuckDB Storage' } }
       : users.at(-1).startsWith('Track this') ? { name: 'set_workflow_step', arguments: { stepId: 'execute' } }
@@ -253,7 +255,7 @@ try {
   await page.goto(`${base}/#/s/${id}`);
   await startEdit('Use MySQL');
   await page.getByRole('button', { name: 'Send in new session' }).click();
-  await page.locator('.edit-note.fault', { hasText: 'Cannot confirm an unlinked copy. Enable or update Rules and reload Pi.' }).waitFor();
+  await page.locator('.edit-note.fault', { hasText: 'Cannot confirm an unlinked copy. Enable or update your workflow package and reload Pi.' }).waitFor();
   assert.equal(await page.getByLabel('Edited message').inputValue(), 'Use MySQL');
   assert.deepEqual(readdirSync(resolve(source.sessionFile, '..')).sort(), files);
   assert.equal(registry().length, rows);

@@ -744,11 +744,14 @@ for (const tools of [["read", "set_session_name"], ["read"]]) test(`an edited fo
     await emit("session_start", { reason: "startup" });
     const result = adapter.deliverFork!(token, "Use DuckDB");
     const turn = { messageType: "user", prompt: "Use DuckDB", systemPrompt: "base" };
-    assert.equal((await emit("before_agent_start", turn)).systemPrompt, ["base", DASHBOARD_NOTE, ...(tools.length > 1 ? [FORK_NAME_NOTE] : [])].join("\n\n"));
+    const first = await emit("before_agent_start", turn);
+    assert.equal(first.systemPrompt, ["base", DASHBOARD_NOTE].join("\n\n"));
+    // Right after the edit: in the system prompt of a long conversation it goes unread.
+    assert.deepEqual(first.message, tools.length > 1 ? { customType: "pi-agent-hub-fork-name", content: FORK_NAME_NOTE, display: true } : undefined);
     branch.push({ type: "message", id: "edit", message: { role: "user", content: [{ type: "text", text: "Use DuckDB" }] } });
     assert.equal(await result, "accepted");
     assert.deepEqual(sent, ["Use DuckDB"]);
-    assert.equal((await emit("before_agent_start", turn)).systemPrompt, ["base", DASHBOARD_NOTE].join("\n\n"), "a later turn");
+    assert.equal((await emit("before_agent_start", turn)).message, undefined, "a later turn");
   } finally {
     await emit("session_shutdown");
     restore();

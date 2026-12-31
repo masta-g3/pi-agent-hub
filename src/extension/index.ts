@@ -97,9 +97,11 @@ The user supervises this session from the pi-hub dashboard and usually does not 
 - Do not ask only in plain chat text; it is easy to miss. Do not use these tools for routine progress.
 - A dashboard reply approves only what it says. Follow existing tool and workflow rules.`;
 
-/** For the first turn of a session made by editing a message; its name is a copy until the agent replaces it. */
-export const FORK_NAME_NOTE = `## New direction
-The user edited an earlier message to start this separate session. Its name is copied from the original session. First call set_session_name with a name for the new direction, even though the session already has one. Then do what the user asks. Do not mention the renaming.`;
+/**
+ * Follows the first message of a session made by editing one, whose name is still a copy. A message, not system prompt
+ * text: after a long history an agent passes over the latter. It stays in the history, so it speaks of that message only.
+ */
+export const FORK_NAME_NOTE = `Note from Hub, not from the user. The message above started this separate session, made by editing an earlier message. It still has the original session's name. Before you answer that message, call set_session_name once with a name for it, even if it is a short question. Do not mention the renaming. For any later message, ignore this note.`;
 
 export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   startInteraction?: typeof startSessionInteraction;
@@ -327,9 +329,12 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     if (process.env[SESSION_ID_ENV]) additions.push(DASHBOARD_NOTE);
     const guidance = process.env[WORKTREE_GUIDANCE_ENV]?.trim();
     if (guidance && guidance.length <= WORKTREE_GUIDANCE_MAX_LENGTH) additions.push(guidance);
-    if (delivery?.claimFirstTurn() && pi.getActiveTools().includes("set_session_name")) additions.push(FORK_NAME_NOTE);
-    if (!additions.length) return;
-    return { systemPrompt: [event.systemPrompt, ...additions].join("\n\n") };
+    const naming = delivery?.claimFirstTurn() && pi.getActiveTools().includes("set_session_name");
+    if (!additions.length && !naming) return;
+    return {
+      ...(additions.length ? { systemPrompt: [event.systemPrompt, ...additions].join("\n\n") } : {}),
+      ...(naming ? { message: { customType: "pi-agent-hub-fork-name", content: FORK_NAME_NOTE, display: true } } : {}),
+    };
   });
 
   // Main agents and helpers alike: one cleanup command must not end every session.
