@@ -9531,6 +9531,38 @@ check("a parent's gutter key unfolds its subagents; a micro row opens the child 
   await page.waitForFunction(() => !document.querySelector(".micro"));
 });
 
+check("beside the list one Search shows, and the list's keys stay on one line at every sidebar width", async (page) => {
+  reset(LIST_KIDS());
+  await page.setViewportSize(WIDE_1200);
+  await open(page, "/#/s/p");
+  await page.locator(".chat-band").waitFor();
+  await hubFonts(page);
+  const searches = () => page.getByRole("button", { name: "Search", exact: true }).count();
+  assert.equal(await searches(), 1);
+  await open(page, "/#/s/p/a/k1");
+  await page.locator(".readonly").waitFor();
+  assert.equal(await searches(), 1, "a subagent's page");
+  await open(page);
+  await rowOf(page, "Quiet one").locator(".row-main").click();
+  await page.locator(".preview-band").waitFor();
+  assert.equal(await searches(), 1, "a preview");
+  if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, "one-search.png") });
+  const wrapped = await page.evaluate(() => {
+    const side = document.querySelector("#side"), wrong = [];
+    for (let width = 340; width <= 448; width++) {
+      side.style.width = `${width}px`;
+      const tops = [...side.querySelectorAll(".band-row > :is(.brand, .icon-btn)")].filter((el) => el.offsetParent).map((el) => el.getBoundingClientRect()).map((box) => Math.round(box.top + box.height / 2));
+      if (Math.max(...tops) - Math.min(...tops) > 4) wrong.push(width);
+    }
+    side.style.width = "";
+    return wrong;
+  });
+  assert.deepEqual(wrapped, []);
+  await page.getByRole("button", { name: "Hide session list" }).click();
+  await page.locator(".preview-band .find").waitFor();
+  assert.equal(await searches(), 1, "with the list hidden its page has the key");
+});
+
 check("the open subagent's own row is the one marked in the sidebar, through updates, and its parent's while folded", async (page) => {
   await page.setViewportSize(WIDE_1200);
   reset(LIST_KIDS());
@@ -18825,8 +18857,7 @@ check("clear actions: a button's face is 36px, 32 in the reply box, inside a 44p
     if (width === 390) assert.deepEqual(way, { band: false, width: way.column - 32, column: way.column, icon: true });
     else {
       assert.deepEqual([way.band, way.icon], [true, false]);
-      const [open_, find] = [await conversationKey(view).boundingBox(), await view.locator("#app .find").boundingBox()];
-      assert.ok(open_.x + open_.width <= find.x, "left of Search");
+      assert.equal(await view.locator("#app .find:visible").count(), 0, "the list beside it has Search");
     }
     // The outline is quieter than a field's edge.
     const line = await resolved(view, "--line"), edge = await resolved(view, "--edge"), paper = await resolved(view, "--paper");

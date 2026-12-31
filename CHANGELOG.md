@@ -92,6 +92,7 @@ Hub now has a web app, and both it and the dashboard bring you the agents that n
 ### Changed
 
 - Web: the sidebar marks the subagent you have open, not only its session.
+- Web: a page beside the list no longer repeats its Search key, and an always-visible scrollbar no longer pushes the bell onto a second line.
 - Web: the New session choices all have one height. A long path shortens from its start, so its folder name stays in view.
 - Changed files folds new files left from before the session under one line, and a handoff's count of other changed files leaves them out.
 - Use any workflow package more freely: a multi-ticket run accepts any ticket IDs, such as `#42` or `ENG-1234`, and shows them as written, and **Fork from message** accepts a worktree reset from the package that recorded the worktree. Fork errors no longer name Rules.

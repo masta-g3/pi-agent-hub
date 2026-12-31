@@ -1344,13 +1344,18 @@ body.split #side {
   overflow-y: auto; overscroll-behavior: contain; background: var(--rail);
 }
 body.split .back { display: none; }
+/* The list has the same Search. A conversation's stays, for when its Actions has no room. */
+body.split #app .band-row:not(:has(> .all-actions)) > .find { display: none; }
+body.split .band .conversation-key { margin-right: 0; }
 /* Below the combined width of brand, tabs and four action keys, tabs take their own row. */
 #side .band-row { flex-wrap: wrap; gap: 0; }
+/* Measured inside the scrolling list, so a scrollbar that takes room counts. */
+#side .list-band { container: list-keys / inline-size; }
 @media (min-width: 900px) {
   .band-row:has(> .tabs) { column-gap: 0; }
   #app > :is(.list, .key-foot) { width: 100%; max-width: var(--column); margin-inline: auto; }
 }
-@container sidebar (width < 27.25rem) {
+@container list-keys (width < 25.25rem) {
   #side .tabs { order: 9; flex: 1 0 100%; }
 }
 .idle { align-items: center; justify-content: center; text-align: center; gap: var(--s1); }
