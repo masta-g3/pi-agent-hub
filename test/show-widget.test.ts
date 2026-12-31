@@ -65,9 +65,9 @@ test("Pi shows the title and a link, or the address, or what to run, and never t
   const theme = { fg: (_: string, text: string) => text, bold: (text: string) => text } as never;
   const link = "https://mac.ts.net/#/s/own/w/a:2";
   const rendered = (details: unknown, isError = false) => tool.renderResult({ content: [{ type: "text", text: "said" }], details } as never, { isPartial: false, expanded: true } as never, theme, { isError } as never).render(80).join("\n").trimEnd();
-  assert.equal(tool.renderCall({ title: "How\u001b[31m it works", widget_code: SVG } as never, theme, {} as never).render(80).join("\n").trimEnd(), "Drawing · How it works");
+  assert.equal(tool.renderCall({ title: "How\u001b[31m it works", widget_code: SVG } as never, theme, {} as never).render(80).join("\n").trimEnd(), "Visual · How it works");
   // The arguments arrive piece by piece.
-  assert.equal(tool.renderCall({} as never, theme, {} as never).render(80).join("\n").trimEnd(), "Drawing");
+  assert.equal(tool.renderCall({} as never, theme, {} as never).render(80).join("\n").trimEnd(), "Visual");
   try {
     setCapabilityOverrides({ hyperlinks: true });
     assert.equal(rendered({ link }), hyperlink("Open in browser", link));
@@ -82,10 +82,10 @@ test("Pi shows the title and a link, or the address, or what to run, and never t
 test("lines, activity and the opened call name a drawing by its title and never carry its markup", () => {
   for (const name of ["show_widget", "mcp__pi__show_widget"]) {
     const { arguments: args } = draw("c", SVG, name);
-    assert.deepEqual([actionTool(name), actionDetail(name, args, undefined), callText(name, args, undefined)], ["drawing", "How it works", "How it works"]);
+    assert.deepEqual([actionTool(name), actionDetail(name, args, undefined), callText(name, args, undefined)], ["visual", "How it works", "How it works"]);
     assert.equal(actionDetail(name, { widget_code: SVG }, undefined), undefined);
     const branch = [says("a", draw("c", SVG, name)), result("c", { details: { link: "https://mac.ts.net/#/s/own/w/a:0" } })];
-    assert.deepEqual(lines(branch), [{ tool: "drawing", detail: "How it works", call: "a:0", widget: true, ms: 0 }]);
+    assert.deepEqual(lines(branch), [{ tool: "visual", detail: "How it works", call: "a:0", widget: true, ms: 0 }]);
     const detail = toolDetail(branch, "a:0")!;
     assert.equal(detail.link, "https://mac.ts.net/#/s/own/w/a:0");
     assert.doesNotMatch(JSON.stringify([detail, readConversation(branch, { branchId: "b", tools: true })]), /MARKUP/u);

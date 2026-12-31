@@ -298,7 +298,7 @@ Press `c` to read the selected session's messages below the list. Close pins or 
 
 While the agent works, you see its notes, its tool calls grouped between them, and what it does now. A finished turn folds to one line, such as `Worked 6m · 41 tools · 8 notes`. Open a call to see its output, up to 64 KB for each text. The agent's thinking is never shown.
 
-A [drawing](WEB.md#drawings) reads `drawing` and its title. Open it for a link to the web app, where it shows.
+An [interactive visual](WEB.md#interactive-visuals) reads `visual` and its title. Open it for a link to the web app, where it shows.
 
 A stopped session has to be restarted first. A finished subagent shows the last answer it saved.
 

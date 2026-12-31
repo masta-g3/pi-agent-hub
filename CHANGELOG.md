@@ -14,7 +14,7 @@ Hub now has a web app, and both it and the dashboard bring you the agents that n
 
 - **Web app.** Run `pi-hub web` to follow your agents, answer them and start new ones from a browser or your phone, with a notification when one needs you.
 - **For you.** Agents that ask, are blocked or hand off finished work are at the top of the list, and plain replies you have not read come right below. Answer or reply there, without opening the session.
-- **Ask for a drawing.** Your agent can answer with a diagram, chart or small explainer with working sliders, right in the web conversation.
+- **Interactive visuals.** Your agent can answer with a chart, a diagram or a small tool with working controls, right in the web conversation.
 - **Follow the work.** Each session shows its goal, step, tasks and what the agent does now. Read the conversation, tool calls and changed files when you need more.
 - **Live terminals.** Pin up to four sessions beside the dashboard's list, or let one pane follow your selection.
 - **Subagents, workflow board and usage.** They come with the [optional packages](README.md#integrations).
@@ -30,7 +30,7 @@ Hub now has a web app, and both it and the dashboard bring you the agents that n
 
 ### Added
 
-- Ask an agent to draw: a diagram, chart or small explainer with working sliders shows in the web conversation and the session preview, on desktop and phone, with a full-screen view. Older ones stay in the preview's list of earlier messages. In Pi and on the dashboard you see its title and a link. Run `/reload` in open sessions first.
+- Ask an agent for an interactive visual: a chart, diagram or small tool with working controls shows in the web conversation and the session preview, on desktop and phone, with a full-screen view. Older ones stay in the preview's list of earlier messages. In Pi and on the dashboard you see its title and a link. Run `/reload` in open sessions first.
 - See what is left after a commit: a session's row says `Merge`, `Clean up` or `Check` until the agent records it as done, in the terminal and on the web. Needs the matching Rules version; run `/reload` in open sessions.
 - Ask an agent to archive its own session, such as "merged, clean up and archive". It can also park or restore it.
 - Give a session a message from a script with `pi-hub send`: it waits for a new session to start and confirms that Pi took the message. `pi-hub explain` now ends with the agent's latest message.

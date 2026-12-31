@@ -464,7 +464,7 @@ test("an opened drawing shows its link first, whole at every width, and only a w
     assert.doesNotMatch(rows.join("\n"), /MARKUP/u);
   }
   const wide = plain(open({ link })(120));
-  assert.match(wide.join("\n"), /drawing +How it works/u);
+  assert.match(wide.join("\n"), /visual +How it works/u);
   assert.ok(wide.findIndex((row) => row.includes(link)) < wide.findIndex((row) => row.includes("Shown to the user.")));
   for (const details of [undefined, { link: "javascript:alert(1)" }]) assert.doesNotMatch(open(details)(120).join("\n"), /\]8;;|alert/u);
 });

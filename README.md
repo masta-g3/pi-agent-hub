@@ -47,7 +47,7 @@ Then open Hub in your browser, your terminal, or both. They show the same sessio
 ## What you get
 
 - **Requests first.** Agents that need you are at the top of the list. Read the latest message, answer a question, or send a new instruction right there.
-- **Answers you can play with.** Ask your agent to draw, and a diagram, chart or small interactive explainer shows [in the web conversation](#ask-for-a-drawing).
+- **Interactive visuals.** Your agent can answer with a chart, a diagram or a small tool you can use, right [in the web conversation](#interactive-visuals).
 - **On your phone too.** Get a notification when an agent needs you, and answer it there.
 - **Live terminals side by side.** In the dashboard, pin up to four sessions beside the list.
 - **Several repos or a separate branch.** Give one session access to several repos, or start it in its own Git worktrees.
@@ -65,16 +65,16 @@ The server listens on your computer only and has no login. To open it on your ph
 
 See [Web app setup](docs/CONFIG.md#web-app) and [how to use it](docs/WEB.md).
 
-### Ask for a drawing
+### Interactive visuals
 
-Some answers are easier to see than to read. Ask your agent to draw one, and it shows in the conversation, with sliders and buttons that work:
+Some answers are easier to see than to read. Your agent can put a chart, a diagram or a small tool with working controls right in the conversation. Ask for one, such as "show me how the queue grows with fewer workers":
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/masta-g3/pi-agent-hub/main/assets/pi-agent-hub-drawing-dark.png">
-  <img src="https://raw.githubusercontent.com/masta-g3/pi-agent-hub/main/assets/pi-agent-hub-drawing.png" width="600" alt="An agent's answer in the web app: a chart of waiting jobs, with a slider for the number of workers">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/masta-g3/pi-agent-hub/main/assets/pi-agent-hub-visual-dark.png">
+  <img src="https://raw.githubusercontent.com/masta-g3/pi-agent-hub/main/assets/pi-agent-hub-visual.png" width="600" alt="An agent's answer in the web app: a chart of waiting jobs, with a slider for the number of workers">
 </picture>
 
-It works in any session, with no extra package. See [Drawings](docs/WEB.md#drawings).
+They work in any session, with no extra package. See [how to use them](docs/WEB.md#interactive-visuals).
 
 ## Terminal dashboard
 

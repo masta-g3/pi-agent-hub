@@ -174,7 +174,7 @@ test("the whole message is found by its time and start, past pages of tool calls
 });
 
 test("a turn's drawings stand among its earlier messages where they were made, without those shown apart or from another turn", () => {
-  const said = (id: string, text: string, ...calls: string[]): ConversationItem => ({ id, role: "assistant", text, at: 5, ...(calls.length ? { tools: calls.map((call) => ({ tool: "drawing", detail: call, call, widget: true as const })) } : {}) });
+  const said = (id: string, text: string, ...calls: string[]): ConversationItem => ({ id, role: "assistant", text, at: 5, ...(calls.length ? { tools: calls.map((call) => ({ tool: "visual", detail: call, call, widget: true as const })) } : {}) });
   const you = (id: string): ConversationItem => ({ id, role: "user", text: "Go" });
   const earlier = newEarlier({ branchId: "b", user: "u", messages: 3 });
   earlier.chat.items = [you("before"), said("x", "Old", "x:1"), you("u"), said("a", "", "a:0"), said("m1", "One", "m1:1"), said("m2", "Two"), said("m3", "Latest", "m3:1", "m3:2"), you("next"), said("y", "", "y:0")];

@@ -30,7 +30,7 @@ function loadedSkill(toolName: string, args: unknown): string | undefined {
 /** The name a tool call shows under: a short label, or the tool's own name without an MCP server prefix. */
 export function actionTool(toolName: string, args?: unknown): string {
   if (loadedSkill(toolName, args)) return "skill";
-  if (isDrawing(toolName)) return "drawing";
+  if (isDrawing(toolName)) return "visual";
   // An own key only: a tool named `constructor` must not read Object's prototype.
   const label = Object.hasOwn(TOOL_LABELS, toolName) ? TOOL_LABELS[toolName]! : toolName.replace(/^mcp__.*__/u, "");
   return [...plainTerminalText(label)].slice(0, ACTION_TOOL_MAX).join("");

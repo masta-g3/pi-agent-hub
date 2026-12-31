@@ -180,9 +180,9 @@ To forget all devices, delete `web-push.json` in Hub's state folder.
 - **The address dialog shows only `127.0.0.1`.** Hub looks for a Tailscale Serve address over HTTPS that points at the server from the root path, `/`.
 - **The page is refused.** Hub accepts only loopback and `.ts.net` addresses.
 
-### If a drawing's link does not open
+### If a visual's link does not open
 
-- **You see `Run pi-hub web to see it`.** The web app was not running when the agent made the drawing. Start it and open the session there.
+- **You see `Run pi-hub web to see it`.** The web app was not running when the agent made the visual. Start it and open the session there.
 - **The link starts with `127.0.0.1` and you are on another computer.** Publish the web app with Tailscale Serve, as above, or [forward its port](#open-handoff-sites-over-ssh). The link keeps the address it was made with.
 - **You see the address instead of a link in Pi.** tmux passes links on only if it knows your terminal supports them. Copy the address, or add `set -as terminal-features ',xterm*:hyperlinks'` to your tmux configuration, with your terminal's name in place of `xterm*`. Then attach again and restart the session, because Pi checks this once.
 
@@ -366,7 +366,7 @@ This part is for people who write Pi extensions. Hub reads three things:
 - [Workflow data](#workflow-heartbeat-bridge): steps, progress, and ticket runs.
 - [Usage snapshots](#usage-snapshot): JSON files with limits, tokens, and cost.
 
-Hub has no plugin loader, and it never runs or advances a workflow. Agents can show a [drawing](WEB.md#drawings) in the web app with Hub's `show_widget` tool, but a package cannot add its own panels.
+Hub has no plugin loader, and it never runs or advances a workflow. Agents can show an [interactive visual](WEB.md#interactive-visuals) in the web app with Hub's `show_widget` tool, but a package cannot add its own panels.
 
 A replacement package meets these limits:
 

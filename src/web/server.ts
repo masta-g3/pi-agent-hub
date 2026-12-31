@@ -678,7 +678,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         // Opened as a page of its own, a drawing could leave for another site: only the conversation's frame confines that.
         if (!framed) {
           res.writeHead(403, { ...baseHeaders, "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
-          res.end("A drawing shows only inside its conversation");
+          res.end("A visual shows only inside its conversation");
           return;
         }
         const { branchId, call } = toolParams(url);

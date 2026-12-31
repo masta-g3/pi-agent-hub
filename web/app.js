@@ -3773,7 +3773,7 @@ function drawingView(call, title, from, heights, change) {
     view.classList.remove("loading");
     change(view, () => {
       size();
-      view.replaceChildren(h("p", { class: "call-note", role: "status" }, `Could not load this drawing · ${DRAWING_FAULTS[reason] ?? DRAWING_FAULTS.failed}`,
+      view.replaceChildren(h("p", { class: "call-note", role: "status" }, `Could not load this visual · ${DRAWING_FAULTS[reason] ?? DRAWING_FAULTS.failed}`,
         h("button", { class: "link-btn", type: "button", onclick: () => view.hubLoad() }, "Retry")));
     });
   };
@@ -3802,7 +3802,7 @@ function drawingView(call, title, from, heights, change) {
 }
 
 /** A drawing on a page. A theme change draws it again: its colours are in its document. */
-function drawingPart(key, call, title = "Drawing", from, heights, change) {
+function drawingPart(key, call, title = "Visual", from, heights, change) {
   return [`d:${key}`, [title, shownLook], () => {
     const view = drawingView(call, title, from, heights, change);
     view.style.height = `${heights.get(call) ?? DRAWING_HEIGHT}px`;
@@ -3816,7 +3816,7 @@ const drawingParts = (chat, parts) => parts.flatMap((part) => part.note ? [] : p
 
 function openDrawing(call, title, from) {
   const view = drawingView(call, title, from, new Map(), (_, change) => change());
-  const isOpen = openSheet("Drawing", () => h("div", { class: "sheet drawing-sheet" }, h("div", { class: "drawing-head" }, h("h2", {}, title),
+  const isOpen = openSheet("Visual", () => h("div", { class: "sheet drawing-sheet" }, h("div", { class: "drawing-head" }, h("h2", {}, title),
     h("button", { class: "icon-btn", type: "button", "aria-label": "Close", onclick: () => leaveSheet() }, icon("close"))), h("div", { class: "drawing-room" }, view)));
   view.hubLoad();
   // However the sheet closes, its drawing stops. The close of a sheet before it can arrive late.
@@ -3841,7 +3841,7 @@ function openLinkedDrawing(id) {
   const { call } = linkedDrawing;
   linkedDrawing = undefined;
   const line = state.chat?.items.flatMap((item) => item.tools ?? []).find((tool) => tool.call === call);
-  openDrawing(call, line?.detail ?? "Drawing", chatDrawings);
+  openDrawing(call, line?.detail ?? "Visual", chatDrawings);
 }
 
 const CALL_SIGNS = { done: () => nerd.ready, failed: () => nerd.error };
@@ -7577,9 +7577,9 @@ function showEarlierQuestion(li, { exchange }, open) {
   if (!open) body?.remove(); else if (!body) li.append(h("div", { class: "earlier-asked" }, exchangeWhole(exchange)));
 }
 /** An earlier drawing: its title on a line, and opened, the drawing itself. A closed one stops. */
-function showEarlierDrawing(li, { call, title = "Drawing" }, open, draw) {
+function showEarlierDrawing(li, { call, title = "Visual" }, open, draw) {
   const [head, body] = li.children;
-  if (li.hubTitled !== title) head.lastChild.replaceChildren(h("span", { class: "label" }, "Drawing"), " ", li.hubTitled = title);
+  if (li.hubTitled !== title) head.lastChild.replaceChildren(h("span", { class: "label" }, "Visual"), " ", li.hubTitled = title);
   li.classList.toggle("open", open);
   head.setAttribute("aria-expanded", String(open));
   if (open && body && li.hubLook === shownLook) return;
@@ -7619,7 +7619,7 @@ function syncAgent(root, session, memo, words, cut, drawn, repeats = false) {
     ["key", true, folded && (() => h("button", { class: "fold-key earlier-key", type: "button", onpointerdown: (event) => event.preventDefault(), onclick: () => toggleEarlier(session, memo, root.hubWords) }))],
   ]);
   const toggle = head?.querySelector(".earlier-key");
-  const held = [[count, "message"], [pictures, "drawing"], [questions, "question"]].filter(([number]) => number).map(([number, word], at) => plural(number, at ? word : `earlier ${word}`));
+  const held = [[count, "message"], [pictures, "visual"], [questions, "question"]].filter(([number]) => number).map(([number, word], at) => plural(number, at ? word : `earlier ${word}`));
   const label = `${earlier ? "Hide " : ""}${held.slice(0, earlier ? 1 : undefined).join(", ")}`;
   if (toggle && toggle.textContent !== label) toggle.textContent = label;
   toggle?.setAttribute("aria-expanded", String(Boolean(earlier)));

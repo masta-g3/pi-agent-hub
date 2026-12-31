@@ -14075,9 +14075,9 @@ check("readme screenshots", async (page) => {
   for (const [name, viewport, path, ready] of [
     ["readme-web-desktop", { width: 920, height: 756 }, "/#/s/panel", async (themed) => { await themed.locator(".turn-head").first().click(); await openGroups(themed); await themed.locator(".tool-run").first().waitFor(); }],
     ["readme-web-phone", { width: 390, height: 756 }, "/#/preview/docs", async (themed) => { await themed.locator(".question .option").first().click(); await themed.locator(".form-key:not(:disabled)").first().waitFor(); }],
-    ["readme-web-drawing", { width: 720, height: 770 }, "/#/s/queue", async (themed) => { await insideOf(themed, "Jobs waiting").locator("#n").fill("4"); await insideOf(themed, "Jobs waiting").locator("#n").evaluate((el) => el.blur()); await insideOf(themed, "Jobs waiting").locator("#says").getByText("empty at").waitFor(); await themed.locator(".transcript").evaluate((el) => { for (let at = el; at; at = at.parentElement) at.scrollTop = 0; }); }],
+    ["readme-web-visual", { width: 720, height: 770 }, "/#/s/queue", async (themed) => { await insideOf(themed, "Jobs waiting").locator("#n").fill("4"); await insideOf(themed, "Jobs waiting").locator("#n").evaluate((el) => el.blur()); await insideOf(themed, "Jobs waiting").locator("#says").getByText("empty at").waitFor(); await themed.locator(".transcript").evaluate((el) => { for (let at = el; at; at = at.parentElement) at.scrollTop = 0; }); }],
   ]) {
-    reset([...README_FLEET(), ...name.endsWith("drawing") ? [session("queue", { title: "Queue size", group: "data", status: "idle", model: { provider: "anthropic", id: "claude-opus-4-5", thinking: "medium" }, acknowledgedAt: Date.now() })] : []].map((row) => ({ ...row, cwd: `/src/${row.group}` })));
+    reset([...README_FLEET(), ...name.endsWith("visual") ? [session("queue", { title: "Queue size", group: "data", status: "idle", model: { provider: "anthropic", id: "claude-opus-4-5", thinking: "medium" }, acknowledgedAt: Date.now() })] : []].map((row) => ({ ...row, cwd: `/src/${row.group}` })));
     if (process.env.README_THEME) world.theme = webThemeSheet({ fixed: webTheme(JSON.parse(readFileSync(process.env.README_THEME, "utf8"))) });
     world.pending.set("docs", [DOCS_QUESTION]);
     world.busy.add("panel");
@@ -14085,7 +14085,7 @@ check("readme screenshots", async (page) => {
     say("panel", "user", "Add guest checkout. Keep the cart if a payment fails.", start);
     work("panel", "The address check comes first.", [["edit", { path: "src/checkout/address.ts" }, { details: { diff: "+1 a\n+2 b\n+3 c\n-4 d" }, seconds: 1 }], ["bash", { command: "npm test -- address" }, { seconds: 8 }]], start + 20_000);
     say("panel", "assistant", "Guests can check out **without an account**.\n\n- **Address first.** It is checked before payment.\n- **The cart stays.** A failed payment keeps every item.", start + 400_000);
-    say("queue", "user", "How many workers do we need at night? Draw it.", start);
+    say("queue", "user", "How many workers do we need at night? Show me.", start);
     work("queue", "", [draws("Jobs waiting through the night", README_DRAWING)], start + 60_000);
     say("queue", "assistant", "**Four are enough.** With three, jobs still wait in the morning.", start + 90_000);
     await shoot(page, { viewport, colorScheme: "dark", hasTouch: viewport.width < 760, deviceScaleFactor: 2 }, path, ready, `${name}.png`);
@@ -20855,7 +20855,7 @@ check("overview: under any request the latest message shows cut, with the earlie
     await open(page, "/#/preview/a");
     await page.reload();
     await earlierKey(page).waitFor();
-    assert.equal((await earlierKey(page).textContent()).trim(), "5 earlier messages, 2 drawings, 1 question", where);
+    assert.equal((await earlierKey(page).textContent()).trim(), "5 earlier messages, 2 visuals, 1 question", where);
     const said = page.locator(".agent-said > .preview-said > .md");
     await said.getByText("The reasons for it.").waitFor();
     const cut = () => said.evaluate((el) => el.scrollHeight > el.clientHeight + 1);
@@ -22048,7 +22048,7 @@ check("drawing: one that cannot load says why and Retry loads it with the sessio
   world.drawingError = "Session interaction unavailable";
   await openChat(page);
   const box = drawingOf(page, "Lost");
-  await box.getByText("Could not load this drawing · Pi did not answer").waitFor();
+  await box.getByText("Could not load this visual · Pi did not answer").waitFor();
   world.drawingError = "Drawing unavailable";
   await box.getByRole("button", { name: "Retry" }).click();
   await box.getByText("It is not in this conversation now").waitFor();
@@ -22104,7 +22104,7 @@ check("drawing: the full-screen key and the terminal's link show it alone; Close
   assert.deepEqual([await hashOf(page), await page.locator("dialog[open]").count()], ["#/s/a", 0]);
   // Older than the loaded page.
   await open(page, `/#/s/a/w/${old.id}:0`);
-  await drawingSheet(page).getByRole("heading", { name: "Drawing" }).waitFor();
+  await drawingSheet(page).getByRole("heading", { name: "Visual" }).waitFor();
   await alone.getByText("queue").waitFor();
   // Of a branch the conversation has left.
   await open(page, "/#/s/a/w/gone:0");
@@ -22169,7 +22169,7 @@ check("drawing: the preview shows it under a request, a failed turn and the firs
     await page.setViewportSize({ width, height: 844 });
     await open(page, `/${hash}`);
     const box = page.locator(".preview-facts .drawing");
-    await box.getByText("Could not load this drawing · Pi did not answer").waitFor();
+    await box.getByText("Could not load this visual · Pi did not answer").waitFor();
     world.drawingError = undefined;
     await box.getByRole("button", { name: "Retry" }).click();
     await insideOf(page, "Lost").getByText("queue").waitFor();
@@ -22233,10 +22233,10 @@ check("drawing: one the preview let go stands among the earlier messages where i
     await open(page, `/${hash}`);
     await page.reload();
     await earlierKey(page).waitFor();
-    assert.equal((await earlierKey(page).textContent()).trim(), "4 earlier messages, 2 drawings, 1 question");
+    assert.equal((await earlierKey(page).textContent()).trim(), "4 earlier messages, 2 visuals, 1 question");
     assert.equal(await page.locator(".drawing").count(), 0);
     await earlierKey(page).click();
-    await assertSoon(async () => assert.deepEqual(await earlierTexts(page), ["I can't say yet: the pairs are being labelled now.", "Drawing Plaza's jobs at a glance", "I don't know yet whether the error rate justifies it.", "The first error rate is in: 18 of 150.", "Drawing How the test works", "Question Bubbles · Which layout?", "Next I'm checking the answers."]));
+    await assertSoon(async () => assert.deepEqual(await earlierTexts(page), ["I can't say yet: the pairs are being labelled now.", "Visual Plaza's jobs at a glance", "I don't know yet whether the error rate justifies it.", "The first error rate is in: 18 of 150.", "Visual How the test works", "Question Bubbles · Which layout?", "Next I'm checking the answers."]));
     assert.deepEqual(world.drawings, [], "a closed one is not loaded");
     const row = page.locator(".earlier-head", { hasText: "How the test works" });
     await row.click();
@@ -22344,7 +22344,7 @@ check("drawing: from its frame it reads, changes, opens and reaches nothing, in 
     const src = await drawingOf(p, "Escapes").locator("iframe").getAttribute("src");
     const direct = await p.context().newPage();
     const answer = await direct.goto(`${base}${src}`);
-    assert.deepEqual([answer.status(), await direct.locator("body").innerText()], [403, "A drawing shows only inside its conversation"], engine);
+    assert.deepEqual([answer.status(), await direct.locator("body").innerText()], [403, "A visual shows only inside its conversation"], engine);
     await direct.close();
   };
   try {
