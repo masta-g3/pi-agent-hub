@@ -13,7 +13,8 @@ const COLLAPSED = new Set(["health", "active", "quiet", "archived"] as const);
 function fleet(): RuntimeSession[] {
   const rows = cockpitFleet();
   const child = rows.find((row) => row.id === "child-error")!;
-  return [...rows, { ...child, id: "child-waiting", title: "worker-waiting", agentName: "worker-waiting", status: "waiting", error: undefined }];
+  // Parked, so its unread reply stays in RESTING.
+  return [...rows.map((row) => row.id === "waiting" ? { ...row, bucket: "backlog" as const } : row), { ...child, id: "child-waiting", title: "worker-waiting", agentName: "worker-waiting", status: "waiting", error: undefined }];
 }
 
 function render(input: Partial<BuildRenderModelInput> = {}, sessions = fleet()) {

@@ -113,6 +113,7 @@ export function placementReason(placement: CockpitPlacementReason, selectedId: s
     case "unopened": return `not opened yet${owner}`;
     case "owner-active": return placement.ownerId === selectedId ? "" : `owner is ${placement.status}${owner}`;
     case "descendant-active": return `${placement.driverTitle} is ${placement.status}${owner}`;
+    case "unread-reply": return `unread reply${owner}`;
     case "quiet": return placement.ownerId === selectedId ? "" : `owner tree is quiet${owner}`;
   }
 }

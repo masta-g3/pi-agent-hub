@@ -134,14 +134,14 @@ Status view puts each session, with its subagents, in one section:
 
 | Section | What it holds |
 | --- | --- |
-| FOR YOU | Sessions that asked for you. Questions and blockers come first, then finished work |
+| FOR YOU | Sessions that asked for you: questions and blockers first, then finished work. Below them, replies you have not read |
 | HEALTH | Errors and failed turns |
 | NEW | Sessions you have not opened yet |
 | WORKING | Sessions that work, or have a subagent that does |
 | RESTING | Everything else. The work is not necessarily finished |
 | ARCHIVED | Archived sessions, newest first |
 
-An agent that waits is not always in `FOR YOU`. It has to ask for you, through one of the [optional packages](CONFIG.md#optional-integrations).
+Only a request has a tag, a count (`FOR YOU 2 · 3 replies` is two requests and three replies) and a notification. An agent makes one through the [optional packages](CONFIG.md#optional-integrations). A plain reply shows its first line instead, and goes to `RESTING` once you open the session or mark it read. While a subagent still works, its session stays in `WORKING`.
 
 Select a section header and press `Enter`, or double-click it, to fold it. `FOR YOU` and `NEW` always stay open.
 

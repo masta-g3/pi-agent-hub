@@ -37,7 +37,7 @@ test("project cockpit classifies independent state axes without promotion", () =
   assert.equal(tierOf(model, "dashboard"), "active");
   assert.equal(tierOf(model, "worker"), "active");
   assert.equal(tierOf(model, "release"), "active");
-  assert.equal(tierOf(model, "waiting"), "quiet");
+  assert.equal(tierOf(model, "waiting"), "needs-you", "an unread reply");
   assert.equal(tierOf(model, "quiet-parent"), "quiet");
   assert.equal(tierOf(model, "child-attention"), "quiet");
   assert.equal(tierOf(model, "child-error"), "quiet");
@@ -45,9 +45,10 @@ test("project cockpit classifies independent state axes without promotion", () =
   assert.equal(tierOf(model, "orphan"), "quiet");
   assert.equal(tierOf(model, "archive-new"), "archived");
 
-  assert.equal(model.sections.find((section) => section.key === "needs-you")?.sessionsTotal, 3);
+  assert.equal(model.sections.find((section) => section.key === "needs-you")?.sessionsTotal, 4);
+  assert.equal(model.sections.find((section) => section.key === "needs-you")?.replyCount, 1);
   assert.equal(model.sections.find((section) => section.key === "active")?.sessionsTotal, 2);
-  assert.equal(model.sections.find((section) => section.key === "quiet")?.sessionsTotal, 5);
+  assert.equal(model.sections.find((section) => section.key === "quiet")?.sessionsTotal, 4);
   assert.equal(rowOf(model, "docs")?.cockpitPlacement.kind, "explicit-attention");
   assert.equal(rowOf(model, "qa")?.cockpitPlacement.kind, "owner-error");
   assert.deepEqual(rowOf(model, "dashboard")?.cockpitPlacement, {
@@ -57,7 +58,7 @@ test("project cockpit classifies independent state axes without promotion", () =
   assert.equal(rowOf(model, "child-error")?.cockpitPlacement.kind, "quiet");
   assert.equal(rowOf(model, "archive-new")?.cockpitPlacement.kind, "archived");
 
-  const acknowledged = buildRenderModel({ sessions: cockpitFleet().map((row) => row.id === "docs" ? { ...row, acknowledgedAt: COCKPIT_NOW } : row), width: 100, now: COCKPIT_NOW });
+  const acknowledged = buildRenderModel({ sessions: cockpitFleet().map((row) => row.id === "docs" ? { ...row, status: "idle" as const, acknowledgedAt: COCKPIT_NOW } : row), width: 100, now: COCKPIT_NOW });
   assert.equal(tierOf(acknowledged, "docs"), "quiet");
   assert.equal(rowOf(acknowledged, "docs")?.attention, undefined);
 });
@@ -224,7 +225,7 @@ test("filtering visibility cannot demote an owner whose hidden descendant is run
 test("ownerless subagents use their terminal row as a standalone cockpit tree", () => {
   const model = buildRenderModel({ sessions: cockpitFleet(), selectedId: "orphan", width: 100, now: COCKPIT_NOW });
   assert.equal(tierOf(model, "orphan"), "quiet");
-  assert.equal(model.sections.find((section) => section.key === "quiet")?.sessionsTotal, 5);
+  assert.equal(model.sections.find((section) => section.key === "quiet")?.sessionsTotal, 4);
 });
 
 test("cyclic subagents remain visible as standalone terminal fallbacks", () => {
@@ -279,10 +280,10 @@ test("onboarding moments stay deterministic at 60, 100, and 160 columns", () => 
       assert.equal(lines.every((line) => visibleWidth(line) === width), true, `${name} at ${width}`);
       return [name, lines.map(stripAnsi).join("\n")];
     }));
-    assert.match(rendered.empty!, /FOR YOU.*an agent's explicit request/s);
+    assert.match(rendered.empty!, /FOR YOU.*requests and unread replies/s);
     assert.match(rendered.first!, /API release.*\] Next request/s);
     assert.match(rendered.request!, /Which release channel\?.*\] Next request/s);
-    assert.doesNotMatch(rendered.returned!, /an agent's explicit request lands here|Ctrl\+Q Return/);
+    assert.doesNotMatch(rendered.returned!, /requests and unread replies land here|Ctrl\+Q Return/);
     assert.match(rendered.updated!, /NEW DAILY LOOP/);
     assert.doesNotMatch(rendered.dismissed!, /NEW DAILY LOOP/);
   }

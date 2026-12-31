@@ -12,6 +12,7 @@ import { isTemporaryCheckout, uiStatePath } from "../core/paths.js";
 import { loadRegistry } from "../core/registry.js";
 import { listChangedFiles, readChangedFile } from "./changed-files.js";
 import { readHandoffDiff } from "./handoff-diff.js";
+import { unreadReplyReader } from "./unread-replies.js";
 import { SessionsController } from "./controller.js";
 import { createRegistryMutator, lifecycleWrite, startRefreshLoop, type RefreshLoopHandle } from "./refresh-loop.js";
 import { SessionsView } from "../tui/sessions-view.js";
@@ -456,8 +457,10 @@ export async function runTui(): Promise<void> {
   let attentionCountSync = Promise.resolve();
   let lastSeen = { archived: archivedSessionIds(controller.snapshot().registry.sessions), paneIds: new Set<string>() };
   const sweepState = stateSweeper();
+  const readReplies = unreadReplyReader(controller, loadSessionInteractionState, () => { if (!stopped) tui.requestRender(); });
   const afterRefresh = async () => {
     void view.refreshInteraction();
+    void readReplies();
     // Beside archive pruning: at most hourly, off the refresh path, so a slow probe never delays a tick.
     void sweepState().catch((error: unknown) => view.setMessage(`State cleanup failed: ${errorMessage(error)}`));
     await readWebPorts();

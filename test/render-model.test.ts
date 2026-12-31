@@ -57,7 +57,7 @@ test("new-user coaching teaches the real empty tiers and daily-loop footer", () 
     const rendered = renderSessions(model, darkTheme);
     assert.equal(rendered.lines.every((line) => visibleWidth(line) <= width), true);
     const text = stripAnsi(rendered.lines.join("\n"));
-    assert.match(text, /an agent's explicit request/);
+    assert.match(text, /requests and unread replies/);
     assert.match(text, /create the first managed Pi/);
   }
 });
@@ -542,7 +542,7 @@ const FOCUSED_WORKFLOW = {
 };
 
 test("active workflow mode stays on the title while the status names Execute", () => {
-  const focused = { ...session("focus", "agents", "waiting"), workflow: FOCUSED_WORKFLOW };
+  const focused = { ...session("focus", "agents", "idle"), workflow: FOCUSED_WORKFLOW };
   const model = buildRenderModel({ sessions: [focused], selectedId: "focus", width: 110, now: 1_000 });
   assert.equal(model.selected?.workflow?.activeMode?.short, "FOC");
   const rendered = renderSessions(model);
@@ -1292,9 +1292,9 @@ test("grouping order and status counts", () => {
     sessions: [session("b", "work", "idle"), session("a", "default", "waiting"), session("e", "default", "error")],
     width: 120,
   });
-  assert.deepEqual(model.sections.map((section) => section.key), ["health", "quiet"]);
+  assert.deepEqual(model.sections.map((section) => section.key), ["needs-you", "health", "quiet"]);
   const rendered = renderSessions(model).lines.map(stripAnsi).join("\n");
-  assert.match(rendered, /HEALTH[\s\S]*× default · e[\s\S]*RESTING[\s\S]*◐ default · a[\s\S]*○ work · b/);
+  assert.match(rendered, /FOR YOU 1 reply[\s\S]*◐ default · a[\s\S]*HEALTH[\s\S]*× default · e[\s\S]*RESTING[\s\S]*○ work · b/);
   assert.doesNotMatch(rendered, /1 waiting · 1 error/);
 });
 
@@ -1405,7 +1405,7 @@ test("single-tier dashboards keep the cockpit tier visible", () => {
   assert.match(renderSessions(model).lines.join("\n"), /RESTING/);
 });
 
-test("session order puts unread waiting before running and idle rows", () => {
+test("an unread reply comes before faults, running and idle rows", () => {
   const model = buildRenderModel({
     sessions: [
       { ...session("worker", "default", "idle", "zzz"), lastActivityAt: 200 },
@@ -1414,7 +1414,7 @@ test("session order puts unread waiting before running and idle rows", () => {
     ],
     width: 120,
   });
-  assert.deepEqual(modelRows(model).map((item) => item.id), ["api", "docs", "worker"]);
+  assert.deepEqual(modelRows(model).map((item) => item.id), ["docs", "api", "worker"]);
 });
 
 test("narrow layout hides preview and uses readable compact footer", () => {
@@ -2022,7 +2022,8 @@ test("attention newer than acknowledgement remains visible until read", () => {
       };
       const rendered = modelRows(buildRenderModel({ sessions: [row], width: 120 }))[0]!;
       const unread = acknowledgedAt === undefined || acknowledgedAt < 100;
-      assert.equal(rendered.cockpitTier, unread ? "needs-you" : "quiet");
+      assert.equal(rendered.cockpitTier, unread || status === "waiting" ? "needs-you" : "quiet");
+      assert.equal(rendered.cockpitPlacement.kind, unread ? "explicit-attention" : status === "waiting" ? "unread-reply" : "quiet");
       assert.equal(rendered.attention?.kind, unread ? "question" : undefined);
     }
   }

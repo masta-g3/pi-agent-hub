@@ -13,7 +13,7 @@ Hub now has a web app, and both it and the dashboard bring you the agents that n
 ### Highlights
 
 - **Web app.** Run `pi-hub web` to follow your agents, answer them and start new ones from a browser or your phone, with a notification when one needs you.
-- **For you.** Agents that ask, are blocked or hand off finished work are at the top of the list. Answer or reply there, without opening the session.
+- **For you.** Agents that ask, are blocked or hand off finished work are at the top of the list, and plain replies you have not read come right below. Answer or reply there, without opening the session.
 - **Follow the work.** Each session shows its goal, step, tasks and what the agent does now. Read the conversation, tool calls and changed files when you need more.
 - **Live terminals.** Pin up to four sessions beside the dashboard's list, or let one pane follow your selection.
 - **Subagents, workflow board and usage.** They come with the [optional packages](README.md#integrations).

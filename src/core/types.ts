@@ -315,6 +315,8 @@ export interface RuntimeSession extends ManagedSession {
   lastRun?: { since: number; until?: number };
   /** Helpers only: the whole task, once their live bridge told it. Never persisted. */
   task?: string;
+  /** The first line of an unread reply (`unreadReply()`), read once over the live bridge. Memory only, never persisted. */
+  reply?: string;
   /**
    * A helper whose producer removed it: the controller keeps its last known row in memory, `stopped`, so its answer
    * stays readable. It is not in the registry, so nothing can act on it.

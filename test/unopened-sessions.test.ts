@@ -74,7 +74,7 @@ test("an unopened session survives heartbeat refresh and reload, then leaves NEW
     await reloaded.touchSession(record.id, now + 1);
     const persisted = (await loadRegistry()).sessions[0]!;
     assert.equal(persisted.unopened, undefined);
-    assert.equal(tierOf(buildRenderModel({ sessions: reloaded.snapshot().sessions, width: 100, now }), record.id), "quiet");
+    assert.equal(tierOf(buildRenderModel({ sessions: reloaded.snapshot().sessions, width: 100, now }), record.id), "needs-you", "touched but not read");
   });
 });
 

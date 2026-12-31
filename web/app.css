@@ -479,6 +479,7 @@ kbd {
   .outcome { margin-bottom: 2px; }
   .row-main > .rec { margin-top: 0; }
 }
+.list .row.first-reply { margin-top: var(--s4); }
 .key-face { display: inline-flex; align-items: center; min-height: 28px; border-radius: var(--r-key); transition: background-color var(--d-hover) var(--ease); }
 .next-request:active .key-face { background: var(--press); }
 /* Subagent micro rows: one line each, a plate only when open, a full-height hit box. */

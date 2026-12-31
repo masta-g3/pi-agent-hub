@@ -12,7 +12,7 @@ Sessions that were already open when you updated Hub need `/reload` in Pi before
 
 ## The list
 
-The **Inbox** lists sessions in the dashboard's order: **For you**, **Health**, **New**, **Working**, **Resting**, then **Backlog** and **Archived**. See [Status](FEATURES.md#status-vocabulary) for what each holds. Backlog and Archived show the 20 newest.
+The **Inbox** lists sessions in the dashboard's order: **For you**, **Health**, **New**, **Working**, **Resting**, then **Backlog** and **Archived**. See [Status](FEATURES.md#status-vocabulary) for what each holds. Replies you have not read are in **For you**, under the requests; they send no notification, and **Next request** passes them. Backlog and Archived show the 20 newest.
 
 - A request starts with **Asks**, **Blocked**, or **Ready**, then its headline.
 - Other rows show the session's title in bold under a quieter project name, then what the agent does.

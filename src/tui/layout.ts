@@ -13,7 +13,7 @@ import { gaugeOrder, inStepLabel, type RunTicketView, type RunView } from "../co
 import type { SessionAction, WorkflowLens, WorkflowLensRun, WorkflowLensState, WorkflowModeDisplay, WorkflowRuntimeSnapshot, SessionAttention } from "../core/types.js";
 import { boardDockRows, boardShape, BOARD_GAP, columnWidth, pairedCards, splitBoardRows, windowCards } from "./board-geometry.js";
 import { callWords } from "../core/tool-action.js";
-import { alwaysExpanded, COCKPIT_ROW_LABELS, type CockpitTier, type RenderCardPanel, type RenderModel, type RenderSection, type RenderSession, type RenderWorkspace } from "./render-model.js";
+import { alwaysExpanded, isReply, COCKPIT_ROW_LABELS, type CockpitTier, type RenderCardPanel, type RenderModel, type RenderSection, type RenderSession, type RenderWorkspace } from "./render-model.js";
 import { ageLabel, agoLabel } from "./age.js";
 import { inGlyphs, renderMarkdown } from "./conversation.js";
 import { shownMessage } from "../core/conversation.js";
@@ -874,8 +874,13 @@ function renderHeaderSummary(model: RenderModel, width: number, styles: LayoutSt
     const cell = METER_CELLS[entry.tier];
     const glyph = meterGlyph(entry.tier);
     const form = shape(entry.ownerCount);
-    const text = form === "cells" ? glyph.repeat(entry.ownerCount) : form === "short" ? `${glyph}${entry.ownerCount}` : `${entry.ownerCount}`;
-    return styles[cell.tone](text);
+    const counted = (count: number) => form === "cells" ? glyph.repeat(count) : form === "short" ? `${glyph}${count}` : `${count}`;
+    // Unread replies follow the requests in their own tone, and after a count as `2+3`, so the requests stay readable.
+    const replies = entry.replyCount ?? 0;
+    const requests = entry.ownerCount - replies;
+    if (!replies) return styles[cell.tone](counted(requests));
+    if (!requests) return styles.text(counted(replies));
+    return styles[cell.tone](counted(requests)) + styles.text(form === "cells" ? counted(replies) : `+${replies}`);
   };
   const meter = () => entries.map(group).join(" ");
   const right = () => [meter(), signals.join(separator)].filter(Boolean).join(entries.length ? "  " : "");
@@ -910,9 +915,10 @@ function renderTopSummary(model: RenderModel, width: number, styles: LayoutStyle
   const countLabel = sessionCountLabel(model);
   const pinLabel = pinSummaryLabel(model);
   const constrained = model.pinSummary?.constrained ? styles.warning("constrained") : "";
+  const asking = model.cockpitNavigation.find((entry) => entry.tier === "needs-you");
   const needsYou = board
-    ? new Set(parentRows.filter((session) => session.cockpitTier === "needs-you").map((session) => session.cockpitOwnerId)).size
-    : model.cockpitNavigation.find((entry) => entry.tier === "needs-you")?.ownerCount ?? 0;
+    ? new Set(parentRows.filter((session) => session.cockpitTier === "needs-you" && !isReply(session.cockpitPlacement)).map((session) => session.cockpitOwnerId)).size
+    : (asking?.ownerCount ?? 0) - (asking?.replyCount ?? 0);
   const health = board
     ? new Set(parentRows.filter((session) => session.cockpitTier === "health").map((session) => session.cockpitOwnerId)).size
     : model.cockpitNavigation.find((entry) => entry.tier === "health")?.ownerCount ?? 0;
@@ -1149,7 +1155,7 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
     if (!firstSection) pushLine("");
     // A fleet tier heading's icon and its space widen the title that the right-side signals fit against.
     const tierIcon = !section.repoKey && section.cockpitTier ? icons?.tiers[section.cockpitTier] : undefined;
-    const headingTitle = section.cockpitTier ? `${tierIcon ? `${tierIcon} ` : ""}${section.title} ${section.sessionsTotal}` : section.title;
+    const headingTitle = section.cockpitTier ? `${tierIcon ? `${tierIcon} ` : ""}${section.title} ${tierCounts(section).filter(Boolean).join(` ${glyphs.pendingStep} `)}` : section.title;
     const headingRight = section.repoKey
         ? [
           styles.muted(section.sessionsVisible !== undefined && section.sessionsVisible !== section.sessionsTotal
@@ -1170,7 +1176,7 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
     }
     const sectionOwnerIds = [...new Set(section.groups.flatMap((group) => group.sessions.map((session) => session.cockpitOwnerId)))];
     pushLine(
-      fleetSectionHeader(section.title, section.repoKey === undefined && section.cockpitTier ? section.sessionsTotal : undefined, headingRight, width, styles, section.collapsible ? section.collapsed : undefined, section.selected, section.cockpitTier, tierIcon, section.runningSubagentCount),
+      fleetSectionHeader(section.title, section.repoKey === undefined && section.cockpitTier ? tierCounts(section) : undefined, headingRight, width, styles, section.collapsible ? section.collapsed : undefined, section.selected, section.cockpitTier, tierIcon, section.runningSubagentCount),
       headerTarget,
       undefined,
       { sectionOwnerIds },
@@ -1182,7 +1188,9 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
       if (groupIndex && model.width >= 100) pushLine("");
       const context = [sectionHeadingIndex];
       for (const [index, session] of group.sessions.entries()) {
-        if (spaced && index > 0 && session.kind !== "subagent" && session.cockpitTier !== "archived" && session.cockpitTier !== "quiet") pushLine("");
+        // Where the requests end and the replies begin, also in a packed list.
+        const firstReply = isReply(session.cockpitPlacement) && !isReply(group.sessions[index - 1]?.cockpitPlacement);
+        if ((spaced || rung === "full" && firstReply && section.cockpitTier === "needs-you") && index > 0 && session.kind !== "subagent" && session.cockpitTier !== "archived" && session.cockpitTier !== "quiet") pushLine("");
         pushRow(session, group.sessions, context);
       }
     }
@@ -1690,7 +1698,7 @@ function stackedLanes(model: RenderModel, sections: RenderSection[], width: numb
   const units: BoardUnit[] = [];
   const headings = occupied.map((section): DrawnList["rows"] => {
     const name = plainAttentionText(section.title);
-    return [{ line: fleetSectionHeader(name, section.sessionsTotal, laneSignals(section, Math.max(6, width - displayWidth(name) - 10), styles), width, styles) }];
+    return [{ line: fleetSectionHeader(name, tierCounts(section), laneSignals(section, Math.max(6, width - displayWidth(name) - 10), styles), width, styles) }];
   });
   const note = () => {
     if (!empty.length || units.some((unit) => unit.note !== undefined)) return;
@@ -2419,16 +2427,24 @@ function cockpitTone(tier: CockpitTier | undefined, styles: LayoutStyles): (text
   return tier ? styles.muted : styles.border;
 }
 
+/** A tier heading's count, and apart from it the unread replies in NEEDS YOU, such as `2` and `3 replies`; no count without a request. */
+function tierCounts({ sessionsTotal, replyCount = 0 }: RenderModel["sections"][number]): [count: string, replies: string] {
+  const requests = sessionsTotal - replyCount;
+  return [replyCount && !requests ? "" : `${requests}`, replyCount ? `${replyCount} ${replyCount === 1 ? "reply" : "replies"}` : ""];
+}
+
 /**
  * Fleet headings are ruled panel sections: a bold label, its count in the tier's signal tone (warning for
- * NEEDS YOU, error for HEALTH, else muted), then a dim rule up to any right-side signals. The running subagents
+ * NEEDS YOU, error for HEALTH, else muted) and its unread replies, then a dim rule up to any right-side signals. The running subagents
  * follow the count where the rule leaves them room, so they never move a signal.
  */
-function fleetSectionHeader(title: string, count: number | undefined, right: string, width: number, styles: LayoutStyles, collapsed?: boolean, selected = false, tier?: CockpitTier, icon?: string, subagents?: number): string {
+function fleetSectionHeader(title: string, counts: [count: string, replies: string] | undefined, right: string, width: number, styles: LayoutStyles, collapsed?: boolean, selected = false, tier?: CockpitTier, icon?: string, subagents?: number): string {
   const countTone = tier === "needs-you" ? styles.warning : tier === "health" ? styles.error : styles.muted;
+  const [count, replies] = counts ?? ["", ""];
+  const counted = [count && countTone(count), replies && styles.muted(replies)].filter(Boolean).join(styles.border(` ${glyphs.pendingStep} `));
   // Selection and disclosure keep separate columns so a selected, collapsed tier still shows both.
   const prefix = `${selected ? cardStripe(styles.accent) : " "}${collapsed ? styles.muted(glyphs.collapsed) : styles.dim(glyphs.horizontal)}${styles.dim(glyphs.horizontal)} `;
-  const left = `${prefix}${icon ? `${countTone(icon)} ` : ""}${styles.strong(title)}${count === undefined ? "" : ` ${countTone(`${count}`)}`} `;
+  const left = `${prefix}${icon ? `${countTone(icon)} ` : ""}${styles.strong(title)}${counted && ` ${counted}`} `;
   const tail = right ? ` ${right}` : "";
   const rule = width - displayWidth(left) - displayWidth(tail);
   const running = subagents ? `${glyphs.subagents}${subagents} ` : "";
@@ -2892,6 +2908,7 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
     live,
     activity: session.activity,
     ...(session.waiting ? { waiting: session.waiting } : {}),
+    ...(session.reply ? { reply: session.reply } : {}),
     stepper: Boolean(stepper),
     doing: rowDoing(session),
     child: session.boardExpanded ? undefined : session.runningSubagent,
@@ -2932,6 +2949,8 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
     const tail = ` ${glyphs.pendingStep} ${plainAttentionText(detail)}`;
     lines.push({ line: truncate(lead.end.kind === "failed" ? `${styles.error(word)}${styles.text(tail)}` : `${styles.text(word)}${styles.muted(tail)}`, width), priority: 0 });
   } else if (lead?.kind === "stale") lines.push(first("STALE", styles.muted, styles.muted(`not reporting ${lead.age}`), 1));
+  // The reply speaks for itself, so it takes no label.
+  else if (lead?.kind === "reply") lines.push({ line: styles.muted(truncate(plainAttentionText(lead.text), width)), priority: 1 });
   else if (lead?.kind === "stepper") lines.push({ line: `${stepper}${age}`, priority: 1 });
   else if (lead?.kind === "compacting") prose(position ?? "DOING", position ? styles.accent : styles.live, `Compacting${glyphs.ellipsis}`, styles.text, 1);
   else if (lead?.kind === "waiting") lines.push(session.orchestrator

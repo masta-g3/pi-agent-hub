@@ -97,7 +97,7 @@ test("persisted new-user state reaches the live empty SessionsView", () => {
   assert.equal((view as unknown as { dialog?: unknown }).dialog, undefined);
   assert.equal((view as unknown as { grouping?: unknown }).grouping, "project");
   const text = stripAnsi(view.render(100).join("\n"));
-  assert.match(text, /an agent's explicit request lands here/);
+  assert.match(text, /requests and unread replies land here/);
   assert.match(text, /Ctrl\+Q Return/);
   assert.doesNotMatch(text, /No managed Pi sessions yet/);
 });

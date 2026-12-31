@@ -26,6 +26,7 @@ import { effectiveSnooze, isUnread, runningQuestion, visibleAttention } from "..
 import { worktreeMarker } from "../core/worktree-lifecycle.js";
 import { OLDER_HUB, placementReason, statusEvidenceFacts } from "../tui/status-evidence.js";
 
+/** `needs-you` holds the requests, then the unread replies: its sessions without `attention`. */
 export type InboxTierName = "needs-you" | "health" | "new" | "active" | "quiet";
 
 export interface InboxAttention {
@@ -143,7 +144,7 @@ export interface InboxSession {
 }
 
 /** What a status line leads with: `rowLead()`'s kind, a request by its kind. */
-export type InboxLineKind = `request-${SessionAttentionKind}` | "error" | "failed" | "interrupted" | "stale" | "compacting" | "waiting" | "doing" | "now" | "last" | "sub" | "said" | "task";
+export type InboxLineKind = `request-${SessionAttentionKind}` | "error" | "failed" | "interrupted" | "stale" | "compacting" | "waiting" | "reply" | "doing" | "now" | "last" | "sub" | "said" | "task";
 
 /** The maker of a session's model, by the name of its icon. */
 export type InboxVendor = ModelVendor | "other";
@@ -547,6 +548,7 @@ function rowStatus(row: RuntimeSession, descendants: readonly RuntimeSession[], 
     live: running(row),
     activity: row.activity,
     ...(wait ? { waiting: wait } : {}),
+    ...(row.reply ? { reply: row.reply } : {}),
     stepper: Boolean(workflowStepper(row.workflow)) && !orchestrates(row),
     doing: rowDoing(row),
     child: child && { agentName: child.agentName ?? "subagent", ...(child.taskPreview?.trim() ? { taskPreview: child.taskPreview } : {}) },
@@ -556,7 +558,7 @@ function rowStatus(row: RuntimeSession, descendants: readonly RuntimeSession[], 
   };
   const lead = rowLead(facts);
   const drawn = Boolean(workflowStepper(row.workflow) || lensRun(row));
-  const boardLead = onBoard ? rowLead({ ...facts, runGoal: undefined, waiting: declaredRun(row) ? undefined : wait, stepper: drawn }) : undefined;
+  const boardLead = onBoard ? rowLead({ ...facts, reply: undefined, runGoal: undefined, waiting: declaredRun(row) ? undefined : wait, stepper: drawn }) : undefined;
   const line = lead && leadLine(lead);
   const boardLine = boardLead && boardLead.kind !== lead?.kind ? leadLine(boardLead) : undefined;
   const runLine = orchestrates(row) && leadNamesRun(lead);

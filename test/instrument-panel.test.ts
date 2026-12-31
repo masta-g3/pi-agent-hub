@@ -1112,7 +1112,7 @@ test("twenty-four tickets fit the 50-cell row, and the card wraps every id", () 
     assert.match(moduleLines(layout, "epic")[0]!, /^▌? *! +sfcity-014 parked/);
     assert.equal(ids(cardText(layout)).length, 24, cardText(layout).join("\n"));
   }
-  const read = session("epic", { title: "Pixel Map Review", lens, ...blocked, dismissedRequestId: requestId });
+  const read = session("epic", { title: "Pixel Map Review", lens, ...blocked, status: "idle", dismissedRequestId: requestId });
   for (const width of [80, 130, 160]) {
     const layout = render([read, other], { width, height: 50, selectedId: "epic" });
     assert.equal(moduleLines(layout, "epic").length, 1);

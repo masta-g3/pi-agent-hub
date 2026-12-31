@@ -12,7 +12,7 @@ import { ARCHIVE_PRUNE_AFTER_MS, closeBucket, moveToBucket, restoreBucket, sessi
 import { nextOrderInGroup } from "../core/session-order.js";
 import { createSessionTreeIndex, orderedSessionRows, isSubagentSession, sessionCascadeIds } from "../core/session-tree.js";
 import { readPiSessionName } from "../core/pi-session-name.js";
-import { effectiveSnooze, outstandingAttention, readRequestId, validSnooze } from "../core/unread.js";
+import { effectiveSnooze, outstandingAttention, readRequestId, unreadReply, validSnooze } from "../core/unread.js";
 import { applyComputedStatus, computeStatus, isFreshHeartbeat, markAcknowledged, markInteracted, readHeartbeat } from "../core/status.js";
 import { KILL_BATCH, killSessionBatch, realTmuxExec, sessionPresence, sessionPresenceSnapshot, type TmuxExec, type TmuxPresence, type TmuxPresenceResult } from "../core/tmux.js";
 import type { SessionsRegistry, ManagedSession, RuntimeSession, HelperEnding, PiAgentHubContextV1, SessionAttention, SessionSnooze, RuntimeStatusEvidence, SessionBucket, SessionClosure, WorkflowModeDisplay, WorktreeLifecycleSnapshot } from "../core/types.js";
@@ -58,6 +58,8 @@ export class SessionsController {
   private helperRuns = new Map<string, NonNullable<RuntimeSession["lastRun"]>>();
   /** Each helper's whole task, once a reader's screen learned it from the live bridge. */
   private helperTasks = new Map<string, string>();
+  /** The start of each unread reply, with the turn it ended (`replyTurn()`); see `keepReply()`. */
+  private replies = new Map<string, { turn: string; text: string }>();
   /** Every helper as the last refresh left it: its producer removes the row and heartbeat the moment it ends. */
   private helpers = new Map<string, RuntimeSession>();
   /** Helpers that are gone, newest first, at most `ENDED_HELPERS_MAX` for a parent, those the user removed among them. Memory only. */
@@ -294,6 +296,23 @@ export class SessionsController {
     this.metadataRevision += 1;
   }
 
+  /** What a live bridge said the reply of that exact turn starts with; empty when it holds no text. False when it changes nothing. */
+  keepReply(id: string, turn: string, text: string): boolean {
+    const row = this.sessionsWithMetadata().find((session) => session.id === id);
+    if (!row || replyTurn(row) !== turn) return false;
+    this.replies.set(id, { turn, text });
+    this.metadataRevision += 1;
+    return text !== "";
+  }
+
+  /** The unread replies in Active whose text is not read yet, each with its turn. */
+  unreadReplies(): { session: RuntimeSession; turn: string }[] {
+    return this.sessionsWithMetadata().flatMap((session) => {
+      const turn = session.bucket ? undefined : replyTurn(session);
+      return turn && this.replies.get(session.id)?.turn !== turn ? [{ session, turn }] : [];
+    });
+  }
+
   private clearLiveMetadata(id: string): void {
     this.metadataRevision += 1;
     this.metadataSources.delete(id);
@@ -302,6 +321,7 @@ export class SessionsController {
     this.workflowModes.delete(id);
     this.liveDetails.delete(id);
     this.interactions.delete(id);
+    this.replies.delete(id);
   }
 
   /**
@@ -713,8 +733,10 @@ export class SessionsController {
       const row: RuntimeSession = interaction || context || question || workflow !== session.workflow || statusEvidence || live || lastRun || task
         ? { ...session, ...(interaction ? { interaction } : {}), ...(context ? { context } : {}), ...(question ? { question } : {}), workflow, ...live, ...(statusEvidence ? { statusEvidence } : {}), ...(lastRun ? { lastRun } : {}), ...(task ? { task } : {}) }
         : session;
-      const snooze = session.snooze && effectiveSnooze(row);
-      return snooze && snooze.until > this.clock ? { ...row, deferred: true } : row;
+      const kept = this.replies.get(session.id);
+      const shown: RuntimeSession = kept?.text && replyTurn(row) === kept.turn ? { ...row, reply: kept.text } : row;
+      const snooze = session.snooze && effectiveSnooze(shown);
+      return snooze && snooze.until > this.clock ? { ...shown, deferred: true } : shown;
     });
     // One that just went keeps its last row until `keepEndedHelpers()` says how it ended, so a selection stays on it.
     const all: EndedHelper[] = [...rows, ...this.attachedHelpers([...this.helpers.values(), ...this.ended])];
@@ -727,6 +749,12 @@ export class SessionsController {
     };
     return all.flatMap((row) => row.removed ? [] : [row.parentId && removed.has(row.parentId) ? { ...row, listedUnder: above(row.parentId) } : row]);
   }
+}
+
+/** The ended turn an unread reply belongs to: its conversation, bridge and end; undefined for any other row or without a bridge. */
+function replyTurn(row: RuntimeSession): string | undefined {
+  const since = row.statusEvidence?.heartbeat.stateSince;
+  return unreadReply(row) && row.interaction && since !== undefined ? JSON.stringify([row.piSessionId, row.interaction.instanceId, since]) : undefined;
 }
 
 /**

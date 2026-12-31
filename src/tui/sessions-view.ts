@@ -3810,7 +3810,7 @@ function renderHelp(width: number, theme: SessionsTheme | undefined, shortcuts: 
   const tier = (id: CockpitTier) => `${meterGlyph(id)} ${COCKPIT_ROW_LABELS[id]}`;
   const referenceLines = [
     heading("Status view"),
-    `  ${tier("needs-you")}  a waiting or idle parent has a request (question, blocker, or ready handoff)`,
+    `  ${tier("needs-you")}  a waiting or idle parent has a request (question, blocker, or ready handoff), then replies you have not read`,
     `  ${tier("health")}  a parent has a runtime error`,
     `  ${tier("new")}  a new or forked parent you have not opened, focused, answered, or sent to`,
     `  ${tier("active")}  a parent or one of its subagents is starting or running`,

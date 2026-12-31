@@ -1497,6 +1497,8 @@ function leadValue(line, named, count, age, working = true) {
   const inRow = named || age;
   // The list reads no live bridge, so it cannot tell a model that thinks from one it waits for.
   if (!line) return h("span", { class: `row-value ${named ? "text" : "working"}${inRow ? " step-line" : ""}` }, named, working && h("span", { class: "one-line" }, "Working"), counted);
+  // An unread reply speaks for itself.
+  if (line.kind === "reply") return h("span", { class: `row-value${inRow ? " step-line" : ""}` }, named, h("span", { class: "one-line" }, line.text), counted);
   const [word, tone] = LINE_WORDS[line.kind];
   // The value reads as text after its word; a tool call stays muted in the code face.
   return h("span", { class: `row-value${line.kind === "now" || line.kind === "last" ? " tool" : " text"}${inRow ? " step-line" : ""}` }, named,
@@ -2289,17 +2291,19 @@ function syncListView(root) {
     // A filter shows every match; folding returns when it is cleared.
     const collapsible = !filtering() && tier.tier !== "needs-you" && tier.tier !== "new";
     const collapsed = folded(tier.tier);
-    // As the dashboard's folded ACTIVE and QUIET headings: the unread sessions the fold hides.
-    const unread = collapsed && (tier.tier === "active" || tier.tier === "quiet") ? tier.sessions.filter((session) => session.unread).length : 0;
+    // The unread sessions a folded Working hides: their subagents still work, so they are not For you yet.
+    const unread = collapsed && tier.tier === "active" ? tier.sessions.filter((session) => session.unread).length : 0;
     const total = tier.tier === "archived" && !filtering() && state.snapshot.archivedTotal || tier.sessions.length;
     // The sum of what its rows count, also while the tier is folded.
     const subagents = tier.tier === "active" ? tier.sessions.reduce((sum, session) => sum + session.runningSubagents, 0) : 0;
+    const replies = tier.tier === "needs-you" ? tier.sessions.filter((session) => !session.attention).length : 0;
     const label = () => [h("span", {}, TIER_HEADINGS[tier.tier]),
-      h("span", { class: "tier-count" }, String(total)),
+      total > replies && h("span", { class: "tier-count" }, String(total - replies)),
+      replies > 0 && [total > replies && sep(), h("span", { class: "tier-count" }, plural(replies, "reply"))],
       subagents > 0 && h("span", { class: "tier-count live", role: "img", "aria-label": `${plural(subagents, "subagent")} running`, title: `${plural(subagents, "subagent")} running` }, `${nerd.subagents}${subagents}`),
       total > tier.sessions.length && !collapsed && h("span", { class: "muted" }, `Latest ${tier.sessions.length}`),
       hidden > 0 ? [sep(), childCue()] : undefined, unread > 0 ? [sep(), h("span", { class: "tier-count request" }, `${nerd.waiting} ${unread} unread`)] : undefined];
-    parts.push([`head:${tier.tier}`, JSON.stringify([collapsible, collapsed, total, tier.sessions.length, hidden, unread, subagents]), collapsible
+    parts.push([`head:${tier.tier}`, JSON.stringify([collapsible, collapsed, total, tier.sessions.length, replies, hidden, unread, subagents]), collapsible
       ? () => h("button", { class: "tier-head", type: "button", "data-tier": tier.tier, "data-focus": `tier:${tier.tier}`, "aria-expanded": String(!collapsed), onclick: () => {
           if (collapsed) state.collapsed.delete(tier.tier); else state.collapsed.add(tier.tier);
           render();
@@ -2321,6 +2325,8 @@ function syncListView(root) {
     shown.forEach((row, index) => {
       const li = ul.hubParts.get(`row:${tier.sessions[index].id}`).el;
       const main = li.hubParts?.get("main")?.el;
+      // Where the requests end and the replies begin.
+      if (tier.tier === "needs-you" && !tier.sessions[index].attention && tier.sessions[index - 1]?.attention) row.className += " first-reply";
       syncRow(li, row);
       if (li.hubParts.get("main").el !== main) rebuilt.push(li);
     });
@@ -7955,7 +7961,8 @@ function syncPane(root) {
   const carried = state.carried?.to === "pane" ? state.carried.from : undefined;
   if (!row) {
     const tiers = state.snapshot?.tiers ?? [];
-    const digest = ["Nothing needs you", ...tiers.filter((tier) => tier.tier !== "needs-you" && tier.sessions.length)
+    const replies = tiers.find((tier) => tier.tier === "needs-you")?.sessions.filter((session) => !session.attention).length ?? 0;
+    const digest = ["Nothing needs you", ...(replies ? [`${plural(replies, "reply")} to read`] : []), ...tiers.filter((tier) => tier.tier !== "needs-you" && tier.sessions.length)
       .map((tier) => `${tier.sessions.length} ${fleetWord(tier.tier, tier.sessions.length)}`)].join(" · ");
     sync(root, [["idle", digest, () => h("main", { class: "detail idle pane-idle" },
       h("p", { class: "empty" }, digest), h("p", { class: "notice" }, h("kbd", {}, "]"), " Next request · ", h("kbd", {}, "n"), " New session"))],

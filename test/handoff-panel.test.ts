@@ -19,7 +19,7 @@ function handoff(artifact: string, actions: SessionsViewActions, cwd = tmpdir())
     id: "review", title: "Models", group: "default", cwd, status: "waiting", createdAt: 1, updatedAt: 1,
     tmuxSession: "pi-review", piSessionId: "conversation", unopened: true, context: { version: 1, updatedAt: 2, attention },
   };
-  const controller = new SessionsController({ version: 1, sessions: [session, { ...session, id: "other", title: "Other", context: undefined, unopened: undefined }] });
+  const controller = new SessionsController({ version: 1, sessions: [session, { ...session, id: "other", title: "Other", status: "idle", context: undefined, unopened: undefined }] });
   const view = new SessionsView(controller, () => {}, { terminalRows: () => 18, ...actions }, darkTheme);
   const render = (width = 126) => {
     const rows = view.render(width);

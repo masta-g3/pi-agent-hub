@@ -192,9 +192,9 @@ export function runCount(session: RuntimeSession): string | undefined {
 }
 /**
  * Whether an orchestrator's status line with this lead reads ORCH and ends with the run's count. A request, a fault,
- * silence and a cut-off turn stand alone; there, and on a row without a status line, the `⊛` by the title marks the run.
+ * silence, a cut-off turn and an unread reply stand alone; there, and on a row without a status line, the `⊛` by the title marks the run.
  */
-export const leadNamesRun = (lead: RowLead | undefined): boolean => !lead || !["request", "error", "turn-end", "stale"].includes(lead.kind);
+export const leadNamesRun = (lead: RowLead | undefined): boolean => !lead || !["request", "error", "turn-end", "stale", "reply"].includes(lead.kind);
 /** A declared orchestration's run without a workflow position, as the card, the board recap and the ticket table read it. */
 export const declaredRun = (session: RuntimeSession) => !session.workflow && session.orchestration?.ticketIds.length ? session.lens?.run : undefined;
 
@@ -214,6 +214,8 @@ export interface RowLeadFacts {
   activity?: SessionActivity;
   /** The helpers it waits for (`waitingForHelpers()`); a wait outranks the step's name and a declared run. */
   waiting?: HelperWait;
+  /** The start of an unread reply; only for a list row. */
+  reply?: string;
   /** The row can draw a stepper: the nodes of the session's current workflow step. An orchestrator's list row never does. */
   stepper?: boolean;
   /** The producer lens's DOING; a list row takes `rowDoing()`. */
@@ -236,6 +238,7 @@ export type RowLead =
   | { kind: "stale"; age: string }
   | { kind: "compacting" }
   | { kind: "waiting"; wait: HelperWait }
+  | { kind: "reply"; text: string }
   | { kind: "stepper" }
   | { kind: "doing"; text: string }
   /** `live`: the call runs now; else it is the last finished one, shown between two calls. */
@@ -245,7 +248,7 @@ export type RowLead =
   | { kind: "task"; text: string };
 
 /**
- * The one precedence for a list row's status: a failed turn, the request, the fault, a Pi that stopped reporting, an interrupted turn, a running compaction, a wait for helpers, the stepper, the lens DOING,
+ * The one precedence for a list row's status: a failed turn, the request, the fault, a Pi that stopped reporting, an interrupted turn, a running compaction, a wait for helpers, an unread reply, the stepper, the lens DOING,
  * the live tool call, a working orchestrator's goal, the last call, the running subagent, a handoff already read, then the task.
  * A call that does not read at a glance gives its place to the goal or task, when there is one.
  */
@@ -262,6 +265,7 @@ export function rowLead(facts: RowLeadFacts): RowLead | undefined {
   if (facts.turnEnd) return { kind: "turn-end", end: facts.turnEnd };
   if (facts.live && isCompacting(facts.activity)) return { kind: "compacting" };
   if (facts.waiting) return { kind: "waiting", wait: facts.waiting };
+  if (facts.reply) return { kind: "reply", text: facts.reply };
   if (facts.stepper) return { kind: "stepper" };
   if (facts.doing) return { kind: "doing", text: facts.doing };
   if (current) return call(current, true);

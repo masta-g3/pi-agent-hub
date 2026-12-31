@@ -8,7 +8,7 @@ import { basename, dirname, parse, resolve, sep } from "node:path";
 import { sessionClosure, type SessionSection } from "../core/session-bucket.js";
 import { parseDashboardFilter } from "../core/dashboard-filter.js";
 import { declaredRun, foldedWord, foldsAway, handoffEvidence, helperLead, helperSplit, isCompacting, longCall, orchestrates, outcomeHeadline, runCount, runTally, waitingForHelpers, type HandoffEvidence, type HelperLead, type HelperWait } from "../core/row-lead.js";
-import { effectiveSnooze, runningQuestion, visibleAttention } from "../core/unread.js";
+import { effectiveSnooze, runningQuestion, unreadReply, visibleAttention } from "../core/unread.js";
 import { wakeTime } from "../core/snooze.js";
 import { failedTurn, turnEndOf } from "../core/turn.js";
 import { contextPercent } from "../core/heartbeat.js";
@@ -37,6 +37,7 @@ export type CockpitPlacementReason =
   | { kind: "unopened"; ownerId: string; ownerTitle: string }
   | { kind: "owner-active"; ownerId: string; ownerTitle: string; status: "starting" | "running" }
   | { kind: "descendant-active"; ownerId: string; ownerTitle: string; driverId: string; driverTitle: string; status: "starting" | "running" }
+  | { kind: "unread-reply"; ownerId: string; ownerTitle: string }
   | { kind: "quiet"; ownerId: string; ownerTitle: string };
 
 export interface RenderSession {
@@ -79,6 +80,8 @@ export interface RenderSession {
   attention?: SessionAttention;
   /** A running subagent's open question, for its row alone; see `runningQuestion()`. */
   question?: SessionAttention;
+  /** The start of its unread reply, once read; see `unreadReply()`. */
+  reply?: string;
   /** Explicit evidence on the current visible ready handoff. */
   evidence?: HandoffEvidence;
   pendingQuestion?: { header: string; question: string };
@@ -181,6 +184,8 @@ export interface RenderSection {
   step?: string;
   sessionsTotal: number;
   sessionsVisible?: number;
+  /** NEEDS YOU only: how many of `sessionsTotal` are unread replies, not requests. */
+  replyCount?: number;
   ownerAttentionCount?: number;
   groups: RenderGroup[];
   collapsible?: boolean;
@@ -203,6 +208,8 @@ export interface RenderSummary {
 export interface CockpitNavigationEntry {
   tier: CockpitTier;
   ownerCount: number;
+  /** NEEDS YOU only: how many of `ownerCount` are unread replies, not requests. */
+  replyCount?: number;
   firstOwnerId?: string;
 }
 
@@ -485,10 +492,12 @@ export function buildDashboardProjection(input: DashboardProjectionInput): Dashb
     }));
   const cockpitNavigation = COCKPIT_TIER_ORDER.map((tier) => {
     const owners = allRows.filter((row) => cockpitTierById.get(row.id) === tier && cockpitOwnerById.get(row.id) === row.id);
+    const replyCount = owners.filter((row) => isReply(cockpitPlacementById.get(row.id))).length;
     const firstOwner = projectRows.find((row) => cockpitTierById.get(row.id) === tier && cockpitOwnerById.get(row.id) === row.id);
     return {
       tier,
       ownerCount: owners.length,
+      ...(replyCount ? { replyCount } : {}),
       ...(firstOwner ? { firstOwnerId: firstOwner.id } : {}),
     };
   });
@@ -510,14 +519,18 @@ export function buildDashboardProjection(input: DashboardProjectionInput): Dashb
     cockpitNavigation, visible, filterActive, board, cockpitTierById, cockpitOwnerById, cockpitPlacementById, repoIdentityByOwnerId, repoSections, endedFolds, endedFoldAfter };
 }
 
-/** NEEDS YOU owners in unfiltered Status order. */
+/** A placement that is an unread reply: in NEEDS YOU, but no request. */
+export const isReply = (placement: CockpitPlacementReason | undefined): boolean => placement?.kind === "unread-reply";
+
+/** The owners in NEEDS YOU with a request, in unfiltered Status order. */
 export function needsYouOwners(sessions: RuntimeSession[]): RuntimeSession[] {
   const projection = buildDashboardProjection({ sessions });
   return projection.visible.filter((row) =>
-    projection.cockpitTierById.get(row.id) === "needs-you" && projection.cockpitOwnerById.get(row.id) === row.id);
+    projection.cockpitTierById.get(row.id) === "needs-you" && projection.cockpitOwnerById.get(row.id) === row.id
+    && !isReply(projection.cockpitPlacementById.get(row.id)));
 }
 
-/** Per parent whose tmux session is confirmed present, the number of NEEDS YOU owners other than itself. */
+/** Per parent whose tmux session is confirmed present, the number of owners with a request other than itself. */
 export function otherRequestCounts(sessions: RuntimeSession[]): Map<string, number> {
   const owners = new Set(needsYouOwners(sessions).map((row) => row.id));
   return new Map(sessions
@@ -586,7 +599,8 @@ function cockpitPlacementFor(
   tree: SessionTreeIndex<RuntimeSession>,
 ): { tier: CockpitTier; placement: CockpitPlacementReason } {
   const ownerFields = { ownerId: owner.id, ownerTitle: owner.title };
-  if (effectiveSessionLifecycle(owner, rows, tree).section === "archived") {
+  const { section } = effectiveSessionLifecycle(owner, rows, tree);
+  if (section === "archived") {
     return { tier: "archived", placement: { kind: "archived", ...ownerFields } };
   }
   if (failedTurn(owner)) return { tier: "health", placement: { kind: "owner-turn-failed", ...ownerFields } };
@@ -610,6 +624,8 @@ function cockpitPlacementFor(
       },
     };
   }
+  // Parked work stays quiet, and a parent whose helpers still work is not done with its turn's work.
+  if (section === "active" && unreadReply(owner)) return { tier: "needs-you", placement: { kind: "unread-reply", ...ownerFields } };
   return { tier: "quiet", placement: { kind: "quiet", ...ownerFields } };
 }
 
@@ -636,26 +652,26 @@ export const COCKPIT_ROW_LABELS: Record<CockpitTier, string> = {
 };
 
 const COCKPIT_TIER_LESSONS: Partial<Record<CockpitTier, string>> = {
-  "needs-you": "an agent's explicit request lands here",
+  "needs-you": "requests and unread replies land here",
   health: "a failed owner session lands here",
   new: "new and forked sessions wait here until you open them",
   active: "work in progress lands here",
   quiet: "no intervention requested",
 };
 
-/** Tier order, then (inside NEEDS YOU) questions and blockers before ready handoffs by the owner's request, then the source order. */
+/** Tier order, then (inside NEEDS YOU) questions and blockers before ready handoffs by the owner's request, then unread replies, then the source order. */
 function orderCockpitRows(
   rows: RuntimeSession[],
   tiers: ReadonlyMap<string, CockpitTier>,
   placements: ReadonlyMap<string, CockpitPlacementReason>,
 ): RuntimeSession[] {
   const order = new Map(COCKPIT_TIER_ORDER.map((tier, index) => [tier, index]));
-  const readyLast = (row: RuntimeSession) => {
+  const urgency = (row: RuntimeSession) => {
     const placement = placements.get(row.id);
-    return placement?.kind === "explicit-attention" && placement.attentionKind === "ready" ? 1 : 0;
+    return isReply(placement) ? 2 : placement?.kind === "explicit-attention" && placement.attentionKind === "ready" ? 1 : 0;
   };
-  return rows.map((row, index) => ({ row, index, tier: order.get(tiers.get(row.id)!)!, ready: readyLast(row) }))
-    .sort((a, b) => a.tier - b.tier || a.ready - b.ready || a.index - b.index)
+  return rows.map((row, index) => ({ row, index, tier: order.get(tiers.get(row.id)!)!, urgency: urgency(row) }))
+    .sort((a, b) => a.tier - b.tier || a.urgency - b.urgency || a.index - b.index)
     .map(({ row }) => row);
 }
 
@@ -1080,6 +1096,7 @@ function cockpitSectionsForSessions(
       ? allSectionSessions.filter((session) => session.id === session.cockpitOwnerId
         && session.displayStatus === "waiting" && !renderedIds.has(session.id)).length
       : 0;
+    const replyCount = allSectionSessions.filter((session) => session.id === session.cockpitOwnerId && isReply(session.cockpitPlacement)).length;
     const runningSubagentCount = tier === "active" ? allSectionSessions
       .filter((session) => session.id === session.cockpitOwnerId)
       .reduce((sum, session) => sum + (session.runningSubagentCount ?? 0), 0) : 0;
@@ -1091,6 +1108,7 @@ function cockpitSectionsForSessions(
       hiddenChildRequestCount: allSectionSessions
         .filter((session) => session.id === session.cockpitOwnerId)
         .reduce((sum, session) => sum + (session.hiddenChildRequestCount ?? 0), 0),
+      ...(replyCount ? { replyCount } : {}),
       ...(hiddenUnreadCount ? { hiddenUnreadCount } : {}),
       ...(runningSubagentCount ? { runningSubagentCount } : {}),
       groups,
@@ -1217,6 +1235,7 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
     ...(split ? { helperSplit: split } : {}),
     ...(attention ? { attention } : {}),
     ...(question ? { question } : {}),
+    ...(session.reply ? { reply: session.reply } : {}),
     ...(evidence ? { evidence } : {}),
     workflow: session.workflow,
     ...(!session.workflow && session.lens ? { lens: session.lens } : {}),

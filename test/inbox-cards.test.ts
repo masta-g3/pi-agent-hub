@@ -97,7 +97,7 @@ test("selected pending questionnaires keep the producer header and fit only the 
   const model = buildRenderModel({ sessions: [{ ...asking, context: undefined }], selectedId: asking.id, width: 60, height: 30,
     selectedQuestion: { header: "Stock Pi", question: "Choose a branch" } });
   assert.ok(renderSessions(model).lines.some(line => stripAnsi(line).includes("Stock Pi · Choose a branch")));
-  assert.equal(model.sections[0]?.cockpitTier, "quiet", "a questionnaire does not promote generic attention or placement");
+  assert.equal(model.sections[0]?.groups[0]?.sessions[0]?.cockpitPlacement.kind, "unread-reply", "a questionnaire does not promote generic attention");
 });
 
 test("selected fleet actions and details expand inline", () => {

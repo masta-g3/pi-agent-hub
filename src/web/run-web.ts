@@ -4,6 +4,7 @@ import { SessionsController } from "../app/controller.js";
 import { createRegistryMutator, lifecycleWrite, startRefreshLoop, type RefreshLoopHandle } from "../app/refresh-loop.js";
 import { buildNewFormContext } from "../app/run-tui.js";
 import { changeQueuedMessage, checkForkSelection, editPromptHere, identifySession, interactionTarget, loadSessionConversation, loadSessionDrawing, loadSessionInteractionState, loadSessionModels, loadSessionPicture, loadSessionTool, readQueuedMessage, runSessionShortcut, sendSessionMessage, setSessionModel, showPromptVersion, stopSessionRun, submitSessionAnswer, takeBackMessages } from "../app/session-interaction.js";
+import { unreadReplyReader } from "../app/unread-replies.js";
 import { deleteManagedSession } from "../app/delete-session.js";
 import { renameManagedSession } from "../app/session-commands.js";
 import { checkedOutBranch } from "../app/git-reader.js";
@@ -118,10 +119,12 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
     push,
   });
   const sweepState = stateSweeper();
+  const readReplies = unreadReplyReader(controller, loadSessionInteractionState, () => { if (!stopped) web.publish(); });
   const afterRefresh = () => {
     // Beside archive pruning: at most hourly, off the refresh path, so a slow probe never delays a tick.
     void sweepState().catch((error: unknown) => console.error(`${CLI_COMMAND} web: state cleanup failed: ${error instanceof Error ? error.message : String(error)}`));
     web.publish();
+    void readReplies();
     void colorProjects().then((given) => { if (given && !stopped) web.publish(); });
     const refreshed = controller.lastRefresh;
     notifier.observe(controller.snapshot().sessions, refreshed.at, refreshed.failures);

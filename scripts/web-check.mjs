@@ -11739,7 +11739,7 @@ check("rows in words: each row leads with its state word in its tone; Ready stay
   await open(page);
   await page.getByRole("button", { name: /^Resting/u }).click();
   await rowOf(page, "Unread quiet").waitFor();
-  for (const name of ["Done row", "Unread quiet"]) assert.equal(await rowOf(page, name).locator(".status-line").count(), 0);
+  assert.equal(await rowOf(page, "Done row").locator(".status-line").count(), 0);
   const expect = {
     "Asks row": ["Asks", "Should the policy ticket be built?", "--warning"], "Blocked row": ["Blocked", "No access to the CDN", "--warning"],
     "Ready row": ["Ready", "All 8 tickets are in PR 30.", "--muted"], "Error row": ["Error", "tmux session is missing", "--error"],
@@ -12115,7 +12115,7 @@ check("Usage with no data says how to publish it", async (page) => {
 check("Details is folded at rest in the summary and unfolds on tap and with i while the summary is open", async (page) => {
   const evidence = { observedAt: Date.now(), reason: "heartbeat-read", tmux: { state: "present" }, heartbeat: { freshness: "fresh", state: "waiting", updatedAt: Date.now() - 9_000 },
     acknowledgement: { state: "read" }, workflow: { source: "absent" } };
-  reset([{ ...SUMMARY(), statusEvidence: evidence }]);
+  reset([{ ...SUMMARY(), status: "idle", statusEvidence: evidence }]);
   await page.setViewportSize({ width: TABLET, height: 1000 });
   await open(page, "/#/s/a");
   await page.locator(".ro-summary").click();
@@ -13853,11 +13853,10 @@ check("tier and repo headings show hidden child requests; SUB hides over open mi
   assert.ok(box.height >= 44, `heading height ${box.height}`);
 });
 
-check("a folded ACTIVE or QUIET heading counts its unread sessions after its hidden child requests", async (page) => {
+check("a folded Working heading counts its unread sessions after its hidden child requests; Resting has none", async (page) => {
   const kid = (id, parentId, extra = {}) => session(id, { kind: "subagent", parentId, status: "running", agentName: `kid-${id}`, piSessionId: undefined, interaction: undefined, ...extra });
   reset([
-    // QUIET: one turn ended unread, one idle and read.
-    session("q1", { title: "Quiet unread", status: "waiting" }),
+    session("q1", { title: "Quiet reply", status: "waiting" }),
     session("q2", { title: "Quiet read", status: "idle" }),
     // ACTIVE: an unread parent kept active by its running child, and a running parent.
     session("a1", { title: "Active unread", status: "waiting" }),
@@ -13872,9 +13871,8 @@ check("a folded ACTIVE or QUIET heading counts its unread sessions after its hid
   const active = page.locator('.tier-head[data-tier="active"]');
   const needs = page.locator('.tier-head[data-tier="needs-you"]');
   await quiet.waitFor();
-  // QUIET starts folded and names its unread session; ACTIVE is open, so its rows say it.
-  assert.match(await text(quiet), new RegExp(`^Resting ?2 · ${nerd.waiting} 1 unread`, "u"));
-  assert.equal(await quiet.locator(".tier-count.request").textContent(), `${nerd.waiting} 1 unread`);
+  // An unread reply is in For you; ACTIVE is open, so its rows say it.
+  assert.match(await text(quiet), /^Resting ?1$/u);
   assert.doesNotMatch(await text(active), /unread/u);
   assert.doesNotMatch(await text(needs), /unread/u);
   // Folded ACTIVE shows it too, after its hidden child requests.
@@ -13886,13 +13884,62 @@ check("a folded ACTIVE or QUIET heading counts its unread sessions after its hid
   await active.click();
   await assertSoon(async () => assert.doesNotMatch(await text(active), /unread/u));
   // A filter shows every match, so no heading is folded.
-  await searchFor(page, "Quiet");
-  await assertSoon(async () => assert.doesNotMatch(await text(quiet), /unread/u));
-  await removeChip(page, "Search: Quiet");
-  await assertSoon(async () => assert.ok((await text(quiet)).includes(`${nerd.waiting} 1 unread`)));
-  // A read session drops out without a reload.
-  change(() => { world.sessions = world.sessions.map((row) => row.id === "q1" ? { ...row, status: "idle", acknowledgedAt: Date.now() } : row); });
-  await assertSoon(async () => assert.doesNotMatch(await text(quiet), /unread/u));
+  await active.click();
+  await assertSoon(async () => assert.match(await text(active), /1 unread/u));
+  await searchFor(page, "Active");
+  await assertSoon(async () => assert.doesNotMatch(await text(active), /unread/u));
+});
+
+/** Two requests, then three replies: one read already by the list, one not yet, one cut off. */
+const REPLY_FLEET = () => [
+  session("ask", { title: "Checkout copy", group: "shop", status: "waiting", lastActivityAt: Date.now() - 600_000, ...attention("question", "q1", "Which wording should the button use?") }),
+  session("done", { title: "Import prices", group: "records", status: "waiting", lastActivityAt: Date.now() - 700_000, ...attention("ready", "d1", "The import is ready to review") }),
+  session("talk", { title: "Search options", group: "shop", status: "waiting", lastActivityAt: Date.now() - 60_000, reply: "Yes, a plain list is enough here, and I would leave the filters for later because nobody asked for them." }),
+  session("talk2", { title: "Workflow health", group: "hub", status: "waiting", lastActivityAt: Date.now() - 120_000 }),
+  session("cut", { title: "Docs pass", group: "docs", status: "waiting", lastActivityAt: Date.now() - 180_000, turnEnd: { kind: "interrupted", what: "turn" } }),
+  session("busy", { title: "Site build", group: "docs", status: "running" }),
+  session("rest", { title: "Old notes", group: "docs", status: "idle" }),
+];
+
+check("unread replies sit under the requests in For you, as plain rows with their first line, and leave once read", async (page) => {
+  for (const width of [390, 1440]) {
+    reset(REPLY_FLEET());
+    await page.setViewportSize({ width, height: 900 });
+    await open(page);
+    const head = page.locator('.tier-head[data-tier="needs-you"]');
+    const text = () => head.evaluate((el) => el.textContent.replace(/\s+/gu, " ").trim());
+    await head.waitFor();
+    assert.match(await text(), /^For you ?2 · 3 replies$/u);
+    const list = page.locator(".list > ul").first();
+    assert.deepEqual(await list.locator(".row .title").allTextContents(), ["Checkout copy", "Import prices", "Search options", "Workflow health", "Docs pass"]);
+    const talk = rowOf(page, "Search options");
+    assert.match(await talk.locator(".status-line").textContent(), /^Yes, a plain list/u);
+    assert.equal(await talk.locator(".state-word, .outcome").count(), 0, "no tag");
+    assert.match(await rowOf(page, "Docs pass").locator(".status-line").textContent(), /^Interrupted/u);
+    // Flush with its own name, one line, and apart from the requests only once.
+    const box = (locator) => locator.evaluate((el) => { const { left, top, bottom, height } = el.getBoundingClientRect(); return { left, top, bottom, height }; });
+    const [status, project] = [await box(talk.locator(".status-line")), await box(rowOf(page, "Site build").locator(".head").first())];
+    assert.ok(Math.abs(status.left - project.left) < 1, `flush at ${width}`);
+    assert.ok(status.height < 30, "one line");
+    const gap = async (above, below) => (await box(rowOf(page, below))).top - (await box(rowOf(page, above))).bottom;
+    assert.ok(await gap("Import prices", "Search options") >= await gap("Search options", "Workflow health") + 8, `a gap at ${width}`);
+    // Counted as replies only: the requests keep their own number, and Next request stays on them.
+    assert.match(await page.title(), /2/u);
+    change(() => { world.sessions = world.sessions.map((row) => row.id === "talk" ? { ...row, status: "idle", acknowledgedAt: Date.now(), reply: undefined } : row); });
+    await assertSoon(async () => assert.match(await text(), /^For you ?2 · 2 replies$/u));
+    change(() => { world.sessions = world.sessions.filter((row) => row.id !== "ask" && row.id !== "done" && row.id !== "cut"); });
+    await assertSoon(async () => assert.match(await text(), /^For you ?1 reply$/u));
+    assert.equal(await page.locator(".first-reply").count(), 0, "no gap without a request above");
+    if (width === 1440) await page.locator("#app").getByText("Nothing needs you · 1 reply to read · 1 working · 2 resting").waitFor();
+  }
+});
+
+check("unread reply screenshots", async (page) => {
+  if (!process.env.SHOTS) return;
+  for (const colorScheme of ["light", "dark"]) for (const viewport of [VIEWPORT, { width: 1440, height: 900 }]) {
+    reset(REPLY_FLEET());
+    await shoot(page, { viewport, colorScheme }, "/", async (shot) => { await rowOf(shot, "Search options").waitFor(); await hubFonts(shot); }, `replies-${viewport.width}-${colorScheme}.png`);
+  }
 });
 
 check("step nodes: an OTHER ACTIVE board card names its own step", async (page) => {

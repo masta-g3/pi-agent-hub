@@ -42,6 +42,14 @@ export function isUnread(session: AttentionFields): boolean {
 }
 
 /**
+ * A turn that ended since the user last looked and asks nothing: a plain reply. It has its place in NEEDS YOU after the
+ * requests, but it is none: request counts, Next request and notifications leave it out, and a snoozed request is no reply.
+ */
+export function unreadReply(session: AttentionFields & Pick<RuntimeSession, "kind">): boolean {
+  return session.kind !== "subagent" && session.status === "waiting" && outstandingAttention(session) === undefined;
+}
+
+/**
  * The request ID a read records. Mark read records the request it was given; opening records a handoff's ID but never
  * a question's or blocker's, because reading those does not answer them.
  */
