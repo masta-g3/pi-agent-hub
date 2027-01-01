@@ -29,7 +29,7 @@ Questions, blockers, handoffs, goals, and plan progress come from optional Pi pa
 
 ## Quick start
 
-You need [Pi](https://github.com/earendil-works/pi#readme) 1.11.0+, Node.js 22.19+, and tmux 3.1+. New to Pi? Run `pi` and use `/login` first.
+You need Pi 1.11.0+, Node.js 22.19+, and tmux 3.1+.
 
 ```bash
 npm install -g pi-agent-hub
