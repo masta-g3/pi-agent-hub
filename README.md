@@ -6,6 +6,8 @@ Run many [Pi](https://github.com/earendil-works/pi) coding agents at once and ma
 
 Hub shows which agents need you, lets you answer without opening them, and keeps every session alive in tmux.
 
+It is an app with its own Pi extension, which loads by itself in the sessions you start from Hub.
+
 [Quick start](#quick-start) · [Web app](#web-app) · [Terminal dashboard](#terminal-dashboard) · [Integrations](#integrations) · [Documentation](#documentation)
 
 <picture>
@@ -27,7 +29,7 @@ Questions, blockers, handoffs, goals, and plan progress come from optional Pi pa
 
 ## Quick start
 
-You need Pi 1.11.0+, Node.js 22.19+, and tmux 3.1+.
+You need [Pi](https://github.com/earendil-works/pi#readme) 1.11.0+, Node.js 22.19+, and tmux 3.1+. New to Pi? Run `pi` and use `/login` first.
 
 ```bash
 npm install -g pi-agent-hub
@@ -46,7 +48,6 @@ Then open Hub in your browser, your terminal, or both. They show the same sessio
 
 ## What you get
 
-- **Requests first.** Agents that need you are at the top of the list. Read the latest message, answer a question, or send a new instruction right there.
 - **Interactive visuals.** Your agent can answer with a chart, a diagram or a small tool you can use, right [in the web conversation](#interactive-visuals).
 - **On your phone too.** Get a notification when an agent needs you, and answer it there.
 - **Live terminals side by side.** In the dashboard, pin up to four sessions beside the list.
@@ -81,7 +82,7 @@ Some answers are easier to see than to read. Your agent can put a chart, a diagr
   <img src="https://raw.githubusercontent.com/masta-g3/pi-agent-hub/main/assets/pi-agent-hub-visual.gif" width="600" alt="An agent's answer in the web app: a chart of waiting jobs that changes as a slider sets the number of workers">
 </picture>
 
-They work in any session, with no extra package. See [how to use them](docs/WEB.md#interactive-visuals).
+They need no extra package. See [how to use them](docs/WEB.md#interactive-visuals).
 
 ## Terminal dashboard
 
